@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/blockbrush/plugins/main/index.schema.json",
+  "title": "Blockbrush reviewed plugins",
+  "description": "The plugins a person has read and checked. Blockbrush marks a plugin \"reviewed\" when its plugin.json address matches an entry's url, and the plugin.json and main script it fetched there match the entry (id, version, api, permissions, sha256).",
+  "type": "object",
+  "required": ["version", "plugins"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1, "description": "The version of this file's format." },
+    "plugins": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/plugin" }
+    }
+  },
+  "$defs": {
+    "plugin": {
+      "type": "object",
+      "required": ["id", "name", "author", "description", "version", "api", "permissions", "url", "sha256", "source", "added"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,39}$", "description": "The plugin's id, as in its plugin.json. Unique in the index." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "author": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 200 },
+        "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The reviewed version, as in its plugin.json." },
+        "api": { "const": 1 },
+        "permissions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["read-selection", "read-build", "add-object"] },
+          "description": "Exactly the permissions its plugin.json asks for."
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://raw\\.githubusercontent\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/([A-Za-z0-9_.-]+/)*plugin\\.json$",
+          "description": "The raw address of its plugin.json, pinned to a commit."
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the main script's bytes, in hex." },
+        "source": { "type": "string", "pattern": "^https://", "description": "Where people can read the code (a repo or folder page)." },
+        "added": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "When this version was listed." }
+      }
+    }
+  }
+}

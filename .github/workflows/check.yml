@@ -5,4 +5,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: node scripts/check-index.js
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # the repo's own files, then each listed plugin fetched and compared with its entry
+      - run: node scripts/check.js --fetch

@@ -1,28 +1,380 @@
-# Plugin API (draft)
+# Plugin API, version 1
 
-Nothing here is built yet. This is the shape the API is meant to take, to be settled when Blockbrush gets
-plugins.
+**Status:** designed, not built into Blockbrush yet. [host-plan.md](host-plan.md) is the plan for the Blockbrush side.
+The calls below are what v1 will offer; details may still move until it ships.
 
-## Principles
+- [How a plugin runs](#how-a-plugin-runs)
+- [The manifest](#the-manifest-pluginjson)
+- [Permissions](#permissions)
+- [Messages](#messages)
+- [Handshake](#handshake)
+- [Blocks](#blocks)
+- [Calls](#calls)
+- [Panels](#panels)
+- [Events](#events)
+- [Errors](#errors)
+- [Limits](#limits)
+- [Versions](#versions)
 
-- **Sandboxed.** A plugin runs in a sandboxed iframe or worker. It can't touch the page, the player's saved
-  builds, other sites or the network.
-- **Messages only.** The plugin and Blockbrush talk by `postMessage`: the plugin sends
-  `{ id, call, args }`, Blockbrush answers `{ id, result }` or `{ id, error }`. Every call is checked.
-- **Asks first.** Anything that changes the build or hands data out asks the player, once per plugin, for
-  the permissions its `plugin.json` names.
-- **Undo works.** A change a plugin makes is one undo step, named after the plugin.
+## How a plugin runs
 
-## Permissions (proposed)
+A plugin is two files at an https address: `plugin.json` (what it is and what it asks for) and one script.
 
-| Permission | Lets the plugin |
+1. The player gives Blockbrush the address of `plugin.json` (Plugins › Load a plugin). Blockbrush fetches both files,
+   shows what the plugin asks for, and loads it only if the player says yes. It keeps a copy, so the plugin works
+   offline and doesn't change under the player until they update it.
+2. When the player runs it, Blockbrush starts the script in a **Worker inside a sandboxed, hidden frame**:
+   - It has no access to the page, the player's saved builds, cookies or storage (the frame has an origin of its own
+     that matches nothing: `sandbox="allow-scripts"` without `allow-same-origin`).
+   - It can't reach the network. `fetch`, `XMLHttpRequest`, `WebSocket`, `importScripts` from a URL all fail (the
+     frame's Content Security Policy is `connect-src 'none'`).
+   - It can't draw anything on screen. A plugin's panel is *described* by the plugin and *drawn* by Blockbrush, in
+     Blockbrush's own look, so no plugin can fake a sign-in box or one of Blockbrush's dialogs.
+   - It runs on its own thread, so a plugin that loops forever can't freeze Blockbrush; the player can stop it.
+3. Blockbrush puts a small client in front of the plugin's code. It gives the plugin one global, `blockbrush`,
+   whose calls send [messages](#messages) and return promises. Its full source is [client.js](client.js).
+4. The plugin runs until it calls `blockbrush.close()`, the player closes its panel or presses Stop, or the player
+   switches to another build.
+
+```js
+// main.js: a whole plugin (manifest permissions: ["read-selection"])
+(async () => {
+  const sel = await blockbrush.selection.read();
+  blockbrush.notify(`${sel.count} blocks selected`);
+  blockbrush.close();
+})();
+```
+
+A plugin's script is a classic script, not a module: there's no `import` and no top-level `await`, so async code
+goes in a function as above.
+
+## The manifest (`plugin.json`)
+
+```json
+{
+  "id": "spiral-stairs",
+  "name": "Spiral stairs",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "A spiral staircase round a pillar, any size.",
+  "api": 1,
+  "main": "main.js",
+  "permissions": ["add-object"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs"
+}
+```
+
+| Field | Rules |
 |---|---|
-| `read-selection` | read the selected blocks |
-| `read-build` | read every block in the open build |
-| `edit-build` | add, change and remove blocks (one undo step per call) |
-| `ui-panel` | show a small panel of its own |
-| `download` | offer the player a file to save |
+| `id` | 2–40 characters: lower-case letters, digits and dashes, starting with a letter or digit. Unique in the index. |
+| `name` | 1–40 characters, plain text. |
+| `version` | `major.minor.patch`, e.g. `1.0.0`. |
+| `author` | 1–40 characters, plain text. |
+| `description` | up to 200 characters, plain text. |
+| `api` | the API version it was written for: `1`. |
+| `main` | the script's file name, in the same folder as `plugin.json` (no `/`, no `..`), ending `.js`. |
+| `permissions` | a list of [permissions](#permissions), each at most once. May be empty. |
+| `homepage` | optional, an https address (its source, its docs). |
 
-## Calls (proposed)
+Unknown fields are ignored. The manifest is at most 16 KB, the script at most 512 KB. Both are plain text
+(UTF-8). Blockbrush shows names and text as text, never as HTML.
 
-To be written with the API. The template's `main.js` shows the message pattern.
+## Permissions
+
+A plugin lists what it needs. A call it didn't list fails with `not-allowed`, even if the player would have said yes.
+
+| Permission | Lets the plugin | The player is asked |
+|---|---|---|
+| `read-selection` | read the selected blocks ([`selection.read`](#selectionread)) and hear when the selection changes | when loading it: it's in the list the load prompt shows |
+| `read-build` | read every block on show in the open build ([`build.read`](#buildread)) | when loading it, **and** the first time it reads |
+| `add-object` | add blocks to the build as a new object ([`objects.add`](#objectsadd)) | when loading it, **and** the first time it adds |
+
+- An answer to a first-time question (Allow / Don't allow) is kept for that version of the plugin. A new version asks
+  again. The player can take answers back in the Plugins list.
+- "Don't allow" makes the call fail with `denied`. The plugin can carry on; asking again in the same run fails at once
+  with `denied`, without bothering the player.
+- Panels and messages need no permission.
+- A plugin never sees the player's other builds, the build's name, files, settings or texture pack.
+
+## Messages
+
+The client handles all of this for you; it's written down so it can be checked and reimplemented.
+
+Every message is a plain object with `bb: 1` (the protocol version) and is sent over a `MessagePort` that Blockbrush
+hands to the Worker when it starts. Data is copied (structured clone); typed arrays may be transferred.
+
+**Calls**, plugin to Blockbrush:
+
+```js
+{ bb: 1, id: 7, call: "selection.read", args: {} }
+```
+
+- `id` is a whole number from 1 to 2³¹ − 1, unique among calls still waiting for an answer.
+- `args` is a plain object (`{}` when a call takes nothing).
+
+**Answers**, Blockbrush to plugin, exactly one per call, in any order:
+
+```js
+{ bb: 1, id: 7, ok: true,  result: { … } }
+{ bb: 1, id: 7, ok: false, error: { code: "denied", message: "The player didn't allow reading the whole build" } }
+```
+
+**Notes**, plugin to Blockbrush, with no `id` and no answer: `ready`, `pong`, `log` (below) and `close`.
+
+**Events**, Blockbrush to plugin, with no answer:
+
+```js
+{ bb: 1, event: "panel.button", data: { id: "build", values: { … } } }
+```
+
+Anything else (no `bb: 1`, an unknown `call`, `args` that isn't a plain object) is answered with `bad-message` when it
+has a usable `id`, and dropped otherwise. Ten bad messages in a run stop the plugin.
+
+## Handshake
+
+1. Blockbrush starts the Worker and sends the port. Over it comes the first event, `hello`:
+
+   ```js
+   { bb: 1, event: "hello", data: {
+       api: 1,                            // the newest API version this Blockbrush speaks
+       granted: ["read-selection"],       // permissions listed and not refused so far
+       mcVersion: "26.3",                 // the Java version picked in the Download menu, newest of its run
+       limits: { … }                      // see Limits
+   } }
+   ```
+
+2. The plugin answers with the note `{ bb: 1, call: "ready", args: { api: 1 } }`. The client sends it for you.
+3. If `ready` doesn't come within 5 seconds, the plugin is stopped ("didn't start").
+
+Calls sent before `hello` arrives are held by the client and sent after `ready`. Blockbrush answers no call before
+`ready`.
+
+A plugin whose manifest says `api` higher than Blockbrush's is never started: the player sees "needs a newer
+Blockbrush".
+
+**Staying in touch:** while a plugin runs, Blockbrush sends `{ event: "ping", data: { n } }` every 5 seconds and the
+client answers `{ call: "pong", args: { n } }`. With no pong for 30 seconds the player is asked "<name> isn't
+responding: Stop / Wait". A plugin busy with a long loop is never stopped without asking.
+
+**Errors in the plugin:** the client sends uncaught errors as the note `{ call: "log", args: { level: "error", text } }`.
+Blockbrush shows the first one to the player ("<name> hit an error: …") and the rest only with `?debug`.
+
+## Blocks
+
+Blocks go in and out in one shape:
+
+```js
+{
+  palette: ["minecraft:stone", "minecraft:oak_stairs[facing=east,half=bottom,shape=straight]"],
+  xyz: Int32Array.of(0, 0, 0,   1, 0, 0,   1, 1, 0),   // x, y, z for each block
+  ids: Uint16Array.of(0, 0, 1)                         // each block's place in the palette
+}
+```
+
+- Block names are Java block states, in the names of the newest game version Blockbrush knows (`short_grass`, not
+  `grass`). `minecraft:` may be left off going in; it's always there coming out.
+- A name without `[…]` is the block's default state (what the game places with no properties set). Coming out,
+  Blockbrush lists only the properties that change how a block looks (and `waterlogged=true`).
+- Coordinates are in blocks. **x** is east, **y** up, **z** south, as in the game.
+- `xyz` and `ids` may be plain arrays going in; coming out they're always `Int32Array` and `Uint16Array`.
+- Blockbrush's own extras aren't part of v1: writing on signs, banner patterns and cushions are left out when reading
+  and can't be added.
+
+The client has two helpers for this shape (see [client.js](client.js)):
+
+```js
+const b = blockbrush.blocks();           // a builder
+b.set(0, 0, 0, "minecraft:stone");       // a later set() of the same spot replaces the earlier
+b.count;                                 // blocks so far
+const blocks = b.done();                 // { palette, xyz, ids }
+
+blockbrush.eachBlock(blocks, (x, y, z, name) => { … });
+```
+
+## Calls
+
+Each is shown as the client call, then the raw `call` name. Every call returns a promise that rejects with a
+`BlockbrushError` (`err.code`, `err.message`) on failure.
+
+### `info`
+
+`blockbrush.info()` → `call: "info"`, no args. Needs no permission.
+
+```js
+{ api: 1, granted: ["read-selection"], mcVersion: "26.3", limits: { … } }
+```
+
+`granted` drops a permission once the player has said "Don't allow" to it.
+
+### `selection.read`
+
+`blockbrush.selection.read()` → `call: "selection.read"`, no args. Needs `read-selection`.
+
+```js
+{
+  from: "blocks",                          // "blocks": blocks picked with the Select tool
+                                           // "objects": no blocks picked, so every block of the selected objects
+                                           // "none": nothing selected
+  count: 812,
+  bounds: { min: [-4, 0, -4], max: [4, 23, 4] },   // null when count is 0
+  blocks: { palette, xyz, ids }            // in the build's own coordinates (the ground grid's 0,0,0)
+}
+```
+
+Only blocks on show count: hidden objects and layers are left out, and so are blocks cut away by the levels slider.
+The blocks are what the player sees: paint, erasing, stair corners and fence joins included.
+
+### `build.read`
+
+`blockbrush.build.read()` → `call: "build.read"`, no args. Needs `read-build`; asks the first time.
+
+The same answer as `selection.read`, with `from: "build"`, for every block on show in the open build.
+
+### `objects.add`
+
+`blockbrush.objects.add({ name, blocks, place })` → `call: "objects.add"`. Needs `add-object`; asks the first time.
+
+| Argument | |
+|---|---|
+| `name` | the object's name in Layers, 1–40 characters of plain text. |
+| `blocks` | `{ palette, xyz, ids }`, positions relative to the new object. Air (`air`, `cave_air`, `void_air`) is skipped; when a spot is given twice, the later one wins. |
+| `place` | `"beside"` (the default): next to the build, where the player is looking, as Paste puts things. Or `{ at: [x, y, z] }`: the object's `0, 0, 0` goes at that spot in the build's coordinates (e.g. a corner from `selection.read`'s `bounds`). |
+
+```js
+{ uid: 41, count: 296, at: [18, 0, -3] }   // the new object, how many blocks it holds, where its 0,0,0 landed
+```
+
+- The new object is **one undo step**, named "<plugin name>: <name>" in History, and is selected afterwards.
+- Every name must be a block the game has (`bad-block`, with the name, when one isn't). Properties a block doesn't
+  have are dropped, as the game drops them.
+- It fails with `busy` while the player is in the middle of something (dragging, a stroke, Walk inside, Photo mode),
+  and with `too-big` when the build would go over its block limit.
+
+### `panel.show`, `panel.update`, `panel.close`
+
+See [Panels](#panels).
+
+### `notify`
+
+`blockbrush.notify(text, kind)` → `call: "notify"`, `args: { text, kind }`. Needs no permission.
+
+Shows a short message in Blockbrush's usual spot, labelled with the plugin's name. `text` is plain text up to 200
+characters; `kind` is `"info"` (default) or `"error"`. Answers `{}`.
+
+### `close`
+
+`blockbrush.close()` → the note `{ bb: 1, call: "close", args: {} }`. The plugin is stopped: its panel closes and the Worker ends. Nothing
+is answered. Anything the plugin added stays, like any other object.
+
+## Panels
+
+A plugin can show one small panel. The plugin describes it; Blockbrush draws it as a floating panel with the plugin's
+name, a "reviewed" or "not reviewed" mark and a Stop button.
+
+```js
+await blockbrush.panel.show({
+  title: "Spiral stairs",
+  fields: [
+    { id: "radius", kind: "slider", label: "Radius", min: 2, max: 16, step: 1, value: 4 },
+    { id: "height", kind: "number", label: "Height", min: 4, max: 256, value: 24 },
+    { id: "turn",   kind: "choice", label: "Turning", value: "cw",
+      options: [{ value: "cw", label: "Clockwise" }, { value: "ccw", label: "Anticlockwise" }] },
+    { id: "rail",   kind: "toggle", label: "Railing", value: true },
+    { id: "steps",  kind: "block",  label: "Steps", value: "minecraft:oak_stairs", only: "stairs" },
+    { id: "tip",    kind: "note",   text: "Seen from above." }
+  ],
+  buttons: [{ id: "build", label: "Build", primary: true }]
+});
+```
+
+`panel.show` answers `{ values }` (every field's value by id). Showing again replaces the panel.
+
+**Fields** (at most 40). Every field has an `id` (1–40 characters, unique in the panel) and `kind`. `label` is plain
+text up to 40 characters.
+
+| `kind` | Settings | Value |
+|---|---|---|
+| `number` | `min`, `max`, `step` (default 1) | a number, kept within min…max and on the step |
+| `slider` | `min`, `max`, `step` (default 1) | the same |
+| `toggle` | | `true` / `false` |
+| `choice` | `options`: 2–12 `{ value, label }`, value a string up to 40 | one of the values |
+| `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
+| `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker |
+| `note` | `text` (up to 200) | none: text to read, for tips or a result |
+| `list` | `rows`: up to 500 `{ block?, text, value? }` | none: rows to read, a swatch when `block` is a block name |
+
+In a list row, `text` is up to 80 characters and `value` a number or up to 40 characters.
+
+**Buttons**: up to 4 `{ id, label, primary? }`, along the panel's foot. The panel's Stop button is Blockbrush's own.
+
+`blockbrush.panel.update({ title?, values?, fields? })` → `call: "panel.update"`. `values` sets fields' values by id;
+each entry of `fields` replaces the field with the same id (e.g. new `rows` for a list). Answers `{ values }`.
+
+`blockbrush.panel.close()` → `call: "panel.close"`. The plugin keeps running without a panel.
+
+The player closing the panel stops the plugin (after the `stopping` event).
+
+## Events
+
+Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listening.
+
+| Event | `data` | When |
+|---|---|---|
+| `panel.change` | `{ id, value, values }` | a field changed. Sliders and number fields send when let go or typed, not on every step. |
+| `panel.button` | `{ id, values }` | a button was pressed. |
+| `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |
+| `stopping` | `{ why }` | the plugin is about to be stopped: `"closed"` (panel closed), `"stop"` (Stop pressed), `"build"` (another build opened). The Worker ends 1 second later; calls made meanwhile fail with `stopped`. |
+
+## Errors
+
+| `code` | Means |
+|---|---|
+| `bad-message` | not a message of this protocol (see Messages). |
+| `unknown-call` | no call by that name in this API version. |
+| `bad-args` | an argument is missing, of the wrong type or out of range; `message` says which. |
+| `not-allowed` | the plugin's manifest doesn't list the permission this call needs. |
+| `denied` | the player said "Don't allow". |
+| `bad-block` | a block name the game doesn't have; `message` names it. |
+| `too-big` | over a size limit, or the build would pass its block limit. |
+| `rate-limited` | too many calls too fast; nothing was done, try again a bit later. |
+| `busy` | the player is in the middle of something, or a question to the player is already open. Try again later. |
+| `stopped` | the plugin is being stopped. |
+
+## Limits
+
+`hello` and `info()` carry the numbers below as `limits`, so a plugin can read them rather than copy them.
+
+| `limits` key | v1 | |
+|---|---|---|
+| `maxBlocks` | 1,000,000 | blocks in one read or one `objects.add`; a build holds at most this many in all |
+| `maxPalette` | 4,096 | different block names in one `{ palette }` |
+| `maxNameLength` | 256 | characters in one block name |
+| `maxCoord` | 4,096 | relative positions in `objects.add` stay within ±this on each axis |
+| `maxMessageBytes` | 32 MB | one message, counting typed arrays and strings |
+| `callsPerSecond` | 20 | on average, with bursts up to `burst` |
+| `burst` | 40 | |
+| `notifySeconds` | 2 | at most one `notify` this often; extra ones fail with `rate-limited` |
+| `maxFields` | 40 | fields in a panel |
+| `maxRows` | 500 | rows in a `list` field |
+| `maxText` | 200 | characters in a note, a text field or a message |
+
+Timeouts: `ready` within 5 s of starting; 30 s without a `pong` asks the player; the Worker ends 1 s after `stopping`.
+Questions to the player have no timeout. One question is open at a time per plugin (a second fails with `busy`), and
+one `objects.add` runs at a time.
+
+`objects.add` at an exact spot keeps the object inside the build's area: x and z within ±250,000, y within ±2,048.
+
+## Versions
+
+- `bb: 1` in every message is the protocol version; `api` in the manifest and in `hello` is the API version. They move
+  together.
+- Within version 1, Blockbrush may add calls, events, field kinds, error codes, `limits` keys and result fields. A
+  plugin should ignore fields it doesn't know.
+- Anything that would break a version 1 plugin makes version 2. Blockbrush keeps running version 1 plugins alongside.
+
+### Planned, not in v1
+
+- `download`: hand the player a file to save, asked every time.
+- Changing blocks of an existing object, rather than adding a new one.
+- Reading objects as objects (names, layers), not only blocks.
+- Writing on signs, banners, cushions.
