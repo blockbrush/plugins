@@ -2,7 +2,7 @@
 
 1. Copy this folder into a repo of your own.
 2. In `plugin.json`, set `id` (lower case, dashes), `name`, `author`, `description`, and the `permissions` your code
-   needs: `read-selection`, `read-build`, `add-object` ([docs/api.md](../docs/api.md#permissions)). Ask for as little
+   needs: `read-selection`, `read-clicks`, `read-build`, `add-object`, `change-blocks` ([docs/api.md](../docs/api.md#permissions)). Ask for as little
    as you can: the player sees the list before loading your plugin.
 3. Write your plugin in `main.js`, using the `blockbrush` global ([docs/api.md](../docs/api.md)). It runs in a
    Worker: no page, no `document`, no network.

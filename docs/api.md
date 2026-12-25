@@ -1,7 +1,7 @@
 # Plugin API, version 1
 
-**Status:** designed, not built into Blockbrush yet. [host-plan.md](host-plan.md) is the plan for the Blockbrush side.
-The calls below are what v1 will offer; details may still move until it ships.
+**Status:** built (December 2026). [host-plan.md](host-plan.md) is how the Blockbrush side was planned, and what was
+settled on the way.
 
 - [How a plugin runs](#how-a-plugin-runs)
 - [The manifest](#the-manifest-pluginjson)
@@ -20,9 +20,10 @@ The calls below are what v1 will offer; details may still move until it ships.
 
 A plugin is two files at an https address: `plugin.json` (what it is and what it asks for) and one script.
 
-1. The player gives Blockbrush the address of `plugin.json` (Plugins › Load a plugin). Blockbrush fetches both files,
-   shows what the plugin asks for, and loads it only if the player says yes. It keeps a copy, so the plugin works
-   offline and doesn't change under the player until they update it.
+1. The player opens Plugins and presses Get on one from the shelf (the reviewed ones, this repo's `index.json`), which
+   says what each may do. Or they paste the address of any `plugin.json`; Blockbrush then shows what it asks for and
+   loads it only if the player says yes. Either way it keeps a copy, so the plugin works offline and doesn't change
+   under the player until they update it.
 2. When the player runs it, Blockbrush starts the script in a **Worker inside a sandboxed, hidden frame**:
    - It has no access to the page, the player's saved builds, cookies or storage (the frame has an origin of its own
      that matches nothing: `sandbox="allow-scripts"` without `allow-same-origin`).
@@ -86,13 +87,16 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
 | Permission | Lets the plugin | The player is asked |
 |---|---|---|
 | `read-selection` | read the selected blocks ([`selection.read`](#selectionread)) and hear when the selection changes | when loading it: it's in the list the load prompt shows |
+| `read-clicks` | take the player's clicks in the view ([`pick.start`](#pickstart)), and read the blocks round a clicked one ([`build.read`](#buildread) with a `box`) | when loading it |
 | `read-build` | read every block on show in the open build ([`build.read`](#buildread)) | when loading it, **and** the first time it reads |
 | `add-object` | add blocks to the build as a new object ([`objects.add`](#objectsadd)) | when loading it, **and** the first time it adds |
+| `change-blocks` | erase and change blocks in the build ([`build.change`](#buildchange)) | when loading it, **and** the first time it changes something |
 
 - An answer to a first-time question (Allow / Don't allow) is kept for that version of the plugin. A new version asks
   again. The player can take answers back in the Plugins list.
 - "Don't allow" makes the call fail with `denied`. The plugin can carry on; asking again in the same run fails at once
-  with `denied`, without bothering the player.
+  with `denied`, without bothering the player. Esc on the question is "not now": `denied` for this run, asked again in
+  the next.
 - Panels and messages need no permission.
 - A plugin never sees the player's other builds, the build's name, files, settings or texture pack.
 
@@ -128,7 +132,8 @@ hands to the Worker when it starts. Data is copied (structured clone); typed arr
 ```
 
 Anything else (no `bb: 1`, an unknown `call`, `args` that isn't a plain object) is answered with `bad-message` when it
-has a usable `id`, and dropped otherwise. Ten bad messages in a run stop the plugin.
+has a usable `id`, and dropped otherwise. Ten bad messages in a run stop the plugin, and so do 2,000 messages of any
+kind within a second.
 
 ## Handshake
 
@@ -185,6 +190,7 @@ The client has two helpers for this shape (see [client.js](client.js)):
 ```js
 const b = blockbrush.blocks();           // a builder
 b.set(0, 0, 0, "minecraft:stone");       // a later set() of the same spot replaces the earlier
+b.erase(1, 0, 0);                        // air: for build.change, that spot's block goes
 b.count;                                 // blocks so far
 const blocks = b.done();                 // { palette, xyz, ids }
 
@@ -229,6 +235,55 @@ The blocks are what the player sees: paint, erasing, stair corners and fence joi
 `blockbrush.build.read()` → `call: "build.read"`, no args. Needs `read-build`; asks the first time.
 
 The same answer as `selection.read`, with `from: "build"`, for every block on show in the open build.
+
+`blockbrush.build.read({ box: { min: [x, y, z], max: [x, y, z] } })` gives only the blocks inside that box, both
+corners included. A box that stays within `clickReach` (64) blocks of a block the player clicked in this run needs only
+`read-clicks`, and asks nothing. Any other box needs `read-build`.
+
+### `build.change`
+
+`blockbrush.build.change({ blocks, say, name })` → `call: "build.change"`. Needs `change-blocks`; asks the first time.
+
+| Argument | |
+|---|---|
+| `blocks` | `{ palette, xyz, ids }` in the build's own coordinates, at most `maxChange` (100,000) of them. When a spot is given twice, the later one wins. |
+| `say` | what it did, for History: "<plugin name>: <say>". Up to 60 characters. |
+| `name` | the name in Layers for the object that holds blocks put in empty spots (by default the plugin's name). |
+
+What happens at each spot:
+
+- **Air** (`b.erase(x, y, z)`) erases the block there. Where objects overlap, all of them lose it, and a door or bed
+  goes with its other half.
+- **A block on a block** changes that block, as painting it would; it stays part of its object.
+- **A block in an empty spot** is added, to one object of the plugin's own.
+
+```js
+{ erased: 51, changed: 4, added: 12, skipped: 0 }
+```
+
+`skipped` counts the blocks left alone, because the player's own tools would leave them alone too: blocks of locked
+objects, blocks cut away by the levels slider, and, while the player has blocks selected, everything outside that
+selection. The whole call is **one undo step**. It fails with `bad-block`, `busy` and `too-big` as `objects.add` does.
+
+### `pick.start`
+
+`blockbrush.pick.start({ radius, ground, hint })` → `call: "pick.start"`. Needs `read-clicks`, and a panel on screen (the
+player turns clicks on and off with a button there). Answers `{ on }`.
+
+| Argument | |
+|---|---|
+| `radius` | 0 to 32: the size of the rings drawn round the block under the pointer, to show how far a click reaches. 0 (the default): only the block's outline. |
+| `ground` | `true`: a click on empty ground counts too. |
+| `hint` | up to 80 characters, shown over the view: "<plugin name>: <hint>. Esc stops." |
+
+From then on a click on the build sends the event `pick.block`; a drag still turns the view. Call it again to change
+the radius or the hint. It ends with `pick.stop()`, or when the player presses Esc, takes another tool or opens Photo
+mode or Walk inside (the event `pick.end` says which). Once the player has ended it, only the player can turn it on
+again: `pick.start` then keeps the new settings and answers `{ on: false }`.
+
+### `pick.stop`
+
+`blockbrush.pick.stop()` → `call: "pick.stop"`, no args. Needs `read-clicks`.
 
 ### `objects.add`
 
@@ -300,10 +355,12 @@ text up to 40 characters.
 | `choice` | `options`: 2–12 `{ value, label }`, value a string up to 40 | one of the values |
 | `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
 | `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker |
-| `note` | `text` (up to 200) | none: text to read, for tips or a result |
+| `note` | `text` (up to 200) | none: text to read, for tips or a result. Empty text takes no room. |
+| `copy` | `text` (up to 1,000) | none: text in a box with a Copy button, for a command or a list to paste elsewhere |
 | `list` | `rows`: up to 500 `{ block?, text, value? }` | none: rows to read, a swatch when `block` is a block name |
 
-In a list row, `text` is up to 80 characters and `value` a number or up to 40 characters.
+In a list row, `text` is up to 80 characters and `value` a number or up to 40 characters. Text that's too long is cut,
+here and in every other place that shows text.
 
 **Buttons**: up to 4 `{ id, label, primary? }`, along the panel's foot. The panel's Stop button is Blockbrush's own.
 
@@ -322,6 +379,8 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 |---|---|---|
 | `panel.change` | `{ id, value, values }` | a field changed. Sliders and number fields send when let go or typed, not on every step. |
 | `panel.button` | `{ id, values }` | a button was pressed. |
+| `pick.block` | `{ x, y, z, face, block }` | the player clicked a block (after `pick.start`): where it is, the side clicked as `[x, y, z]` pointing out of it (`[0, 1, 0]` is its top) and its name. With `ground`, a click on empty ground gives the spot a block would go, `face` `[0, 1, 0]` and `block` `null`. |
+| `pick.end` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
 | `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |
 | `stopping` | `{ why }` | the plugin is about to be stopped: `"closed"` (panel closed), `"stop"` (Stop pressed), `"build"` (another build opened). The Worker ends 1 second later; calls made meanwhile fail with `stopped`. |
 
@@ -347,6 +406,8 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `limits` key | v1 | |
 |---|---|---|
 | `maxBlocks` | 1,000,000 | blocks in one read or one `objects.add`; a build holds at most this many in all |
+| `maxChange` | 100,000 | blocks in one `build.change` |
+| `clickReach` | 64 | how far from a clicked block `read-clicks` lets a plugin read |
 | `maxPalette` | 4,096 | different block names in one `{ palette }` |
 | `maxNameLength` | 256 | characters in one block name |
 | `maxCoord` | 4,096 | relative positions in `objects.add` stay within ±this on each axis |
@@ -357,10 +418,11 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxFields` | 40 | fields in a panel |
 | `maxRows` | 500 | rows in a `list` field |
 | `maxText` | 200 | characters in a note, a text field or a message |
+| `maxCopy` | 1,000 | characters in a `copy` field |
 
 Timeouts: `ready` within 5 s of starting; 30 s without a `pong` asks the player; the Worker ends 1 s after `stopping`.
 Questions to the player have no timeout. One question is open at a time per plugin (a second fails with `busy`), and
-one `objects.add` runs at a time.
+one `objects.add` or `build.change` runs at a time.
 
 `objects.add` at an exact spot keeps the object inside the build's area: x and z within ±250,000, y within ±2,048.
 
@@ -375,6 +437,5 @@ one `objects.add` runs at a time.
 ### Planned, not in v1
 
 - `download`: hand the player a file to save, asked every time.
-- Changing blocks of an existing object, rather than adding a new one.
 - Reading objects as objects (names, layers), not only blocks.
 - Writing on signs, banners, cushions.

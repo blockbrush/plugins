@@ -29,7 +29,7 @@
         "permissions": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["read-selection", "read-build", "add-object"] },
+          "items": { "enum": ["read-selection", "read-clicks", "read-build", "add-object", "change-blocks"] },
           "description": "Exactly the permissions its plugin.json asks for."
         },
         "url": {

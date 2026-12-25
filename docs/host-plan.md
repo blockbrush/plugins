@@ -3,6 +3,23 @@
 What `index.html` needs so plugins work as [api.md](api.md) describes. Written to be handed over as the brief for that
 work. Names of Blockbrush's own functions are as of Nov 2026 (check they still exist).
 
+**Built in December 2026** (index.html, section "Plugins"). What came out differently, or was added:
+
+- **The shelf** (`#plugins-dialog`, laid out like Browse builds): this repo's index with a Get button on each. The card
+  already says what the plugin may do, so Get asks nothing more. Under it, the player's own plugins (Run, Update,
+  Remove, answers to take back) and the address field, whose prompt is the one of §2.
+- **The button** is a puzzle piece in the header, by ⌘K's magnifier (Kuues may move it).
+- **The frame's policy** names a fresh nonce per frame, not the boot script's hash. The page's own policy still has the
+  hash (`tools/csp.js`).
+- **Before the first plugin of a visit** the sandbox is tried from inside (`plugProve`): if a script gets anything over
+  the network, plugins stay off in that browser.
+- **Kept plugins** are a record `"plugins"` in the builds store, not a store of their own (a new store would need a new
+  version of the database, which another open tab can block).
+- **Several plugins**: one panel, a tab for each. One Stop button, no × beside it.
+- **Clicks** (`pick.start`), **a box round a click** (`build.read({ box })`), **`build.change`** and the **`copy`** field:
+  new permissions `read-clicks` and `change-blocks`; api.md has the rules.
+- A field the player is typing in or dragging isn't redrawn when the plugin updates it.
+
 ## The decisions this follows
 
 - **One file stays one file.** The sandbox is made inside index.html (a `srcdoc` frame plus a Worker), so plugins
@@ -197,7 +214,7 @@ Fields are drawn from the description, every string through `esc()` or set as `t
 Settings' values live in the router (so `values` is always the panel's state), not in the plugin. Keys typed in the
 panel's fields stay there (the "keys with a control focused" rule). Esc closes a focused field's edit, not the panel.
 
-Several plugins' panels stack down the right like the House panel's spot, or one panel with tabs: Kuues's call.
+Several plugins share one panel, with a tab each.
 
 ## 7. Debug and tests
 

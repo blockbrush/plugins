@@ -1,0 +1,11 @@
+{
+  "id": "explosion",
+  "name": "Explosion",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT.",
+  "api": 1,
+  "main": "main.js",
+  "permissions": ["read-clicks", "change-blocks"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/explosion"
+}

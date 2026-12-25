@@ -4,30 +4,36 @@ Plugins add tools to [Blockbrush](https://blockbrush.app), the Minecraft build p
 write one: a generator for spiral stairs, a counter for what a build needs, a tool for a kind of build Blockbrush
 doesn't know yet.
 
-**Status:** the plugin API is designed ([docs/api.md](docs/api.md)) but not built into Blockbrush yet. This repo holds
-the API, a template, two example plugins and the list of reviewed plugins, ready for when it lands.
+This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, three plugins of our own and the list of
+reviewed plugins, which is the shelf you see in Blockbrush.
+
+## Using one
+
+Open Plugins (the puzzle piece at the top of Blockbrush), press **Get** on one, and its panel opens. Try **Explosion**:
+click your build and it blows a crater there, by the game's own rules. Undo brings the blocks back.
+
+A plugin that isn't on the shelf loads by the address of its `plugin.json` (a GitHub file works), pasted at the bottom of
+the same window. Plugins need a computer or a tablet; phones have no room for the panel.
 
 ## What a plugin is
 
 Two files at a web address:
 
 - `plugin.json`: its name, author, version, and what it asks permission for.
-- `main.js`: its code, written against the `blockbrush` API: read the selected blocks, add blocks as a new object,
-  show a small panel of settings, show a message.
+- `main.js`: its code, written against the `blockbrush` API: read the selected blocks, take clicks on the build, add or
+  change blocks, show a small panel of settings, show a message.
 
-The player loads a plugin by pasting the address of its `plugin.json` (a GitHub file works) into Blockbrush.
-Blockbrush shows what it is and what it asks for, and loads it only if the player says yes. Plugins live in their
-authors' own repos, not here.
+Plugins live in their authors' own repos, not here.
 
 ## Making one
 
 1. Copy [template/](template/) into a repo of your own.
 2. Fill in `plugin.json` and write `main.js`. [docs/api.md](docs/api.md) has every call; the
-   [examples](examples/) show a generator and a read-only tool.
+   [examples](examples/) show a generator, a click tool and a read-only tool.
 3. Push it, and load it in Blockbrush with the raw address of your `plugin.json`.
 
 While you work on it, open Blockbrush with `?debug` and it also loads plugins from `http://localhost`, and shows your
-plugin's errors.
+plugin's errors. `node scripts/serve.js` here serves the plugins in [examples/](examples/) that way.
 
 ## Getting it listed
 
@@ -53,8 +59,8 @@ The short version: a plugin can only touch what you let it, and never your other
 - **It can only ask.** Everything a plugin does goes through a short list of calls, and Blockbrush checks every one.
   It can't draw on the page either: it describes a panel and Blockbrush draws it, so a plugin can't fake a Blockbrush
   dialog or a sign-in box.
-- **You say yes first.** Before it loads, you see what it asks for. Reading your whole build or adding blocks asks
-  again the first time it happens. Anything it adds is one step you can undo.
+- **You say yes first.** Before it loads, you see what it asks for. Reading your whole build, adding blocks
+  or changing them asks again the first time it happens. Anything it does to a build is one step you can undo.
 - **You can stop it.** Its panel has a Stop button, and a plugin stuck in a loop can't freeze Blockbrush.
 - **Reviewed means a person read it.** The mark says someone read that exact version's code. Plugins that aren't
   listed still load, with a plainer warning: the sandbox protects you either way, the review just adds a pair of eyes.
@@ -68,9 +74,10 @@ docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
 docs/host-plan.md    what Blockbrush itself needs, to run plugins
 template/            copy this to start a plugin
-examples/            spiral-stairs (a generator) and block-stats (read only)
+examples/            explosion (a click tool), spiral-stairs (a generator) and block-stats (read only)
 index.json           reviewed plugins; its rules in index.schema.json
 scripts/check.js     checks index.json and the manifests here (--fetch: the listed plugins too)
+scripts/serve.js     serves examples/ to a Blockbrush on your computer, to try them
 ```
 
 ## Licence

@@ -10,7 +10,7 @@
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
 
 const ROOT = path.join(__dirname, "..");
-const PERMS = ["read-selection", "read-build", "add-object"];
+const PERMS = ["read-selection", "read-clicks", "read-build", "add-object", "change-blocks"];
 const ID = /^[a-z0-9][a-z0-9-]{1,39}$/, VERSION = /^\d+\.\d+\.\d+$/, MAIN = /^[A-Za-z0-9_.-]+\.js$/;
 const URL_PINNED = /^https:\/\/raw\.githubusercontent\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[0-9a-f]{40}\/([A-Za-z0-9_.-]+\/)*plugin\.json$/;
 const MANIFEST_MAX = 16 * 1024, MAIN_MAX = 512 * 1024;

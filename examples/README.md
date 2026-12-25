@@ -4,7 +4,9 @@ Small plugins of our own, to read and copy. Each folder is a whole plugin: `plug
 
 | Plugin | Shows | Asks for |
 |---|---|---|
+| [explosion](explosion/) | a click tool: rings round the block under the pointer, reads the blocks round a click, erases and changes blocks as one undo step, a command to copy | `read-clicks`, `change-blocks` |
 | [spiral-stairs](spiral-stairs/) | a generator: a panel of settings, blocks worked out in the plugin, added as one new object | `add-object` |
 | [block-stats](block-stats/) | a read-only tool: reads the selection, follows its changes, shows the result in a list | `read-selection` |
 
-They'll be listed in `index.json` once this repo is public, so their addresses work for everyone.
+All three are listed in `index.json`. To try a change of yours, run `node scripts/serve.js` and open Blockbrush with
+`?debug&plugins=http://localhost:8910/index.json`.

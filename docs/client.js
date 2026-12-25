@@ -82,20 +82,26 @@
   function fullName(name) { return name.startsWith("minecraft:") ? name : "minecraft:" + name; }
 
   // A builder: set(x, y, z, name) as often as you like, then done() for { palette, xyz, ids }.
-  // A later set() of the same spot replaces the earlier one; set(x, y, z, null) or air removes it.
+  // A later set() of the same spot replaces the earlier one; set(x, y, z, null) or air takes it out again.
+  // erase(x, y, z) puts air there, for build.change: that spot's block goes.
   function blocks() {
     const palette = [], paletteAt = new Map(), spots = new Map();
+    const at = (x, y, z) => {
+      if (![x, y, z].every(Number.isInteger)) throw new TypeError("block positions must be whole numbers");
+      return x + "," + y + "," + z;
+    };
+    const put = (x, y, z, n) => {
+      let i = paletteAt.get(n);
+      if (i === undefined) { i = palette.length; palette.push(n); paletteAt.set(n, i); }
+      spots.set(at(x, y, z), [x, y, z, i]);
+    };
     return {
       set(x, y, z, name) {
-        if (![x, y, z].every(Number.isInteger)) throw new TypeError("block positions must be whole numbers");
-        const key = x + "," + y + "," + z;
-        if (name == null || AIR.has(fullName(name).slice(10))) { spots.delete(key); return this; }
-        const n = fullName(String(name));
-        let i = paletteAt.get(n);
-        if (i === undefined) { i = palette.length; palette.push(n); paletteAt.set(n, i); }
-        spots.set(key, [x, y, z, i]);
+        const n = name == null ? "" : fullName(String(name));
+        if (!n || AIR.has(n.slice(10))) spots.delete(at(x, y, z)); else put(x, y, z, n);
         return this;
       },
+      erase(x, y, z) { put(x, y, z, "minecraft:air"); return this; },
       get count() { return spots.size; },
       done() {
         const xyz = new Int32Array(spots.size * 3), ids = new Uint16Array(spots.size);
@@ -114,7 +120,8 @@
     BlockbrushError,
     info: () => call("info"),
     selection: Object.freeze({ read: () => call("selection.read") }),
-    build: Object.freeze({ read: () => call("build.read") }),
+    build: Object.freeze({ read: args => call("build.read", args), change: args => call("build.change", args) }),
+    pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
     objects: Object.freeze({ add: args => call("objects.add", args) }),
     panel: Object.freeze({
       show: spec => call("panel.show", spec),
