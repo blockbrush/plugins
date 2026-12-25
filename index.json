@@ -1,5 +1,52 @@
 {
   "$schema": "./index.schema.json",
   "version": 1,
-  "plugins": []
+  "plugins": [
+    {
+      "id": "explosion",
+      "name": "Explosion",
+      "author": "Kuues",
+      "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT.",
+      "version": "1.0.0",
+      "api": 1,
+      "permissions": [
+        "read-clicks",
+        "change-blocks"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f7e2e8b0afd432c824c0ae448fa984d05d03e777/examples/explosion/plugin.json",
+      "sha256": "8e68e448c2b2731d363f8a89e184b07a3a8810cbeea4dd75ceded0fd7048aaea",
+      "source": "https://github.com/blockbrush/plugins/tree/main/examples/explosion",
+      "added": "2026-12-26"
+    },
+    {
+      "id": "spiral-stairs",
+      "name": "Spiral stairs",
+      "author": "Kuues",
+      "description": "A spiral staircase round a pillar: pick its size, which way it turns and its blocks.",
+      "version": "1.0.0",
+      "api": 1,
+      "permissions": [
+        "add-object"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f7e2e8b0afd432c824c0ae448fa984d05d03e777/examples/spiral-stairs/plugin.json",
+      "sha256": "a2aa21f4b2f19384bbcd1285738e05992e335bf18a0b4bde2071c643dfb2a4ce",
+      "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
+      "added": "2026-12-26"
+    },
+    {
+      "id": "block-stats",
+      "name": "Block stats",
+      "author": "Kuues",
+      "description": "Counts the blocks in the selection, most used first. Read only: it changes nothing.",
+      "version": "1.0.0",
+      "api": 1,
+      "permissions": [
+        "read-selection"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f7e2e8b0afd432c824c0ae448fa984d05d03e777/examples/block-stats/plugin.json",
+      "sha256": "a8c05a40567abae7431b7242a114aa92eafe241bb5d813120663c6e24e7f06cd",
+      "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
+      "added": "2026-12-26"
+    }
+  ]
 }
