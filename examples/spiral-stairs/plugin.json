@@ -1,9 +1,9 @@
 {
   "id": "spiral-stairs",
   "name": "Spiral stairs",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Kuues",
-  "description": "A spiral staircase round a pillar: pick its size, which way it turns and its blocks.",
+  "description": "A spiral staircase of slabs, half a block a step, round a pillar or open in the middle: pick its size, which way it turns and its blocks.",
   "api": 1,
   "main": "main.js",
   "permissions": ["add-object"],
