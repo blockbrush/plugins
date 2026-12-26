@@ -39,15 +39,15 @@
       "id": "block-stats",
       "name": "Block stats",
       "author": "Kuues",
-      "description": "Counts the blocks in the selection, most used first, and swaps any of them for another block.",
-      "version": "1.1.0",
+      "description": "Counts the blocks in the selection, most used first, and replaces any of them with another block or a mix, or takes them out.",
+      "version": "1.2.0",
       "api": 1,
       "permissions": [
         "read-selection",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/e7ee8b694a58477eaf4f74668f711e51117c3c07/examples/block-stats/plugin.json",
-      "sha256": "41ef08106a5d6b92437c38aca30c9f10232645740302a9931c47bd1ed75e64b6",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/0939dc94d49369e95831e6bb08e715dd940f2c1c/examples/block-stats/plugin.json",
+      "sha256": "af3f371c69e4ae26e63c027d77c2efd16cb0bc5d24179575cf16727a4d0d05ae",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
       "added": "2026-12-26"
     }
