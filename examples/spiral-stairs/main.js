@@ -18,9 +18,10 @@ const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]], ROUND = [...SIDES, [1, 1], [1,
 
 // The staircase about 0, 0, its lowest step at y 0. `solid(x, y, z)` says whether something stands there already.
 // Gives back its blocks, with air where the way has to be cleared.
-function spiral({ way, radius, width, height, turn, from, middle, side, steps, pillar, edge, railing, clear }, solid = () => false, keepMiddle = false) {
+function spiral({ way, radius, width, height, turn, from, steps, pillar, edge, railing, clear }, solid = () => false, keepMiddle = false) {
+  // (pillar, edge and railing are "" when switched off; without a pillar the middle is open)
   const spots = new Map(), slab = base(steps), post = base(pillar), string = base(edge), fence = base(railing);
-  const inner = Math.max(middle === "open" ? Math.min(2, radius - 2) : 0, radius - width), sign = turn === "ccw" ? -1 : 1, down = way === "down";
+  const inner = Math.max(!post ? Math.min(2, radius - 2) : 0, radius - width), sign = turn === "ccw" ? -1 : 1, down = way === "down";
   const reach = radius + 2, last = height * 2 - 1;
   const inMiddle = (x, z) => Math.hypot(x, z) <= inner + 0.3, inStep = (x, z) => !inMiddle(x, z) && Math.hypot(x, z) <= radius + 0.4;
   const free = (x, y, z) => { if (clear && solid(x, y, z) && !spots.has(key(x, y, z))) spots.set(key(x, y, z), [x, y, z, null]); };
@@ -49,9 +50,9 @@ function spiral({ way, radius, width, height, turn, from, middle, side, steps, p
   // the spots seen from above: the steps, and the edge along them (outside, and round an open middle)
   const cells = new Map(), edges = new Map();
   for (let x = -reach; x <= reach; x++) for (let z = -reach; z <= reach; z++) {
-    const mid = inMiddle(x, z), on = inStep(x, z), by = !on && side !== "none" && (!mid || (middle === "open" && inner >= 2)) && ROUND.some(([i, k]) => inStep(x + i, z + k));
+    const mid = inMiddle(x, z), on = inStep(x, z), by = !on && (string || fence) && (!mid || (!post && inner >= 2)) && ROUND.some(([i, k]) => inStep(x + i, z + k));
     if (on) cells.set(key(x, z), [x, z, step(x, z)]); else if (by) edges.set(key(x, z), [x, z, step(x, z)]);
-    if (mid && middle === "pillar") for (let y = 0; y < height + (side === "rail" ? 1 : 0); y++) { if (!(keepMiddle && !x && !z && solid(x, y, z))) put(x, y, z, post); }
+    if (mid && post) for (let y = 0; y < height + (fence ? 1 : 0); y++) { if (!(keepMiddle && !x && !z && solid(x, y, z))) put(x, y, z, post); }
     else if (down && (mid || on || by)) for (let y = 0; y < height; y++) if (!(keepMiddle && !x && !z)) free(x, y, z);
   }
 
@@ -65,11 +66,13 @@ function spiral({ way, radius, width, height, turn, from, middle, side, steps, p
   each(cells, (x, z, to, low) => {
     for (let y = low >> 1; y <= to >> 1; y++) put(x, y, z, `${slab}[type=${low <= y * 2 ? to >= y * 2 + 1 ? "double" : "bottom" : "top"}]`);
   });
-  // the edge is whole blocks, so a railing stands on it; both stay open where you get on and off
+  // the edge is whole blocks, so a railing stands on it (with no edge it runs down beside the steps instead); the railing
+  // stays open where you get on and off
   each(edges, (x, z, to, low, h) => {
     if (h < 1) return;
-    for (let y = low >> 1; y <= to >> 1; y++) put(x, y, z, string);
-    if (side === "rail" && h <= last) put(x, (to >> 1) + 1, z, fence);
+    if (!string && h > last) { if (down) spots.delete(key(x, to >> 1, z)); return; }   // the ground stays, to step off onto
+    for (let y = low >> 1; y <= to >> 1; y++) put(x, y, z, string || fence);
+    if (fence && h <= last) put(x, (to >> 1) + 1, z, fence);
   });
   const out = blockbrush.blocks();
   let count = 0;
@@ -91,14 +94,10 @@ const many = (n, what) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"
         options: [{ value: "cw", label: "Clockwise" }, { value: "ccw", label: "Anticlockwise" }] },
       { id: "from", kind: "choice", label: "You get on from the", value: "south",
         options: [{ value: "north", label: "North" }, { value: "east", label: "East" }, { value: "south", label: "South" }, { value: "west", label: "West" }] },
-      { id: "middle", kind: "choice", label: "In the middle", value: "pillar",
-        options: [{ value: "pillar", label: "A pillar" }, { value: "open", label: "Open" }] },
-      { id: "side", kind: "choice", label: "Along the steps", value: "rail",
-        options: [{ value: "none", label: "Nothing" }, { value: "edge", label: "An edge" }, { value: "rail", label: "A railing" }] },
       { id: "steps", kind: "block", label: "Steps", value: "minecraft:oak_slab", only: "slab" },
-      { id: "pillar", kind: "block", label: "Pillar", value: "minecraft:dark_oak_log", only: "full" },
-      { id: "edge", kind: "block", label: "Edge", value: "minecraft:dark_oak_planks", only: "full" },
-      { id: "railing", kind: "block", label: "Railing", value: "minecraft:dark_oak_fence" },
+      { id: "pillar", kind: "block", label: "Pillar", optional: true, value: "minecraft:dark_oak_log", only: "full" },
+      { id: "edge", kind: "block", label: "Edge", optional: true, value: "minecraft:dark_oak_planks", only: "full" },
+      { id: "railing", kind: "block", label: "Railing", optional: true, value: "minecraft:dark_oak_fence" },
       { id: "clear", kind: "toggle", label: "Clear what's in the way", value: true },
       { id: "said", kind: "note", text: "" }
     ]

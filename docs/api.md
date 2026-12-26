@@ -357,7 +357,7 @@ text up to 40 characters. `hidden: true` leaves it out of the panel; it keeps it
 | `toggle` | | `true` / `false` |
 | `choice` | `options`: 2–12 `{ value, label }`, value a string up to 40 | one of the values |
 | `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
-| `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker |
+| `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker. With `optional: true` a tick box beside it switches it off: then the value is `""`, and ticked again it's the block it was. `off: true` starts it switched off, `value` being the block it gets once ticked |
 | `blocks` | `only` as for `block`, `max` (1–12, default 8) | a list of block names, at least one: a mix, which the player adds to and takes from |
 | `note` | `text` (up to 200) | none: text to read, for tips or a result. Empty text takes no room. |
 | `copy` | `text` (up to 1,000) | none: text in a box with a Copy button, for a command or a list to paste elsewhere |
