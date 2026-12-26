@@ -39,6 +39,7 @@
         },
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the main script's bytes, in hex." },
         "source": { "type": "string", "pattern": "^https://", "description": "Where people can read the code (a repo or folder page)." },
+        "picture": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,60}\\.(png|jpg|webp)$", "description": "Optional: a picture for its card, a file beside its plugin.json (same commit). 16:9, 800 × 450 is plenty, at most 300 KB, and none of the game's own textures in it." },
         "added": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "When this version was listed." }
       }
     }
