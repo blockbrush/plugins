@@ -15,9 +15,9 @@
     constructor(code, message) { super(message || code); this.name = "BlockbrushError"; this.code = code; }
   }
 
-  // Typed arrays in the blocks shape are handed over rather than copied (the plugin can't use them afterwards).
+  // Typed arrays in the blocks shape (marks have it too) are handed over rather than copied (the plugin can't use them afterwards).
   function transferables(args) {
-    const b = args && args.blocks, out = [];
+    const b = args && (args.blocks || args.marks), out = [];
     if (b) for (const a of [b.xyz, b.ids]) if (ArrayBuffer.isView(a) && !out.includes(a.buffer)) out.push(a.buffer);
     return out;
   }
@@ -123,6 +123,7 @@
     build: Object.freeze({ read: args => call("build.read", args), change: args => call("build.change", args) }),
     pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
     objects: Object.freeze({ add: args => call("objects.add", args) }),
+    view: Object.freeze({ mark: args => call("view.mark", args) }),
     panel: Object.freeze({
       show: spec => call("panel.show", spec),
       update: changes => call("panel.update", changes),

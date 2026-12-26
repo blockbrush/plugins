@@ -1,0 +1,61 @@
+// Checks what examples/who-can-spawn says about blocks, monsters and biomes against a copy of the game. No game files belong
+// in this repo: both inputs are made from your own game and stay on your computer.
+//
+//   unzip -q ~/Library/Application\ Support/minecraft/versions/26.3/26.3.jar 'data/minecraft/worldgen/biome/*' -d /tmp/game
+//   CP=<the jar and every library its .json names, joined with ":">     (the jar's names are readable since 26.1)
+//   javac -cp "$CP" -d /tmp/cls scripts/spawn-facts/Dump.java && java -cp "/tmp/cls:$CP" Dump /tmp/dump.txt
+//   node scripts/spawn-facts/check.js /tmp/dump.txt /tmp/game
+"use strict";
+const fs = require("fs"), path = require("path");
+const [dump, game] = process.argv.slice(2);
+if (!dump || !game) { console.error("node check.js <dump.txt> <unpacked jar>"); process.exit(2); }
+const src = fs.readFileSync(path.join(__dirname, "../../examples/who-can-spawn/main.js"), "utf8");
+const { facts, MOBS, biomes } = new Function("blockbrush", src + "\n;return { facts, MOBS, biomes };")();
+const wrong = new Map(), say = (what, s) => { const k = s.replace(/\[.*/, "") + ": " + what; wrong.set(k, (wrong.get(k) || new Set()).add(s)); };
+let states = 0;
+for (const line of fs.readFileSync(dump, "utf8").split("\n")) {
+  if (line.startsWith("E|")) {
+    const e = line.split("|"), m = MOBS[e[1]];
+    if (m && (Math.abs(m[0] - e[5]) > 0.001 || Math.abs(m[1] - e[6]) > 0.001) && !/^(slime|magma_cube|sulfur_cube)$/.test(e[1])) say(`size ${m} for ${e[5]} × ${e[6]}`, e[1]);
+    if (m && !!(m[2] || "").includes("fire") !== (e[8] === "true")) say("fire immune", e[1]);
+    continue;
+  }
+  if (!line.startsWith("Block{")) continue;
+  const c = line.split("|"), name = c[0].replace(/^Block\{(.*?)\}/, "$1"), F = facts(name), bit = v => (v ? "1" : "0"), leaves = /_leaves$/.test(F.n);
+  states++;
+  if (bit(F.floor) !== c[1]) say(`floor should be ${c[1]}`, name);
+  if (bit(F.floor || F.n === "magma_block") !== c[2]) say(`floor for the fire immune should be ${c[2]}`, name);
+  if (bit(F.floor || leaves) !== c[3]) say(`floor for an ocelot should be ${c[3]}`, name);
+  const free = !F.whole && !F.water && !F.lava && !F.signal && !F.hurts;
+  // (tags aren't loaded outside a world, so rails, fire and campfires come out free there)
+  if (bit(free && !F.burns) !== c[4] && !/rail$|fire$/.test(F.n)) say(`room should be ${c[4]}`, name);
+  if (bit(free) !== c[5] && !/rail$/.test(F.n)) say(`room for the fire immune should be ${c[5]}`, name);
+  if ((F.water ? "water" : F.lava ? "lava" : "") !== c[6].replace("flowing_", "")) say(`fluid should be "${c[6]}"`, name);
+  if (F.light !== +c[7]) say(`light ${F.light} should be ${c[7]}`, name);
+  // (a vein or clump on no side at all isn't a block anyone has)
+  if (!/^(sculk_vein|resin_clump)$/.test(F.n) && (F.stops ? 15 : F.dims ? 1 : 0) !== +c[8]) say(`dampening ${F.stops ? 15 : F.dims ? 1 : 0} should be ${c[8]}`, name);
+  // faces: the game's order is down, up, north, south, west, east; ours −x, +x, −z, +z, −y, +y
+  const theirs = +c[9], ours = [4, 5, 2, 3, 0, 1].reduce((n, q, i) => n | (F.faces >> q & 1) << i, 0);
+  if (!F.stops && ours !== theirs) say(`faces ${ours} should be ${theirs}`, name);
+  // does each monster bump into it, wherever it can be round it?
+  const real = c[10].split(";").filter(s => s.trim()).map(s => s.trim().split(" ").map(Number));
+  for (const [mob, [w, h]] of Object.entries(MOBS)) {
+    const a = 0.5 - w / 2, b = 0.5 + w / 2, s = Math.ceil(w / 2 - 0.5);
+    const hits = (boxes, dx, dy, dz) => boxes.some(q => dx + q[3] / 16 > a && dx + q[0] / 16 < b && dz + q[5] / 16 > a && dz + q[2] / 16 < b && dy + q[4] / 16 > 0 && dy + q[1] / 16 < h);
+    for (let dy = -1; dy < h; dy++) for (let dz = -s; dz <= s; dz++) for (let dx = -s; dx <= s; dx++) if (hits(F.boxes, dx, dy, dz) !== hits(real, dx, dy, dz)) say(`${mob} ${hits(real, dx, dy, dz) ? "should bump into it" : "should fit"} ${dy < 0 ? "from above" : dx || dz ? "beside it" : ""}`, name);
+  }
+}
+const dir = path.join(game, "data/minecraft/worldgen/biome"), seen = new Set();
+for (const f of fs.readdirSync(dir)) {
+  const id = f.replace(".json", ""), B = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")), at = (B.attributes || {})["minecraft:gameplay/natural_mob_spawns"] || {};
+  const M = ((at.argument || at).spawns_by_category || {}).monster || [];
+  const sum = new Map(); for (const s of M) { const t = s.type.replace("minecraft:", ""); sum.set(t, (sum.get(t) || 0) + s.weight); }
+  const ours = biomes.get(id); seen.add(id);
+  if (!ours) { if (id !== "the_void") say("biome missing", id); continue; }
+  const a = [...sum].map(x => x.join(" ")).sort().join(), b = ours.spawns.map(s => s.mob + " " + s.weight).sort().join();
+  if (a !== b) say(`biome has ${a || "nothing" + (text === "{}" ? "" : " (" + text.slice(0, 80) + ")")}, ours ${b}`, id);
+}
+for (const id of biomes.keys()) if (!seen.has(id)) say("no such biome", id);
+for (const [k, s] of wrong) console.log(`${k}  (${s.size}, e.g. ${[...s][0]})`);
+console.log(`${states} block states, ${seen.size} biomes: ${wrong.size ? wrong.size + " differences" : "all as the game says"}`);
+process.exit(wrong.size ? 1 : 0);
