@@ -1,9 +1,9 @@
 {
   "id": "block-stats",
   "name": "Block stats",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Kuues",
-  "description": "Counts the blocks in the selection, most used first, and swaps any of them for another block.",
+  "description": "Counts the blocks in the selection, most used first, and replaces any of them with another block or a mix, or takes them out.",
   "api": 1,
   "main": "main.js",
   "permissions": ["read-selection", "change-blocks"],

@@ -348,7 +348,7 @@ await blockbrush.panel.show({
 `panel.show` answers `{ values }` (every field's value by id). Showing again replaces the panel.
 
 **Fields** (at most 40). Every field has an `id` (1–40 characters, unique in the panel) and `kind`. `label` is plain
-text up to 40 characters.
+text up to 40 characters. `hidden: true` leaves it out of the panel; it keeps its value.
 
 | `kind` | Settings | Value |
 |---|---|---|
@@ -358,17 +358,19 @@ text up to 40 characters.
 | `choice` | `options`: 2–12 `{ value, label }`, value a string up to 40 | one of the values |
 | `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
 | `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker |
+| `blocks` | `only` as for `block`, `max` (1–12, default 8) | a list of block names, at least one: a mix, which the player adds to and takes from |
 | `note` | `text` (up to 200) | none: text to read, for tips or a result. Empty text takes no room. |
 | `copy` | `text` (up to 1,000) | none: text in a box with a Copy button, for a command or a list to paste elsewhere |
-| `list` | `rows`: up to 500 `{ block?, text, value?, id? }`, `pick` (`true`: the player can pick one of the rows that have an `id`, text up to 256) | none: rows to read, a swatch when `block` is a block name. With `pick`: the picked row's `id`, `""` when none is |
+| `list` | `rows`: up to 500 `{ block?, text, value?, id? }`, `pick` (`true`: the player can pick one of the rows that have an `id`, text up to 256) | none: rows to read, a swatch when `block` is a block name. With `pick`: the picked row's `id`, `""` when none is. With `remove: true` too, Delete or Backspace with a row picked sends `panel.remove` |
 
 In a list row, `text` is up to 80 characters and `value` a number or up to 40 characters. Text that's too long is cut,
 here and in every other place that shows text.
 
 **Buttons**: up to 4 `{ id, label, primary? }`, along the panel's foot. The panel's Stop button is Blockbrush's own.
 
-`blockbrush.panel.update({ title?, values?, fields? })` → `call: "panel.update"`. `values` sets fields' values by id;
-each entry of `fields` replaces the field with the same id (e.g. new `rows` for a list). Answers `{ values }`.
+`blockbrush.panel.update({ title?, values?, fields?, buttons? })` → `call: "panel.update"`. `values` sets fields' values by id;
+each entry of `fields` replaces the field with the same id (e.g. new `rows` for a list), `buttons` all the buttons. Answers
+`{ values }`.
 
 `blockbrush.panel.close()` → `call: "panel.close"`. The plugin keeps running without a panel.
 
@@ -382,6 +384,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 |---|---|---|
 | `panel.change` | `{ id, value, values }` | a field changed. Sliders and number fields send when let go or typed, not on every step. |
 | `panel.button` | `{ id, values }` | a button was pressed. |
+| `panel.remove` | `{ id, value, values }` | Delete or Backspace with a row picked in a `list` that has `remove`: `value` is the row's `id`. |
 | `pick.block` | `{ x, y, z, face, block }` | the player clicked a block (after `pick.start`): where it is, the side clicked as `[x, y, z]` pointing out of it (`[0, 1, 0]` is its top) and its name. With `ground`, a click on empty ground gives the spot a block would go, `face` `[0, 1, 0]` and `block` `null`. |
 | `pick.end` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
 | `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |

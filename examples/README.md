@@ -6,7 +6,7 @@ Small plugins of our own, to read and copy. Each folder is a whole plugin: `plug
 |---|---|---|
 | [explosion](explosion/) | a click tool: rings round the block under the pointer, reads the blocks round a click, erases and changes blocks as one undo step, a command to copy | `read-clicks`, `change-blocks` |
 | [spiral-stairs](spiral-stairs/) | a generator you place with a click: reads what stands there, clears the way, adds the staircase as one object, and changes it where it stands as its settings change (`carve`, `replace`, a `live` slider) | `read-clicks`, `add-object`, `change-blocks` |
-| [block-stats](block-stats/) | a tool for the selection: reads it, follows its changes, shows the result in a list, and swaps the row picked for another block | `read-selection`, `change-blocks` |
+| [block-stats](block-stats/) | a tool for the selection: reads it, follows its changes, shows the result in a list, and replaces the block picked in it, or takes it out | `read-selection`, `change-blocks` |
 
 All three are listed in `index.json`. To try a change of yours, run `node scripts/serve.js` and open Blockbrush with
 `?debug&plugins=http://localhost:8910/index.json`.
