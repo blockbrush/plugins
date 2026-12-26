@@ -31,7 +31,7 @@
         "add-object",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/e88b63bc9227bffef06a80eb59208df72f47b444/examples/spiral-stairs/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/39dae46f22c2aa60b1ce315fbe4c1c058490d769/examples/spiral-stairs/plugin.json",
       "sha256": "2beed95414c8c8eda063f667ce1fd0b04a700013210fcf4d8c65330d1efbc082",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
       "picture": "preview.jpg",
@@ -48,7 +48,7 @@
         "read-selection",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/0939dc94d49369e95831e6bb08e715dd940f2c1c/examples/block-stats/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/39dae46f22c2aa60b1ce315fbe4c1c058490d769/examples/block-stats/plugin.json",
       "sha256": "af3f371c69e4ae26e63c027d77c2efd16cb0bc5d24179575cf16727a4d0d05ae",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
       "picture": "preview.jpg",
