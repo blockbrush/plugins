@@ -241,6 +241,9 @@ corners included. `without: uid` (an object of yours, added with `data`) reads t
 was carved for it back in place. A box that stays within `clickReach` (64) blocks of a block the player clicked in this run needs only
 `read-clicks`, and asks nothing. Any other box needs `read-build`.
 
+`cut: true`, beside `box` or alone, also gives the blocks the levels slider hides: a farm cut open to look into still has
+its roof. Hidden objects and layers stay left out.
+
 ### `build.change`
 
 `blockbrush.build.change({ blocks, say, name })` → `call: "build.change"`. Needs `change-blocks`; asks the first time.
@@ -265,6 +268,31 @@ What happens at each spot:
 `skipped` counts the blocks left alone, because the player's own tools would leave them alone too: blocks of locked
 objects, blocks cut away by the levels slider, and, while the player has blocks selected, everything outside that
 selection. The whole call is **one undo step**. It fails with `bad-block`, `busy` and `too-big` as `objects.add` does.
+
+### `view.mark`
+
+`blockbrush.view.mark({ marks, through })` → `call: "view.mark"`. Needs no permission: it only draws, over the build.
+
+```js
+blockbrush.view.mark({ marks: {
+  palette: [{ color: "#37c25a" }, { color: "#e5484d", shape: "cross" }],
+  xyz: Int32Array.of(4, 1, 2,  5, 1, 2),   // in the build's own coordinates
+  ids: Uint16Array.of(0, 1)                // each mark's place in the palette
+} });
+```
+
+| Argument | |
+|---|---|
+| `marks` | `{ palette, xyz, ids }`, as blocks are, at most `maxMarks` (50,000). Left out, or with none in it: the marks go. |
+| `through` | `true`: marks behind blocks show faintly too. |
+
+A look in the palette (256 at most) is `{ color, shape, up }`: `color` as `"#rrggbb"`, `shape` one of `"floor"` (a tile on the
+bottom of that space; the default), `"cross"` (the same with a cross on it) and `"box"` (a frame round the whole space), and
+`up`, 0 to 1, how far above the bottom a tile lies (on top of a carpet or a slab standing there).
+
+Each plugin has one set: the next call replaces it. Marks are not blocks: they're never in a download, a photo or a video, they
+make no undo step, and they go when the plugin stops or another build opens. Answers `{ count }`. Use shapes as well as colours to
+tell marks apart: not everyone sees red and green as different.
 
 ### `pick.start`
 
@@ -370,7 +398,7 @@ text up to 40 characters. `hidden: true` leaves it out of the panel; it keeps it
 | `number` | `min`, `max`, `step` (default 1) | a number, kept within min…max and on the step |
 | `slider` | `min`, `max`, `step` (default 1), `live` (`true`: `panel.change` comes while it's dragged too, not only when let go) | the same |
 | `toggle` | | `true` / `false` |
-| `choice` | `options`: 2–12 `{ value, label }`, value a string up to 40 | one of the values |
+| `choice` | `options`: 2–100 `{ value, label, group }`, value a string up to 40; `group` (optional) puts neighbouring options with the same one under that heading | one of the values |
 | `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
 | `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker. With `optional: true` a tick box beside it switches it off: then the value is `""`, and ticked again it's the block it was. `off: true` starts it switched off, `value` being the block it gets once ticked |
 | `blocks` | `only` as for `block`, `max` (1–12, default 8) | a list of block names, at least one: a mix, which the player adds to and takes from |
@@ -403,6 +431,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `object.open` | `{ uid, data, at }` | the player picked an object you added with `data` (or an undo gave it other settings): its settings, and where its `0, 0, 0` is. It counts as a click there for `read-clicks`. Listen for it as soon as `panel.show` has answered. |
 | `pick.block` | `{ x, y, z, face, block }` | the player clicked a block (after `pick.start`): where it is, the side clicked as `[x, y, z]` pointing out of it (`[0, 1, 0]` is its top) and its name. With `ground`, a click on empty ground gives the spot a block would go, `face` `[0, 1, 0]` and `block` `null`. |
 | `pick.end` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
+| `build.changed` | `{}` | the build changed: by the player, by undo or by a plugin (at most every 500 ms, and never in the middle of a drag). Only with `read-build` or `read-clicks`; read it again for the blocks. |
 | `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |
 | `stopping` | `{ why }` | the plugin is about to be stopped: `"closed"` (panel closed), `"stop"` (Stop pressed), `"build"` (another build opened). The Worker ends 1 second later; calls made meanwhile fail with `stopped`. |
 
@@ -440,6 +469,8 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `notifySeconds` | 2 | at most one `notify` this often; extra ones fail with `rate-limited` |
 | `maxFields` | 40 | fields in a panel |
 | `maxRows` | 500 | rows in a `list` field |
+| `maxOptions` | 100 | options in a `choice` field |
+| `maxMarks` | 50,000 | marks in one `view.mark` |
 | `maxText` | 200 | characters in a note, a text field or a message |
 | `maxCopy` | 1,000 | characters in a `copy` field |
 

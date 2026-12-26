@@ -43,6 +43,8 @@ Listed plugins get a "reviewed" mark in Blockbrush. To be listed, open a pull re
 - `url` is the raw address of your `plugin.json` **pinned to a commit**
   (`https://raw.githubusercontent.com/you/repo/<40-character commit>/plugin.json`), so what was reviewed can't change.
 - `sha256` is your main script's (`shasum -a 256 main.js`).
+- `picture`, if you like: a picture for its card, a file beside your `plugin.json` (16:9, 800 × 450 is plenty, at
+  most 300 KB). Take it in Blockbrush without a texture pack: the game's own textures can't go in this repo.
 - `permissions` are exactly the ones your `plugin.json` asks for.
 
 `node scripts/check.js --fetch` checks all of that, and runs on every pull request. Then someone reads your code.
@@ -74,10 +76,11 @@ docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
 docs/host-plan.md    what Blockbrush itself needs, to run plugins
 template/            copy this to start a plugin
-examples/            explosion (a click tool), spiral-stairs (a generator) and block-stats (a list that swaps blocks)
+examples/            explosion and who-can-spawn (click tools), spiral-stairs (a generator) and block-stats (a list that swaps blocks)
 index.json           reviewed plugins; its rules in index.schema.json
 scripts/check.js     checks index.json and the manifests here (--fetch: the listed plugins too)
 scripts/serve.js     serves examples/ to a Blockbrush on your computer, to try them
+scripts/spawn-facts/  asks your own copy of the game whether who-can-spawn's facts are still right
 ```
 
 ## Licence
