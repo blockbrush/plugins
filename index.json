@@ -47,6 +47,21 @@
       "sha256": "a8c05a40567abae7431b7242a114aa92eafe241bb5d813120663c6e24e7f06cd",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
       "added": "2026-12-26"
+    },
+    {
+      "id": "who-can-spawn",
+      "name": "Who can spawn",
+      "author": "Kuues",
+      "description": "Click the floor of a mob farm: which monsters can spawn there and why the others can't, counted over the whole platform and marked on it.",
+      "version": "1.0.0",
+      "api": 1,
+      "permissions": [
+        "read-clicks"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/d7fea36102c264fa2d7ef1f7469e2e3bdc141c39/examples/who-can-spawn/plugin.json",
+      "sha256": "fe82b089018874af8e66d82c475505c897ec4386ac9883e1871826dd42fbf160",
+      "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
+      "added": "2026-12-26"
     }
   ]
 }
