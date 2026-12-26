@@ -287,19 +287,22 @@ again: `pick.start` then keeps the new settings and answers `{ on: false }`.
 
 ### `objects.add`
 
-`blockbrush.objects.add({ name, blocks, place })` → `call: "objects.add"`. Needs `add-object`; asks the first time.
+`blockbrush.objects.add({ name, blocks, place, carve, replace })` → `call: "objects.add"`. Needs `add-object`; asks the first time.
 
 | Argument | |
 |---|---|
 | `name` | the object's name in Layers, 1–40 characters of plain text. |
 | `blocks` | `{ palette, xyz, ids }`, positions relative to the new object. Air (`air`, `cave_air`, `void_air`) is skipped; when a spot is given twice, the later one wins. |
 | `place` | `"beside"` (the default): next to the build, where the player is looking, as Paste puts things. Or `{ at: [x, y, z] }`: the object's `0, 0, 0` goes at that spot in the build's coordinates (e.g. a corner from `selection.read`'s `bounds`). |
+| `carve` | `true`: whatever stands in any of its spots is erased first, and air in `blocks` (`b.erase(x, y, z)`) clears a spot too. Needs `place: { at }` and `change-blocks` as well; at most `maxChange` spots. What `build.change` leaves alone stays. |
+| `replace` | `true`: this one takes the place of the object you added last, and what that one carved comes back first. For settings that change what's already standing. Fails with `changed` when anything else was done since (or the player undid it). |
 
 ```js
-{ uid: 41, count: 296, at: [18, 0, -3] }   // the new object, how many blocks it holds, where its 0,0,0 landed
+{ uid: 41, count: 296, at: [18, 0, -3],    // the new object, how many blocks it holds, where its 0,0,0 landed
+  erased: 0, skipped: 0, replaced: false }  // with carve: blocks cleared and left alone; whether it replaced the last one
 ```
 
-- The new object is **one undo step**, named "<plugin name>: <name>" in History, and is selected afterwards.
+- The new object is **one undo step**, with what it carved and however often it was replaced, named "<plugin name>: <name>" in History, and is selected afterwards.
 - Every name must be a block the game has (`bad-block`, with the name, when one isn't). Properties a block doesn't
   have are dropped, as the game drops them.
 - It fails with `busy` while the player is in the middle of something (dragging, a stroke, Walk inside, Photo mode),
@@ -350,7 +353,7 @@ text up to 40 characters.
 | `kind` | Settings | Value |
 |---|---|---|
 | `number` | `min`, `max`, `step` (default 1) | a number, kept within min…max and on the step |
-| `slider` | `min`, `max`, `step` (default 1) | the same |
+| `slider` | `min`, `max`, `step` (default 1), `live` (`true`: `panel.change` comes while it's dragged too, not only when let go) | the same |
 | `toggle` | | `true` / `false` |
 | `choice` | `options`: 2–12 `{ value, label }`, value a string up to 40 | one of the values |
 | `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
@@ -396,6 +399,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `bad-block` | a block name the game doesn't have; `message` names it. |
 | `too-big` | over a size limit, or the build would pass its block limit. |
 | `rate-limited` | too many calls too fast; nothing was done, try again a bit later. |
+| `changed` | `objects.add` with `replace`: something else was done since your last one. |
 | `busy` | the player is in the middle of something, or a question to the player is already open. Try again later. |
 | `stopped` | the plugin is being stopped. |
 
