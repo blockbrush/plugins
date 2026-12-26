@@ -550,28 +550,34 @@ function notesFor(W, biome, kind, spot, S, C) {
     ] });
     await mark();
   }
-  // one at a time; what came meanwhile is done once more after
-  let busy = false, again = null;
-  async function run(job) {
-    if (busy) { again = job; return; }
+  // One round at a time: what came meanwhile waits in `todo` for the next. "click", "build", or the id of a setting.
+  let busy = false, todo = new Set();
+  async function work(what) {
+    if ([...what].some(id => !/^(click|build|mark)$/.test(id))) {
+      biome = biomes.get(values.biome);
+      // (no values sent back: a newer one may have been picked since)
+      const fields = asked(values).concat(extra(values)).map(({ value, ...f }) => f);
+      if (what.has("biome") || what.has("kind")) fields.push({ id: "mark", kind: "choice", label: "Mark the spots for", options: choices(biome, values.kind) }, { id: "unknown", kind: "note", text: UNKNOWN[values.kind] });
+      values = (await blockbrush.panel.update({ fields })).values;
+    }
+    if (!hit) return;
+    const at = hit, first = what.has("click") || !spot;
+    if (first || what.has("build")) W = await look([at.x, at.y, at.z]);
+    if (first) spot = spotOf(W, at);
+    if (what.size === 1 && what.has("mark")) await mark(); else await tell();
+  }
+  async function run(id) {
+    todo.add(id);
+    if (busy) return;
     busy = true;
-    try { await job(); }
+    try { while (todo.size) { const what = todo; todo = new Set(); await work(what); } }
     catch (err) { if (err.code !== "stopped") await blockbrush.panel.update({ fields: [{ id: "said", kind: "note", text: `That didn't work: ${err.message}` }] }).catch(() => {}); }
     busy = false;
-    if (again) { const next = again; again = null; run(next); }
+    if (todo.size) run([...todo][0]);
   }
-  const read = async () => { W = await look([hit.x, hit.y, hit.z]); };
-  blockbrush.on("pick.block", h => { hit = h; run(async () => { await read(); spot = spotOf(W, hit); await tell(); }); });
+  blockbrush.on("pick.block", h => { hit = h; run("click"); });
   // the farm changed: the same spot again, so you see each trapdoor count
-  blockbrush.on("build.changed", () => { if (spot) run(async () => { await read(); await tell(); }); });
-  blockbrush.on("panel.change", e => run(async () => {
-    values = e.values;
-    if (e.id === "mark") { await mark(); return; }
-    biome = biomes.get(values.biome);
-    const fields = asked(values).concat(extra(values));
-    if (e.id === "biome" || e.id === "kind") fields.push({ id: "mark", kind: "choice", label: "Mark the spots for", options: choices(biome, values.kind) }, { id: "unknown", kind: "note", text: UNKNOWN[values.kind] });
-    values = (await blockbrush.panel.update({ fields })).values;
-    if (spot) await tell();
-  }));
+  blockbrush.on("build.changed", () => { if (hit) run("build"); });
+  blockbrush.on("panel.change", e => { values = e.values; run(e.id); });
   await blockbrush.pick.start({ hint: "click the floor of your farm" });
 })();

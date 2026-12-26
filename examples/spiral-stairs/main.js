@@ -18,14 +18,15 @@ const key = (...at) => at.join();
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]], ROUND = [...SIDES, [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 // The staircase about 0, 0, its lowest step at y 0. `solid(x, y, z)` says whether something stands there already.
-// Gives back its blocks, with air where the way has to be cleared.
-function spiral({ way, radius, width, height, turn, from, steps, pillar, edge, railing, clear }, solid = () => false, keepMiddle = false) {
+// `unseen(y)`: too far up to be told, so the way is cleared there without asking. Gives back its blocks, with air where
+// the way has to be cleared.
+function spiral({ way, radius, width, height, turn, from, steps, pillar, edge, railing, clear }, solid = () => false, keepMiddle = false, unseen = () => false) {
   // (pillar, edge and railing are "" when switched off; without a pillar the middle is open)
   const spots = new Map(), slab = base(steps), post = base(pillar), string = base(edge), fence = base(railing);
   const inner = Math.max(!post ? Math.min(2, radius - 2) : 0, radius - width), sign = turn === "ccw" ? -1 : 1, down = way === "down";
   const reach = radius + 2, last = height * 2 - 1;
   const inMiddle = (x, z) => Math.hypot(x, z) <= inner + 0.3, inStep = (x, z) => !inMiddle(x, z) && Math.hypot(x, z) <= radius + 0.4;
-  const free = (x, y, z) => { if (clear && solid(x, y, z) && !spots.has(key(x, y, z))) spots.set(key(x, y, z), [x, y, z, null]); };
+  const free = (x, y, z) => { if (clear && (unseen(y) || solid(x, y, z)) && !spots.has(key(x, y, z))) spots.set(key(x, y, z), [x, y, z, null]); };
   // what's in the way is cleared, or stays and that bit of the staircase is left out
   const put = (x, y, z, name) => { if (clear || !solid(x, y, z)) spots.set(key(x, y, z), [x, y, z, name]); };
 
@@ -113,22 +114,23 @@ const many = (n, what) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"
   async function build() {
     const v = values, down = v.way === "down";
     if (down && v.height > REACH - 4) { await say(`Going down, ${REACH - 4} blocks is the most.`); return; }
-    if (mine) mine = await blockbrush.objects.get({ uid: mine.uid });   // (it may have been moved)
+    const picked = mine, old = picked && await blockbrush.objects.get({ uid: picked.uid });   // (it may have been moved)
     // The level it starts from: over the block when its top was clicked, else at the block itself, winding round it (`side`).
     // Going down it's the top, a block higher when it winds round the block.
-    const side = mine ? mine.data.side : spot.face[1] === 0;
+    const side = old ? old.data.side : spot.face[1] === 0;
     let x, y, z;
-    if (mine) { const was = mine.data.values; [x, y, z] = mine.at; if (was.way === "down") y += was.height - (side ? 1 : 0); }
+    if (old) { const was = old.data.values; [x, y, z] = old.at; if (was.way === "down") y += was.height - (side ? 1 : 0); }
     else { ({ x, y, z } = spot); if (spot.block !== null && spot.face[1] > 0) y++; }
-    const low = down ? y + (side ? 1 : 0) - v.height : y, r = WIDEST + 2;
-    const { blocks } = await blockbrush.build.read({ box: { min: [x - r, y - REACH + 4, z - r], max: [x + r, y + REACH - 4, z + r] }, without: mine ? mine.uid : undefined });
+    const low = down ? y + (side ? 1 : 0) - v.height : y, r = WIDEST + 2, top = y + REACH - 4;
+    const { blocks } = await blockbrush.build.read({ box: { min: [x - r, y - REACH + 4, z - r], max: [x + r, top, z + r] }, without: old ? old.uid : undefined });
     const there = new Set(); blockbrush.eachBlock(blocks, (...b) => there.add(key(b[0], b[1], b[2])));
-    const plan = spiral(v, (a, b, c) => there.has(key(a + x, b + low, c + z)), side);
+    const plan = spiral(v, (a, b, c) => there.has(key(a + x, b + low, c + z)), side, b => b + low > top);
     if (!plan.count) { await say("There's no room for it there. Turn on Clear what's in the way."); return; }
     const data = { values: v, side };
-    const done = await blockbrush.objects.add({ name: `Spiral stairs ${v.radius} × ${v.height}`, blocks: plan.blocks, place: { at: [x, low, z] }, carve: v.clear, replace: mine ? mine.uid : false, data });
+    const done = await blockbrush.objects.add({ name: `Spiral stairs ${v.radius} × ${v.height}`, blocks: plan.blocks, place: { at: [x, low, z] }, carve: v.clear, replace: old ? old.uid : false, data });
+    if (mine !== picked) return;   // another one was picked meanwhile: that's the one the settings are for now
     mine = { uid: done.uid, at: done.at, data };
-    await say(`${many(done.count, "block")}, ${plan.turns.toFixed(1)} times round${done.erased ? `, ${many(done.erased, "block")} cleared for it` : ""}. Change a setting and it changes with it. Click somewhere else for another.`);
+    await say(`${many(done.count, "block")}, ${plan.turns.toFixed(1)} times round${done.erased ? `, ${many(done.erased, "block")} cleared for it` : ""}.${!v.clear && low + v.height + HEAD > top ? ` Past ${REACH - 4} blocks up it can't see what's in the way.` : ""} Change a setting and it changes with it. Click somewhere else for another.`);
   }
   // one at a time: a setting changed meanwhile is built once this one stands
   async function run() {

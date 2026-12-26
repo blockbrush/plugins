@@ -6,7 +6,8 @@
    as you can: the player sees the list before loading your plugin.
 3. Write your plugin in `main.js`, using the `blockbrush` global ([docs/api.md](../docs/api.md)). It runs in a
    Worker: no page, no `document`, no network.
-4. Push, then load it in Blockbrush with Plugins › Load a plugin by its address and the raw address of `plugin.json`, e.g.
+4. Load it in Blockbrush: Plugins › Load your own, or one by its address. **From this computer…** takes the two files, and
+   that's all a private plugin needs. To give it to others, push it and use the raw address of `plugin.json`, e.g.
    `https://raw.githubusercontent.com/you/your-repo/<commit>/plugin.json`. A github.com page address works too:
    Blockbrush turns it into the raw one.
 
