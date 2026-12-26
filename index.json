@@ -6,14 +6,18 @@
       "id": "explosion",
       "name": "Explosion",
       "author": "Kuues",
-      "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT.",
-      "version": "1.0.1",
+      "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT. In Video mode: + Motion, Explodes.",
+      "version": "1.0.2",
       "api": 1,
       "permissions": [
         "read-clicks",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/9171c071dc27b764bffb5fbe3b4da96a1b63a77e/examples/explosion/plugin.json",
+      "tags": [
+        "terrain",
+        "video"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/explosion/plugin.json",
       "sha256": "8e68e448c2b2731d363f8a89e184b07a3a8810cbeea4dd75ceded0fd7048aaea",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/explosion",
       "picture": "preview.jpg",
@@ -24,14 +28,17 @@
       "name": "Spiral stairs",
       "author": "Kuues",
       "description": "Click a block and a spiral staircase winds up from it, or down into the ground: change its size, turn and blocks and it changes where it stands, now or once the house round it is built.",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "api": 1,
       "permissions": [
         "read-clicks",
         "add-object",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/9171c071dc27b764bffb5fbe3b4da96a1b63a77e/examples/spiral-stairs/plugin.json",
+      "tags": [
+        "building"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/spiral-stairs/plugin.json",
       "sha256": "2beed95414c8c8eda063f667ce1fd0b04a700013210fcf4d8c65330d1efbc082",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
       "picture": "preview.jpg",
@@ -42,13 +49,16 @@
       "name": "Block stats",
       "author": "Kuues",
       "description": "Counts the blocks in the selection, most used first, and replaces any of them with another block or a mix, or takes them out.",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "api": 1,
       "permissions": [
         "read-selection",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/9171c071dc27b764bffb5fbe3b4da96a1b63a77e/examples/block-stats/plugin.json",
+      "tags": [
+        "materials"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/block-stats/plugin.json",
       "sha256": "af3f371c69e4ae26e63c027d77c2efd16cb0bc5d24179575cf16727a4d0d05ae",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
       "picture": "preview.jpg",
@@ -59,12 +69,15 @@
       "name": "Who can spawn",
       "author": "Kuues",
       "description": "Click the floor of a mob farm: which monsters can spawn there and why the others can't, counted over the whole platform and marked on it.",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "api": 1,
       "permissions": [
         "read-clicks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/9171c071dc27b764bffb5fbe3b4da96a1b63a77e/examples/who-can-spawn/plugin.json",
+      "tags": [
+        "farms"
+      ],
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/who-can-spawn/plugin.json",
       "sha256": "fe82b089018874af8e66d82c475505c897ec4386ac9883e1871826dd42fbf160",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
       "picture": "preview.jpg",
