@@ -65,14 +65,14 @@ The short version: a plugin can only touch what you let it, and never your other
 - **Reviewed means a person read it.** The mark says someone read that exact version's code. Plugins that aren't
   listed still load, with a plainer warning: the sandbox protects you either way, the review just adds a pair of eyes.
 
-[docs/host-plan.md](docs/host-plan.md) has the technical side.
+[docs/sandbox.md](docs/sandbox.md) has the technical side.
 
 ## Layout
 
 ```
 docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
-docs/host-plan.md    what Blockbrush itself needs, to run plugins
+docs/sandbox.md      how Blockbrush keeps plugins sealed off
 template/            copy this to start a plugin
 examples/            explosion (a click tool), spiral-stairs (a generator) and block-stats (read only)
 index.json           reviewed plugins; its rules in index.schema.json

@@ -1,7 +1,6 @@
 # Plugin API, version 1
 
-**Status:** built (December 2026). [host-plan.md](host-plan.md) is how the Blockbrush side was planned, and what was
-settled on the way.
+What a plugin can call, and what it gets back. [sandbox.md](sandbox.md) is how Blockbrush keeps plugins sealed off.
 
 - [How a plugin runs](#how-a-plugin-runs)
 - [The manifest](#the-manifest-pluginjson)
