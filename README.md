@@ -4,16 +4,17 @@ Plugins add tools to [Blockbrush](https://blockbrush.app), the Minecraft build p
 write one: a generator for spiral stairs, a counter for what a build needs, a tool for a kind of build Blockbrush
 doesn't know yet.
 
-This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, three plugins of our own and the list of
+This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, four plugins of our own and the list of
 reviewed plugins, which is the shelf you see in Blockbrush.
 
 ## Using one
 
-Open Plugins (the puzzle piece at the top of Blockbrush), press **Get** on one, and its panel opens. Try **Explosion**:
+Open Plugins (the puzzle piece among the tools), press **Get** on one, and its panel opens. From then on it's under the
+puzzle piece with your other tools. Try **Explosion**:
 click your build and it blows a crater there, by the game's own rules. Undo brings the blocks back.
 
-A plugin that isn't on the shelf loads by the address of its `plugin.json` (a GitHub file works), pasted at the bottom of
-the same window. Plugins need a computer or a tablet; phones have no room for the panel.
+A plugin that isn't on the shelf loads by the address of its `plugin.json` (a GitHub file works), pasted under
+**Load a plugin by its address** in the same window. Plugins need a computer or a tablet; phones have no room for the panel.
 
 ## What a plugin is
 
@@ -67,14 +68,14 @@ The short version: a plugin can only touch what you let it, and never your other
 - **Reviewed means a person read it.** The mark says someone read that exact version's code. Plugins that aren't
   listed still load, with a plainer warning: the sandbox protects you either way, the review just adds a pair of eyes.
 
-[docs/host-plan.md](docs/host-plan.md) has the technical side.
+[docs/sandbox.md](docs/sandbox.md) has the technical side.
 
 ## Layout
 
 ```
 docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
-docs/host-plan.md    what Blockbrush itself needs, to run plugins
+docs/sandbox.md      how Blockbrush keeps plugins sealed off
 template/            copy this to start a plugin
 examples/            explosion and who-can-spawn (click tools), spiral-stairs (a generator) and block-stats (a list that swaps blocks)
 index.json           reviewed plugins; its rules in index.schema.json

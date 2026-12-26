@@ -1,7 +1,6 @@
 # Plugin API, version 1
 
-**Status:** built (December 2026). [host-plan.md](host-plan.md) is how the Blockbrush side was planned, and what was
-settled on the way.
+What a plugin can call, and what it gets back. [sandbox.md](sandbox.md) is how Blockbrush keeps plugins sealed off.
 
 - [How a plugin runs](#how-a-plugin-runs)
 - [The manifest](#the-manifest-pluginjson)
@@ -22,8 +21,8 @@ A plugin is two files at an https address: `plugin.json` (what it is and what it
 
 1. The player opens Plugins and presses Get on one from the shelf (the reviewed ones, this repo's `index.json`), which
    says what each may do. Or they paste the address of any `plugin.json`; Blockbrush then shows what it asks for and
-   loads it only if the player says yes. Either way it keeps a copy, so the plugin works offline and doesn't change
-   under the player until they update it.
+   loads it only if the player says yes. Either way it keeps a copy, so the plugin works offline. A newer version
+   comes once it's reviewed and listed here; for one loaded by its address, once the player checks for an update.
 2. When the player runs it, Blockbrush starts the script in a **Worker inside a sandboxed, hidden frame**:
    - It has no access to the page, the player's saved builds, cookies or storage (the frame has an origin of its own
      that matches nothing: `sandbox="allow-scripts"` without `allow-same-origin`).
@@ -93,7 +92,7 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
 | `change-blocks` | erase and change blocks in the build ([`build.change`](#buildchange)) | when loading it, **and** the first time it changes something |
 
 - An answer to a first-time question (Allow / Don't allow) is kept for that version of the plugin. A new version asks
-  again. The player can take answers back in the Plugins list.
+  again. The player can take answers back with "Ask me again" in the plugin's ⋯ menu.
 - "Don't allow" makes the call fail with `denied`. The plugin can carry on; asking again in the same run fails at once
   with `denied`, without bothering the player. Esc on the question is "not now": `denied` for this run, asked again in
   the next.
