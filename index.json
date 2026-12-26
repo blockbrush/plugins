@@ -28,7 +28,7 @@
       "name": "Spiral stairs",
       "author": "Kuues",
       "description": "Click a block and a spiral staircase winds up from it, or down into the ground: change its size, turn and blocks and it changes where it stands, now or once the house round it is built.",
-      "version": "1.5.2",
+      "version": "1.5.3",
       "api": 1,
       "permissions": [
         "read-clicks",
@@ -38,8 +38,8 @@
       "tags": [
         "building"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/spiral-stairs/plugin.json",
-      "sha256": "2beed95414c8c8eda063f667ce1fd0b04a700013210fcf4d8c65330d1efbc082",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/45cce934c204a3f71c26968b96ae2a890db64dbe/examples/spiral-stairs/plugin.json",
+      "sha256": "926e0604e7d4a899641b5a3a9c87b18b9c3c6fb260ee86b37432f235866071e3",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
       "picture": "preview.jpg",
       "added": "2026-12-26"
@@ -69,7 +69,7 @@
       "name": "Who can spawn",
       "author": "Kuues",
       "description": "Click a floor or a pond: which monsters, animals or fish can spawn there and why the others can't, by night or day, in any weather, counted and marked over the whole platform.",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "api": 1,
       "permissions": [
         "read-clicks"
@@ -77,8 +77,8 @@
       "tags": [
         "farms"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/913529447eca4c038597e9fb57c34c13e111390f/examples/who-can-spawn/plugin.json",
-      "sha256": "a6d79bb5569fdd5f03ae9778d101eba20ab086455f6cf71adc931adfed595dbe",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/45cce934c204a3f71c26968b96ae2a890db64dbe/examples/who-can-spawn/plugin.json",
+      "sha256": "398034bf439bdfa27ee808a2624f1ff75968004dafbe8d2211c7fb1279077957",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
       "picture": "preview.jpg",
       "added": "2026-12-26"
