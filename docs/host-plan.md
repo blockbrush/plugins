@@ -8,7 +8,7 @@ work. Names of Blockbrush's own functions are as of Nov 2026 (check they still e
 - **The shelf** (`#plugins-dialog`, laid out like Browse builds): this repo's index with a Get button on each. The card
   already says what the plugin may do, so Get asks nothing more. Under it, the player's own plugins (Run, Update,
   Remove, answers to take back) and the address field, whose prompt is the one of §2.
-- **The button** is a puzzle piece in the header, by ⌘K's magnifier (Kuues may move it).
+- **The button** is a puzzle piece in the tool rail.
 - **The frame's policy** names a fresh nonce per frame, not the boot script's hash. The page's own policy still has the
   hash (`tools/csp.js`).
 - **Before the first plugin of a visit** the sandbox is tried from inside (`plugProve`): if a script gets anything over
@@ -85,7 +85,7 @@ later, and the port is closed.
 
 New section `// ---------- Plugins ----------`.
 
-**Where it's reached:** a Plugins menu (top bar, beside Show? or in the header's ⌘K area: Kuues's call), with
+**Where it's reached:** a Plugins menu (top bar, beside Show? or in the header's ⌘K area), with
 "Load a plugin…", the plugins loaded (Run, Update, Remove), and ⌘K entries: "Load a plugin", "Run <name>" (made fresh
 each time like `toggleCmds`). Not on phones in v1 (no room for the panel), as with Photo mode.
 
