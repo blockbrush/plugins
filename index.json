@@ -22,14 +22,16 @@
       "id": "spiral-stairs",
       "name": "Spiral stairs",
       "author": "Kuues",
-      "description": "A spiral staircase of slabs, half a block a step, round a pillar or open in the middle: pick its size, which way it turns and its blocks.",
-      "version": "1.1.0",
+      "description": "Click a block and a spiral staircase winds up from it, or down into the ground: pick its size, which way it turns and its blocks.",
+      "version": "1.2.0",
       "api": 1,
       "permissions": [
-        "add-object"
+        "read-clicks",
+        "add-object",
+        "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/beed24029670df11a68548466ac92fadd0880a30/examples/spiral-stairs/plugin.json",
-      "sha256": "f296bd2ca402f46c23a0e13bb0c9531c9ae79162c3bf15f42333db17edfccd86",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f85b1f1d2aa90cfa2aee8fb3f7d2ad5a28f6ca58/examples/spiral-stairs/plugin.json",
+      "sha256": "ab4ef3a95ba7d909dfa8315ab6c4003022f1f4b220b890321333001510425d8f",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
       "added": "2026-12-26"
     },
