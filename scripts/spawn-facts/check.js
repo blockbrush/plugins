@@ -1,7 +1,7 @@
-// Checks what examples/who-can-spawn says about blocks, monsters and biomes against a copy of the game. No game files belong
+// Checks what examples/who-can-spawn says about blocks, mobs, biomes and what animals stand on against a copy of the game. No game files belong
 // in this repo: both inputs are made from your own game and stay on your computer.
 //
-//   unzip -q ~/Library/Application\ Support/minecraft/versions/26.3/26.3.jar 'data/minecraft/worldgen/biome/*' -d /tmp/game
+//   unzip -q ~/Library/Application\ Support/minecraft/versions/26.3/26.3.jar 'data/minecraft/worldgen/biome/*' 'data/minecraft/tags/block/*' -d /tmp/game
 //   CP=<the jar and every library its .json names, joined with ":">     (the jar's names are readable since 26.1)
 //   javac -cp "$CP" -d /tmp/cls scripts/spawn-facts/Dump.java && java -cp "/tmp/cls:$CP" Dump /tmp/dump.txt
 //   node scripts/spawn-facts/check.js /tmp/dump.txt /tmp/game
@@ -10,8 +10,9 @@ const fs = require("fs"), path = require("path");
 const [dump, game] = process.argv.slice(2);
 if (!dump || !game) { console.error("node check.js <dump.txt> <unpacked jar>"); process.exit(2); }
 const src = fs.readFileSync(path.join(__dirname, "../../examples/who-can-spawn/main.js"), "utf8");
-const { facts, MOBS, biomes } = new Function("blockbrush", src + "\n;return { facts, MOBS, biomes };")();
+const { facts, MOBS, biomes, ON } = new Function("blockbrush", src + "\n;return { facts, MOBS, biomes, ON };")();
 const wrong = new Map(), say = (what, s) => { const k = s.replace(/\[.*/, "") + ": " + what; wrong.set(k, (wrong.get(k) || new Set()).add(s)); };
+const blocks = new Set();
 let states = 0;
 for (const line of fs.readFileSync(dump, "utf8").split("\n")) {
   if (line.startsWith("E|")) {
@@ -21,6 +22,7 @@ for (const line of fs.readFileSync(dump, "utf8").split("\n")) {
     continue;
   }
   if (!line.startsWith("Block{")) continue;
+  blocks.add(line.replace(/^Block\{(?:minecraft:)?(.*?)\}.*/, "$1"));
   const c = line.split("|"), name = c[0].replace(/^Block\{(.*?)\}/, "$1"), F = facts(name), bit = v => (v ? "1" : "0"), leaves = /_leaves$/.test(F.n);
   states++;
   if (bit(F.floor) !== c[1]) say(`floor should be ${c[1]}`, name);
@@ -48,14 +50,23 @@ for (const line of fs.readFileSync(dump, "utf8").split("\n")) {
 const dir = path.join(game, "data/minecraft/worldgen/biome"), seen = new Set();
 for (const f of fs.readdirSync(dir)) {
   const id = f.replace(".json", ""), B = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")), at = (B.attributes || {})["minecraft:gameplay/natural_mob_spawns"] || {};
-  const M = ((at.argument || at).spawns_by_category || {}).monster || [];
-  const sum = new Map(); for (const s of M) { const t = s.type.replace("minecraft:", ""); sum.set(t, (sum.get(t) || 0) + s.weight); }
-  const ours = biomes.get(id); seen.add(id);
+  const all = (at.argument || at).spawns_by_category || {}, ours = biomes.get(id);
+  seen.add(id);
   if (!ours) { if (id !== "the_void") say("biome missing", id); continue; }
-  const a = [...sum].map(x => x.join(" ")).sort().join(), b = ours.spawns.map(s => s.mob + " " + s.weight).sort().join();
-  if (a !== b) say(`biome has ${a || "nothing" + (text === "{}" ? "" : " (" + text.slice(0, 80) + ")")}, ours ${b}`, id);
+  for (const c of new Set([...Object.keys(all), ...Object.keys(ours.lists)])) {
+    const sum = new Map(); for (const s of all[c] || []) { const t = s.type.replace("minecraft:", ""); sum.set(t, (sum.get(t) || 0) + s.weight); if (!MOBS[t]) say("no such mob here", t); }
+    const a = [...sum].map(x => x.join(" ")).sort().join(), b = (ours.lists[c] || []).map(s => s.mob + " " + s.weight).sort().join();
+    if (a !== b) say(`${c}: the biome has ${a || "nothing"}, ours ${b || "nothing"}`, id);
+  }
+}
+// what each animal stands on: the game's block tags, block by block
+const tags = path.join(game, "data/minecraft/tags/block"), tag = n => JSON.parse(fs.readFileSync(path.join(tags, n + ".json"), "utf8")).values.flatMap(v => { v = v.id || v; return v[0] === "#" ? tag(v.slice(11)) : [v.slice(10)]; });
+const TAG = { animal: "animals", fox: "foxes", wolf: "wolves", ice_bear: "polar_bears_spawnable_on_alternate", polar_bear: "animals", turtle: "sand" };
+for (const [mob, on] of Object.entries(ON)) {
+  const n = TAG[mob] || mob + "s", T = new Set(tag(/_on|^sand$/.test(n) ? n : fs.existsSync(path.join(tags, n + "_spawnable_on.json")) ? n + "_spawnable_on" : mob + "_spawnable_on"));
+  for (const b of blocks) if (b !== "air" && on.is.test(b) !== T.has(b)) say(`stands on it: ${T.has(b)}`, `${mob} on ${b}`);
 }
 for (const id of biomes.keys()) if (!seen.has(id)) say("no such biome", id);
 for (const [k, s] of wrong) console.log(`${k}  (${s.size}, e.g. ${[...s][0]})`);
-console.log(`${states} block states, ${seen.size} biomes: ${wrong.size ? wrong.size + " differences" : "all as the game says"}`);
+console.log(`${states} block states, ${seen.size} biomes, ${Object.keys(MOBS).length} mobs: ${wrong.size ? wrong.size + " differences" : "all as the game says"}`);
 process.exit(wrong.size ? 1 : 0);
