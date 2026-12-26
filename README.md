@@ -47,6 +47,7 @@ Listed plugins get a "reviewed" mark in Blockbrush. To be listed, open a pull re
 - `picture`, if you like: a picture for its card, a file beside your `plugin.json` (16:9, 800 × 450 is plenty, at
   most 300 KB). Take it in Blockbrush without a texture pack: the game's own textures can't go in this repo.
 - `permissions` are exactly the ones your `plugin.json` asks for.
+- `tags`, if it has any, are the same as in your `plugin.json`.
 
 `node scripts/check.js --fetch` checks all of that, and runs on every pull request. Then someone reads your code.
 Merging is the review. Each new version is a new pull request: Blockbrush only shows the mark while the files it

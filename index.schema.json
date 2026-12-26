@@ -32,6 +32,11 @@
           "items": { "enum": ["read-selection", "read-clicks", "read-build", "add-object", "change-blocks"] },
           "description": "Exactly the permissions its plugin.json asks for."
         },
+        "tags": {
+          "type": "array", "maxItems": 3, "uniqueItems": true,
+          "items": { "enum": ["building", "terrain", "decoration", "farms", "redstone", "materials", "video"] },
+          "description": "Optional: what it's for, as in its plugin.json."
+        },
         "url": {
           "type": "string",
           "pattern": "^https://raw\\.githubusercontent\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/([A-Za-z0-9_.-]+/)*plugin\\.json$",

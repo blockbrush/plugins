@@ -1,12 +1,13 @@
 {
   "id": "block-stats",
   "name": "Block stats",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "Kuues",
   "description": "Counts the blocks in the selection, most used first, and replaces any of them with another block or a mix, or takes them out.",
   "api": 1,
   "main": "main.js",
   "permissions": ["read-selection", "change-blocks"],
+  "tags": ["materials"],
   "icon": [
     "M11 6h9",
     "M11 12h9",

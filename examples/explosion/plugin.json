@@ -1,12 +1,13 @@
 {
   "id": "explosion",
   "name": "Explosion",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Kuues",
-  "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT.",
+  "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT. In Video mode: + Motion, Explodes.",
   "api": 1,
   "main": "main.js",
   "permissions": ["read-clicks", "change-blocks"],
+  "tags": ["terrain", "video"],
   "icon": [
     "M15.349 5.349l3.301 3.301a1.2 1.2 0 0 1 0 1.698l-.972 .972a7.5 7.5 0 1 1 -5 -5l.972 -.972a1.2 1.2 0 0 1 1.698 0z",
     "M17 7l1.293 -1.293a2.414 2.414 0 0 0 .707 -1.707a1 1 0 0 1 1 -1h1",

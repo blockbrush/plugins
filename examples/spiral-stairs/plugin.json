@@ -1,12 +1,13 @@
 {
   "id": "spiral-stairs",
   "name": "Spiral stairs",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "author": "Kuues",
   "description": "Click a block and a spiral staircase winds up from it, or down into the ground: change its size, turn and blocks and it changes where it stands, now or once the house round it is built.",
   "api": 1,
   "main": "main.js",
   "permissions": ["read-clicks", "add-object", "change-blocks"],
+  "tags": ["building"],
   "icon": [
     "M22 6h-5v5h-5v5h-5v5h-5",
     "M6 10v-7",

@@ -15,6 +15,7 @@ const ID = /^[a-z0-9][a-z0-9-]{1,39}$/, VERSION = /^\d+\.\d+\.\d+$/, MAIN = /^[A
 const URL_PINNED = /^https:\/\/raw\.githubusercontent\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[0-9a-f]{40}\/([A-Za-z0-9_.-]+\/)*plugin\.json$/;
 const MANIFEST_MAX = 16 * 1024, MAIN_MAX = 512 * 1024, PICTURE = /^[A-Za-z0-9_-]{1,60}\.(png|jpg|webp)$/, PICTURE_MAX = 300 * 1024;
 const ICON = /^M[MLHVCSQTAZ0-9 ,.+-]*$/i; // path data and nothing else
+const TAGS = ["building", "terrain", "decoration", "farms", "redstone", "materials", "video"];
 const problems = [];
 
 const isText = (v, min, max) => typeof v === "string" && v.trim().length >= min && v.length <= max;
@@ -39,6 +40,7 @@ function checkManifest(m, where, bad = msg => problems.push(`${where}: ${msg}`))
     if (new Set(m.permissions).size !== m.permissions.length) bad("a permission is listed twice");
   }
   if (m.icon !== undefined && !(Array.isArray(m.icon) && m.icon.length <= 12 && m.icon.join("").length <= 1500 && m.icon.every(d => typeof d === "string" && ICON.test(d)))) bad('"icon" must be up to 12 SVG paths ("M4 7h3…"), 1,500 characters in all');
+  if (m.tags !== undefined && !(Array.isArray(m.tags) && m.tags.length <= 3 && new Set(m.tags).size === m.tags.length && m.tags.every(t => TAGS.includes(t)))) bad(`"tags" must be up to 3 of: ${TAGS.join(", ")}`);
   if (m.homepage != null && !/^https:\/\//.test(m.homepage)) bad('"homepage" must be an https address');
 }
 
@@ -54,7 +56,7 @@ if (index) {
     const bad = msg => problems.push(`index.json plugins[${i}] ${p && p.id || ""}: ${msg}`);
     if (!p || typeof p !== "object") { bad("not an object"); continue; }
     for (const k of KEYS) if (!(k in p)) bad(`"${k}" is required`);
-    for (const k of Object.keys(p)) if (!KEYS.includes(k) && k !== "picture") bad(`unknown field "${k}"`);
+    for (const k of Object.keys(p)) if (!KEYS.includes(k) && k !== "picture" && k !== "tags") bad(`unknown field "${k}"`);
     checkManifest(Object.assign({ main: "main.js" }, p), null, bad);
     if (ids.has(p.id)) bad("id listed twice"); ids.add(p.id);
     if (!URL_PINNED.test(p.url || "")) bad('"url" must be the raw.githubusercontent.com address of its plugin.json, pinned to a 40-character commit');
@@ -94,6 +96,7 @@ async function fetchAll() {
       for (const k of ["id", "version", "api"]) if (m[k] !== p[k]) bad(`plugin.json says ${k} ${JSON.stringify(m[k])}, the index ${JSON.stringify(p[k])}`);
       const asked = [...(m.permissions || [])].sort().join(","), listed = [...p.permissions].sort().join(",");
       if (asked !== listed) bad(`plugin.json asks for [${asked}], the index lists [${listed}]`);
+      if ((m.tags || []).join() !== (p.tags || []).join()) bad(`plugin.json's tags are [${m.tags || ""}], the index's [${p.tags || ""}]`);
       const main = await fetchCapped(new URL(m.main, p.url).href, MAIN_MAX);
       const sha = crypto.createHash("sha256").update(main).digest("hex");
       if (sha !== p.sha256) bad(`its ${m.main} has SHA-256 ${sha}, the index ${p.sha256}`);

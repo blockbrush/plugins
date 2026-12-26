@@ -75,6 +75,7 @@ goes in a function as above.
 | `main` | the script's file name, in the same folder as `plugin.json` (no `/`, no `..`), ending `.js`. |
 | `permissions` | a list of [permissions](#permissions), each at most once. May be empty. |
 | `icon` | optional, its icon on its tab and panel: a list of up to 12 SVG paths (what goes in `d="…"`, starting with `M`), 1,500 characters in all, on a 24 × 24 grid. Blockbrush draws them as lines 2 wide in the text's own colour, never filled. [Tabler Icons](https://tabler.io/icons) (outline) fit as they are. Without one it's a puzzle piece. |
+| `tags` | optional, what it's for: up to 3 of `building`, `terrain`, `decoration`, `farms`, `redstone`, `materials`, `video`. `video` means the same thing can be done in Video mode too (plugins themselves don't run there). |
 | `homepage` | optional, an https address (its source, its docs). |
 
 Unknown fields are ignored. The manifest is at most 16 KB, the script at most 512 KB. Both are plain text

@@ -17,7 +17,7 @@ function shelf() {
     try {
       const m = JSON.parse(fs.readFileSync(file, "utf8")), main = fs.readFileSync(path.join(dir, name, m.main));
       const picture = ["preview.jpg", "preview.png", "preview.webp"].find(f => fs.existsSync(path.join(dir, name, f)));
-      plugins.push({ id: m.id, name: m.name, author: m.author, description: m.description || "", version: m.version, api: m.api, permissions: m.permissions,
+      plugins.push({ id: m.id, name: m.name, author: m.author, description: m.description || "", version: m.version, api: m.api, permissions: m.permissions, tags: m.tags,
         url: `${HOST}/examples/${name}/plugin.json`, sha256: crypto.createHash("sha256").update(main).digest("hex"), source: m.homepage, picture, added: new Date().toISOString().slice(0, 10) });
     } catch (e) { console.error(`${name}: ${e.message}`); }
   }
