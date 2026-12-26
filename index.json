@@ -68,8 +68,8 @@
       "id": "who-can-spawn",
       "name": "Who can spawn",
       "author": "Kuues",
-      "description": "Click the floor of a mob farm: which monsters can spawn there and why the others can't, counted over the whole platform and marked on it.",
-      "version": "1.0.2",
+      "description": "Click a floor or a pond: which monsters, animals or fish can spawn there and why the others can't, by night or day, in any weather, counted and marked over the whole platform.",
+      "version": "1.1.0",
       "api": 1,
       "permissions": [
         "read-clicks"
@@ -77,8 +77,8 @@
       "tags": [
         "farms"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/who-can-spawn/plugin.json",
-      "sha256": "fe82b089018874af8e66d82c475505c897ec4386ac9883e1871826dd42fbf160",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/913529447eca4c038597e9fb57c34c13e111390f/examples/who-can-spawn/plugin.json",
+      "sha256": "a6d79bb5569fdd5f03ae9778d101eba20ab086455f6cf71adc931adfed595dbe",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
       "picture": "preview.jpg",
       "added": "2026-12-26"
