@@ -22,16 +22,16 @@
       "id": "spiral-stairs",
       "name": "Spiral stairs",
       "author": "Kuues",
-      "description": "Click a block and a spiral staircase winds up from it, or down into the ground: pick its size, which way it turns and its blocks.",
-      "version": "1.2.0",
+      "description": "Click a block and a spiral staircase winds up from it, or down into the ground: change its size, turn and blocks and it changes where it stands.",
+      "version": "1.3.0",
       "api": 1,
       "permissions": [
         "read-clicks",
         "add-object",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f85b1f1d2aa90cfa2aee8fb3f7d2ad5a28f6ca58/examples/spiral-stairs/plugin.json",
-      "sha256": "ab4ef3a95ba7d909dfa8315ab6c4003022f1f4b220b890321333001510425d8f",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/1e89cce377e42192226212c21e17897b38e0b312/examples/spiral-stairs/plugin.json",
+      "sha256": "2f09ae742f20eb1f68d18cf2d92c1439a95ac6b5edc46e508e40547701bfe529",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
       "added": "2026-12-26"
     },
