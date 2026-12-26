@@ -17,10 +17,10 @@ What a plugin can call, and what it gets back. [sandbox.md](sandbox.md) is how B
 
 ## How a plugin runs
 
-A plugin is two files at an https address: `plugin.json` (what it is and what it asks for) and one script.
+A plugin is two files, on your computer or at an https address: `plugin.json` (what it is and what it asks for) and one script.
 
 1. The player opens Plugins and presses Get on one from the shelf (the reviewed ones, this repo's `index.json`), which
-   says what each may do. Or they paste the address of any `plugin.json`; Blockbrush then shows what it asks for and
+   says what each may do. Or they paste the address of any `plugin.json`, or pick a plugin's two files on their computer; Blockbrush then shows what it asks for and
    loads it only if the player says yes. Either way it keeps a copy, so the plugin works offline. A newer version
    comes once it's reviewed and listed here; for one loaded by its address, once the player checks for an update.
 2. When the player runs it, Blockbrush starts the script in a **Worker inside a sandboxed, hidden frame**:

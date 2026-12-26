@@ -43,7 +43,8 @@ and blocks outside your selection are left alone, as your own tools leave them.
 
 Blockbrush keeps a copy of a plugin's two files in your browser, so it works offline. What runs is that copy, checked
 against the SHA-256 it was listed with. A reviewed plugin moves to a newer version once that version is reviewed and
-listed too. One loaded by its address changes only when you check it for an update and say yes.
+listed too. One loaded by its address changes only when you check it for an update and say yes; your
+own, from files on your computer, only when you pick them again.
 
 Plugins belong to the browser, not to a build: they aren't in project files or backups.
 

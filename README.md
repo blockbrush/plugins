@@ -14,7 +14,8 @@ puzzle piece with your other tools. Try **Explosion**:
 click your build and it blows a crater there, by the game's own rules. Undo brings the blocks back.
 
 A plugin that isn't on the shelf loads by the address of its `plugin.json` (a GitHub file works), pasted under
-**Load a plugin by its address** in the same window. Plugins need a computer or a tablet; phones have no room for the panel.
+**Load your own, or one by its address** in the same window. One of your own needs no address: **From this computer…** there
+takes its two files. It stays in your browser, private: nothing is uploaded, and nobody else sees it. Plugins need a computer or a tablet; phones have no room for the panel.
 
 ## What a plugin is
 
@@ -31,7 +32,8 @@ Plugins live in their authors' own repos, not here.
 1. Copy [template/](template/) into a repo of your own.
 2. Fill in `plugin.json` and write `main.js`. [docs/api.md](docs/api.md) has every call; the
    [examples](examples/) show a generator, a click tool and a read-only tool.
-3. Push it, and load it in Blockbrush with the raw address of your `plugin.json`.
+3. Load it in Blockbrush: **From this computer…** under **Load your own**, picking both files (again after each change). That's
+   all a private plugin needs. To give it to others, push it and hand out the raw address of your `plugin.json`.
 
 While you work on it, open Blockbrush with `?debug` and it also loads plugins from `http://localhost`, and shows your
 plugin's errors. `node scripts/serve.js` here serves the plugins in [examples/](examples/) that way.
