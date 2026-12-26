@@ -13,9 +13,10 @@
         "read-clicks",
         "change-blocks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f7e2e8b0afd432c824c0ae448fa984d05d03e777/examples/explosion/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2122144690c23ec22d3c7a40df5e647d25e70fff/examples/explosion/plugin.json",
       "sha256": "8e68e448c2b2731d363f8a89e184b07a3a8810cbeea4dd75ceded0fd7048aaea",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/explosion",
+      "picture": "preview.jpg",
       "added": "2026-12-26"
     },
     {
@@ -28,9 +29,10 @@
       "permissions": [
         "add-object"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f7e2e8b0afd432c824c0ae448fa984d05d03e777/examples/spiral-stairs/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2122144690c23ec22d3c7a40df5e647d25e70fff/examples/spiral-stairs/plugin.json",
       "sha256": "a2aa21f4b2f19384bbcd1285738e05992e335bf18a0b4bde2071c643dfb2a4ce",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
+      "picture": "preview.jpg",
       "added": "2026-12-26"
     },
     {
@@ -43,9 +45,10 @@
       "permissions": [
         "read-selection"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/f7e2e8b0afd432c824c0ae448fa984d05d03e777/examples/block-stats/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2122144690c23ec22d3c7a40df5e647d25e70fff/examples/block-stats/plugin.json",
       "sha256": "a8c05a40567abae7431b7242a114aa92eafe241bb5d813120663c6e24e7f06cd",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
+      "picture": "preview.jpg",
       "added": "2026-12-26"
     },
     {
@@ -58,9 +61,10 @@
       "permissions": [
         "read-clicks"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/d7fea36102c264fa2d7ef1f7469e2e3bdc141c39/examples/who-can-spawn/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2122144690c23ec22d3c7a40df5e647d25e70fff/examples/who-can-spawn/plugin.json",
       "sha256": "fe82b089018874af8e66d82c475505c897ec4386ac9883e1871826dd42fbf160",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
+      "picture": "preview.jpg",
       "added": "2026-12-26"
     }
   ]
