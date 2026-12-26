@@ -74,6 +74,7 @@ goes in a function as above.
 | `api` | the API version it was written for: `1`. |
 | `main` | the script's file name, in the same folder as `plugin.json` (no `/`, no `..`), ending `.js`. |
 | `permissions` | a list of [permissions](#permissions), each at most once. May be empty. |
+| `icon` | optional, its icon on its tab and panel: a list of up to 12 SVG paths (what goes in `d="…"`, starting with `M`), 1,500 characters in all, on a 24 × 24 grid. Blockbrush draws them as lines 2 wide in the text's own colour, never filled. [Tabler Icons](https://tabler.io/icons) (outline) fit as they are. Without one it's a puzzle piece. |
 | `homepage` | optional, an https address (its source, its docs). |
 
 Unknown fields are ignored. The manifest is at most 16 KB, the script at most 512 KB. Both are plain text

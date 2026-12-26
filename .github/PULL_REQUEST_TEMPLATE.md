@@ -14,4 +14,5 @@
 - [ ] Read the whole script, at that commit
 - [ ] It does what its description says, and nothing else
 - [ ] What it reads, it uses for that; it doesn't add blocks the player didn't ask for
+- [ ] Its picture and icon show what it does, and nothing that doesn't belong on a site for everyone
 - [ ] Its panel's words are honest (nothing pretending to be Blockbrush, no asking for passwords or details)

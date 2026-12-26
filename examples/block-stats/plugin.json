@@ -1,11 +1,18 @@
 {
   "id": "block-stats",
   "name": "Block stats",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Kuues",
   "description": "Counts the blocks in the selection, most used first, and replaces any of them with another block or a mix, or takes them out.",
   "api": 1,
   "main": "main.js",
   "permissions": ["read-selection", "change-blocks"],
+  "icon": [
+    "M11 6h9",
+    "M11 12h9",
+    "M12 18h8",
+    "M4 16a2 2 0 1 1 4 0c0 .591 -.5 1 -1 1.5l-3 2.5h4",
+    "M6 10v-6l-2 2"
+  ],
   "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats"
 }

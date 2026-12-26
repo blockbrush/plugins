@@ -14,6 +14,7 @@ const PERMS = ["read-selection", "read-clicks", "read-build", "add-object", "cha
 const ID = /^[a-z0-9][a-z0-9-]{1,39}$/, VERSION = /^\d+\.\d+\.\d+$/, MAIN = /^[A-Za-z0-9_.-]+\.js$/;
 const URL_PINNED = /^https:\/\/raw\.githubusercontent\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[0-9a-f]{40}\/([A-Za-z0-9_.-]+\/)*plugin\.json$/;
 const MANIFEST_MAX = 16 * 1024, MAIN_MAX = 512 * 1024, PICTURE = /^[A-Za-z0-9_-]{1,60}\.(png|jpg|webp)$/, PICTURE_MAX = 300 * 1024;
+const ICON = /^M[MLHVCSQTAZ0-9 ,.+-]*$/i; // path data and nothing else
 const problems = [];
 
 const isText = (v, min, max) => typeof v === "string" && v.trim().length >= min && v.length <= max;
@@ -37,6 +38,7 @@ function checkManifest(m, where, bad = msg => problems.push(`${where}: ${msg}`))
     for (const p of m.permissions) if (!PERMS.includes(p)) bad(`unknown permission "${p}"`);
     if (new Set(m.permissions).size !== m.permissions.length) bad("a permission is listed twice");
   }
+  if (m.icon !== undefined && !(Array.isArray(m.icon) && m.icon.length <= 12 && m.icon.join("").length <= 1500 && m.icon.every(d => typeof d === "string" && ICON.test(d)))) bad('"icon" must be up to 12 SVG paths ("M4 7h3…"), 1,500 characters in all');
   if (m.homepage != null && !/^https:\/\//.test(m.homepage)) bad('"homepage" must be an https address');
 }
 

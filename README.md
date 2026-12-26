@@ -87,4 +87,5 @@ scripts/spawn-facts/  asks your own copy of the game whether who-can-spawn's fac
 ## Licence
 
 MIT ([LICENSE](LICENSE)): the docs, template and examples can be used freely, also in your own plugins. Plugins
-listed here keep their authors' own licences.
+listed here keep their authors' own licences. The icons of our own plugins are [Tabler Icons](https://tabler.io/icons)
+(MIT, copyright (c) 2020-2024 Paweł Kuna).
