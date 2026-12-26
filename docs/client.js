@@ -122,7 +122,7 @@
     selection: Object.freeze({ read: () => call("selection.read") }),
     build: Object.freeze({ read: args => call("build.read", args), change: args => call("build.change", args) }),
     pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
-    objects: Object.freeze({ add: args => call("objects.add", args) }),
+    objects: Object.freeze({ add: args => call("objects.add", args), get: args => call("objects.get", args) }),
     panel: Object.freeze({
       show: spec => call("panel.show", spec),
       update: changes => call("panel.update", changes),

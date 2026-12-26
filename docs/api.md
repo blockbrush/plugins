@@ -237,7 +237,8 @@ The blocks are what the player sees: paint, erasing, stair corners and fence joi
 The same answer as `selection.read`, with `from: "build"`, for every block on show in the open build.
 
 `blockbrush.build.read({ box: { min: [x, y, z], max: [x, y, z] } })` gives only the blocks inside that box, both
-corners included. A box that stays within `clickReach` (64) blocks of a block the player clicked in this run needs only
+corners included. `without: uid` (an object of yours, added with `data`) reads the build as if that object had never been put there, what
+was carved for it back in place. A box that stays within `clickReach` (64) blocks of a block the player clicked in this run needs only
 `read-clicks`, and asks nothing. Any other box needs `read-build`.
 
 ### `build.change`
@@ -287,7 +288,7 @@ again: `pick.start` then keeps the new settings and answers `{ on: false }`.
 
 ### `objects.add`
 
-`blockbrush.objects.add({ name, blocks, place, carve, replace })` → `call: "objects.add"`. Needs `add-object`; asks the first time.
+`blockbrush.objects.add({ name, blocks, place, carve, replace, data })` → `call: "objects.add"`. Needs `add-object`; asks the first time.
 
 | Argument | |
 |---|---|
@@ -295,18 +296,32 @@ again: `pick.start` then keeps the new settings and answers `{ on: false }`.
 | `blocks` | `{ palette, xyz, ids }`, positions relative to the new object. Air (`air`, `cave_air`, `void_air`) is skipped; when a spot is given twice, the later one wins. |
 | `place` | `"beside"` (the default): next to the build, where the player is looking, as Paste puts things. Or `{ at: [x, y, z] }`: the object's `0, 0, 0` goes at that spot in the build's coordinates (e.g. a corner from `selection.read`'s `bounds`). |
 | `carve` | `true`: whatever stands in any of its spots is erased first, and air in `blocks` (`b.erase(x, y, z)`) clears a spot too. Needs `place: { at }` and `change-blocks` as well; at most `maxChange` spots. What `build.change` leaves alone stays. |
-| `replace` | `true`: this one takes the place of the object you added last, and what that one carved comes back first. For settings that change what's already standing. Fails with `changed` when anything else was done since (or the player undid it). |
+| `replace` | `true`: this one takes the place of the object you added last, and what that one carved comes back first. For settings that change what's already standing. Fails with `changed` when anything else was done since (or the player undid it). Or the `uid` of an object you made earlier with `data`: it changes where it stands, whatever was built since (see below). |
+| `data` | the settings it was made from, a plain object up to 8,000 characters as JSON. They're kept with the object, in the saved build and in project files too, so the player can pick it again later and change it (see below). |
 
 ```js
 { uid: 41, count: 296, at: [18, 0, -3],    // the new object, how many blocks it holds, where its 0,0,0 landed
   erased: 0, skipped: 0, replaced: false }  // with carve: blocks cleared and left alone; whether it replaced the last one
 ```
 
+**Changing one later.** An object added with `data` stays yours to change. When the player selects it while your plugin
+runs, clicks it with `pick.start` on, or presses "Change it in <your plugin>" on it, you hear `object.open` with its
+`data`: show those settings in your panel, then send the new object with `replace: uid`. The old blocks go, what was
+carved for them comes back, the new way is carved, also through what was built since, and the object keeps its place in
+Layers, its toggles and what's attached to it. Changes that follow one another are one undo step. It fails with
+`changed`, the message saying why, when the object is gone, turned, stretched, locked or reshaped by hand. Its `uid` can
+be another one afterwards: use the one in the answer.
+
 - The new object is **one undo step**, with what it carved and however often it was replaced, named "<plugin name>: <name>" in History, and is selected afterwards.
 - Every name must be a block the game has (`bad-block`, with the name, when one isn't). Properties a block doesn't
   have are dropped, as the game drops them.
 - It fails with `busy` while the player is in the middle of something (dragging, a stroke, Walk inside, Photo mode),
   and with `too-big` when the build would go over its block limit.
+
+### `objects.get`
+
+`blockbrush.objects.get({ uid })` → `call: "objects.get"`. An object of yours that was added with `data`: `{ uid, data, at }`, `at`
+being where its `0, 0, 0` is now (the player may have moved it). Needs no permission. Fails with `changed` as `replace` does.
 
 ### `panel.show`, `panel.update`, `panel.close`
 
@@ -385,6 +400,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `panel.change` | `{ id, value, values }` | a field changed. Sliders and number fields send when let go or typed, not on every step. |
 | `panel.button` | `{ id, values }` | a button was pressed. |
 | `panel.remove` | `{ id, value, values }` | Delete or Backspace with a row picked in a `list` that has `remove`: `value` is the row's `id`. |
+| `object.open` | `{ uid, data, at }` | the player picked an object you added with `data` (or an undo gave it other settings): its settings, and where its `0, 0, 0` is. It counts as a click there for `read-clicks`. Listen for it as soon as `panel.show` has answered. |
 | `pick.block` | `{ x, y, z, face, block }` | the player clicked a block (after `pick.start`): where it is, the side clicked as `[x, y, z]` pointing out of it (`[0, 1, 0]` is its top) and its name. With `ground`, a click on empty ground gives the spot a block would go, `face` `[0, 1, 0]` and `block` `null`. |
 | `pick.end` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
 | `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |
@@ -402,7 +418,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `bad-block` | a block name the game doesn't have; `message` names it. |
 | `too-big` | over a size limit, or the build would pass its block limit. |
 | `rate-limited` | too many calls too fast; nothing was done, try again a bit later. |
-| `changed` | `objects.add` with `replace`: something else was done since your last one. |
+| `changed` | `objects.add` with `replace`: something else was done since your last one, or the object with that `uid` can't be changed any more. |
 | `busy` | the player is in the middle of something, or a question to the player is already open. Try again later. |
 | `stopped` | the plugin is being stopped. |
 
