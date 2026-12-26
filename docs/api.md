@@ -360,7 +360,7 @@ text up to 40 characters.
 | `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker |
 | `note` | `text` (up to 200) | none: text to read, for tips or a result. Empty text takes no room. |
 | `copy` | `text` (up to 1,000) | none: text in a box with a Copy button, for a command or a list to paste elsewhere |
-| `list` | `rows`: up to 500 `{ block?, text, value? }` | none: rows to read, a swatch when `block` is a block name |
+| `list` | `rows`: up to 500 `{ block?, text, value?, id? }`, `pick` (`true`: the player can pick one of the rows that have an `id`, text up to 256) | none: rows to read, a swatch when `block` is a block name. With `pick`: the picked row's `id`, `""` when none is |
 
 In a list row, `text` is up to 80 characters and `value` a number or up to 40 characters. Text that's too long is cut,
 here and in every other place that shows text.

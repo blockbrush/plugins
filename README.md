@@ -74,7 +74,7 @@ docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
 docs/host-plan.md    what Blockbrush itself needs, to run plugins
 template/            copy this to start a plugin
-examples/            explosion (a click tool), spiral-stairs (a generator) and block-stats (read only)
+examples/            explosion (a click tool), spiral-stairs (a generator) and block-stats (a list that swaps blocks)
 index.json           reviewed plugins; its rules in index.schema.json
 scripts/check.js     checks index.json and the manifests here (--fetch: the listed plugins too)
 scripts/serve.js     serves examples/ to a Blockbrush on your computer, to try them

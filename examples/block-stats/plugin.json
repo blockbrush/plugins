@@ -1,11 +1,11 @@
 {
   "id": "block-stats",
   "name": "Block stats",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Kuues",
-  "description": "Counts the blocks in the selection, most used first. Read only: it changes nothing.",
+  "description": "Counts the blocks in the selection, most used first, and swaps any of them for another block.",
   "api": 1,
   "main": "main.js",
-  "permissions": ["read-selection"],
+  "permissions": ["read-selection", "change-blocks"],
   "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats"
 }
