@@ -1,0 +1,110 @@
+// Build-up: the objects of a build appear one after another on Video mode's timeline, with a camera going round them.
+// It reads the timeline, works out who comes when, and hands over motions and camera keys. From then on they're the
+// player's: they play, change and save without this plugin.
+(async () => {
+  const DROP = 24, LIFT = 0.3; // how far above its place an object starts falling, and the moment it takes to lift it there, unseen
+  const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const round = v => Math.round(v * 100) / 100;
+
+  let { values } = await blockbrush.panel.show({
+    title: "Build-up",
+    fields: [
+      { id: "how", kind: "choice", label: "Each object", value: "scale", options: [
+        { value: "scale", label: "Grows" }, { value: "drop", label: "Drops in" }, { value: "fade", label: "Fades in" }] },
+      { id: "order", kind: "choice", label: "Order", value: "up", options: [
+        { value: "up", label: "Bottom to top" }, { value: "out", label: "Middle to outside" }, { value: "west", label: "West to east" }, { value: "list", label: "As in Layers, last first" }] },
+      { id: "start", kind: "number", label: "Starts at (s)", min: 0, max: 500, step: 0.5, value: 0.5 },
+      { id: "takes", kind: "slider", label: "Takes (s)", min: 1, max: 60, step: 0.5, value: 6 },
+      { id: "each", kind: "slider", label: "Each one takes (s)", min: 0.2, max: 5, step: 0.1, value: 0.8 },
+      { id: "camera", kind: "toggle", label: "Camera goes round it", value: true },
+      { id: "said", kind: "note", text: "" }
+    ],
+    buttons: [{ id: "make", label: "Make it", primary: true }, { id: "undo", label: "Take it out" }]
+  });
+  const say = text => blockbrush.panel.update({ fields: [{ id: "said", text }] });
+
+  // The box round all of them.
+  function around(objects) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const o of objects) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], o.box[0][a]); hi[a] = Math.max(hi[a], o.box[1][a] + 1); }
+    return { lo, hi, middle: lo.map((v, a) => (v + hi[a]) / 2) };
+  }
+
+  function inOrder(objects, order, { middle }) {
+    const mid = o => o.box[0].map((v, a) => (v + o.box[1][a] + 1) / 2);
+    const by = {
+      up: o => o.box[0][1] * 1000 + mid(o)[1],
+      out: o => Math.hypot(mid(o)[0] - middle[0], mid(o)[2] - middle[2]),
+      west: o => mid(o)[0],
+      list: o => -objects.indexOf(o)
+    }[order];
+    return objects.map(o => [by(o), o]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+  }
+
+  // One object's motions, from the moment t it comes.
+  function comes(object, t, v) {
+    const end = round(t + v.each);
+    if (v.how === "scale") return [{ object, kind: "scale", from: 0, to: 100, start: t, end, ease: "out" }];
+    if (v.how === "fade") return [{ object, kind: "fade", from: 0, to: 100, start: t, end }];
+    return [ // moves add up: lifted while it can't be seen yet, then down by as much
+      { object, kind: "move", direction: "up", blocks: DROP, start: 0, end: LIFT, ease: "steady" },
+      { object, kind: "fade", from: 0, to: 100, start: t, end: round(t + Math.min(0.2, v.each)) },
+      { object, kind: "move", direction: "down", blocks: DROP, start: t, end, ease: "in" }
+    ];
+  }
+
+  // A quarter turn round the build, far enough away for all of it to fit in the frame, from the side the player looks from.
+  function orbit(box, view, from, to) {
+    const { fov, aspect } = view.frame, half = fov * Math.PI / 360, narrow = Math.min(half, Math.atan(Math.tan(half) * aspect));
+    const far = Math.hypot(...box.hi.map((v, a) => v - box.lo[a])) / 2 / Math.sin(narrow) * 1.05;
+    const { eye, look } = view.camera, turn = Math.atan2(eye[0] - look[0], eye[2] - look[2]), up = 25 * Math.PI / 180;
+    const at = a => ({ look: box.middle, eye: [box.middle[0] + far * Math.cos(up) * Math.sin(a), box.middle[1] + far * Math.sin(up), box.middle[2] + far * Math.cos(up) * Math.cos(a)] });
+    return [{ time: from, camera: at(turn - Math.PI / 4), ease: "smooth" }, { time: to, camera: at(turn + Math.PI / 4) }];
+  }
+
+  async function make() {
+    const now = await blockbrush.timeline.read();
+    if (!now.open) return say("Open Video mode first: Photo and Video are under the view.");
+    // attached objects come with the one they hang from
+    let objects = now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
+    if (!objects.length) return say("There's nothing to show: the build is empty or hidden.");
+    const box = around(objects), all = objects.length, { limits } = await blockbrush.info();
+    const mine = now.motions.concat(now.keys).filter(x => x.mine).map(x => x.id), theirs = now.keys.filter(k => !k.mine);
+    const each = values.how === "drop" ? 3 : 1, room = Math.floor((limits.maxMotions - now.motions.filter(m => !m.mine).length) / each);
+    objects = inOrder(objects, values.order, box).slice(0, 1e4);
+    if (objects.length > room) { // the biggest ones, then, still in their order
+      const size = o => o.box[0].reduce((n, v, a) => n * (o.box[1][a] - v + 1), 1), keep = new Set(objects.slice().sort((a, b) => size(b) - size(a)).slice(0, Math.max(0, room)));
+      objects = objects.filter(o => keep.has(o));
+    }
+    if (!objects.length) return say("The timeline is full of motions already.");
+    const start = Math.max(values.start, values.how === "drop" ? LIFT : 0), gap = objects.length > 1 ? Math.max(0, values.takes - values.each) / (objects.length - 1) : 0;
+    const motions = objects.flatMap((o, i) => comes(o.uid, round(start + i * gap), values));
+    const end = Math.ceil((start + Math.max(values.takes, values.each) + 1) * 10) / 10, camera = values.camera && !theirs.length;
+    const did = await blockbrush.timeline.change({ remove: mine, motions, keys: camera ? orbit(box, now, 0, end) : [], say: mine.length ? "Bring them in another way" : "Bring the objects in one by one" });
+    await say([
+      objects.length < all ? `The ${objects.length} biggest of ${all} objects: a timeline has no room for more.` : all === 1 ? "Your build is one object, so it comes as a whole. Split it up for more." : `${many(all, "object")}, one after another.`,
+      values.camera && !camera ? "The camera is left to your own keys." : "",
+      did.removed.length < mine.length ? "What's on a locked lane stayed." : "Space plays it."
+    ].filter(Boolean).join(" "));
+  }
+
+  async function takeOut() {
+    const now = await blockbrush.timeline.read(), mine = now.motions.concat(now.keys).filter(x => x.mine).map(x => x.id);
+    if (!mine.length) return say("There's nothing of it on the timeline that you haven't changed yourself.");
+    await blockbrush.timeline.change({ remove: mine, say: "Take it out" });
+    await say("It's out. What you changed yourself stayed.");
+  }
+
+  let busy = false;
+  async function go(what) {
+    if (busy) return;
+    busy = true;
+    try { await what(); }
+    catch (err) {
+      if (err.code === "busy") await say("Blockbrush is busy, try again in a moment.");
+      else if (err.code !== "stopped") await say(`That didn't work: ${err.message}`);
+    } finally { busy = false; }
+  }
+  blockbrush.on("panel.changed", e => { values = e.values; });
+  blockbrush.on("panel.pressed", e => { values = e.values; go(e.id === "make" ? make : takeOut); });
+})();

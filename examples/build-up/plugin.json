@@ -1,0 +1,12 @@
+{
+  "id": "build-up",
+  "name": "Build-up",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "In Video mode: your build puts itself together, object by object, while the camera goes round it. What it adds are ordinary moves and keys you can change.",
+  "api": 1,
+  "permissions": ["edit-timeline"],
+  "tags": ["video"],
+  "icon": ["M12 4l-8 4l8 4l8 -4l-8 -4", "M4 12l8 4l8 -4", "M4 16l8 4l8 -4"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/build-up"
+}

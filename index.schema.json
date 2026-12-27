@@ -30,7 +30,7 @@
         "permissions": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["read-selection", "read-clicks", "read-build", "add-object", "change-blocks"] },
+          "items": { "enum": ["read-selection", "read-clicks", "read-build", "add-object", "change-blocks", "edit-timeline"] },
           "description": "Exactly the permissions its plugin.json asks for."
         },
         "tags": {

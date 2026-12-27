@@ -129,6 +129,9 @@ change blocks or mark spots.
 })();
 ```
 
+A tool that lists `edit-timeline` also runs in Photo and Video mode, its panel under the Scene panel; the others wait in the
+editor. There the calls that change blocks, and `pick.start`, fail with `busy`. In the editor its panel offers Video mode.
+
 ## How a plugin runs
 
 A plugin is two files, on your computer or at an https address: `plugin.json` (what it is and what it asks for) and one script.
@@ -198,13 +201,14 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
 | `read-build` | read every block on show in the open build ([`build.read`](#buildread)) | when loading it |
 | `add-object` | add blocks to the build as a new object ([`objects.add`](#objectsadd)). A shape doesn't need it | when loading it |
 | `change-blocks` | erase and change blocks in the build ([`build.change`](#buildchange), and air in a shape or in `objects.add`) | when loading it |
+| `edit-timeline` | read Video mode's timeline and the objects in it, and add motions and camera keys ([`timeline.read`](#timelineread), [`timeline.change`](#timelinechange)) | when loading it |
 
 - Loading a plugin is the player's yes to everything it lists. Nothing more is asked when it first reads, adds or
   changes blocks.
 - A new version that lists nothing more is taken without a question and keeps the answers as they were. One that wants
   more shows the load prompt again; yes allows the new permissions, and a "Don't allow" given before stays.
-- "Ask me again" in the plugin's menu clears its answers. Then `read-build`, `add-object` and `change-blocks` are each
-  asked about (Allow / Don't allow) the first time they're used, and that answer is kept.
+- "Ask me again" in the plugin's menu clears its answers. Then `read-build`, `add-object`, `change-blocks` and
+  `edit-timeline` are each asked about (Allow / Don't allow) the first time they're used, and that answer is kept.
 - So a call can still fail with `denied`: handle it.
 - "Don't allow" makes the call fail with `denied`. The plugin can carry on; asking again in the same run fails at once
   with `denied`, without bothering the player. Esc on the question is "not now": `denied` for this run, asked again in
@@ -459,6 +463,69 @@ again: `pick.start` then keeps the new settings and answers `{ on: false }`.
   something stood everywhere.
 - For something with settings that should stay changeable, make it a [shape](#shapes).
 
+### `timeline.read`
+
+`blockbrush.timeline.read()` → `call: "timeline.read"`, no args. Needs `edit-timeline`; can fail with `denied`.
+
+The timeline of Video mode, the objects it can move, and the camera. Everything is in the build's own coordinates and in
+seconds.
+
+| Result | |
+|---|---|
+| `open` | whether Video mode is on. Reading works without; `timeline.change` doesn't. |
+| `length`, `time`, `ease` | how long the timeline is, where its playhead stands, and the pace keys without one of their own go at. |
+| `frame` | `{ aspect, fov }`: the picture's width over its height, and the degrees it shows from top to bottom with the lens as it is. |
+| `camera` | `{ eye, look, lens, roll }` as the player sees it now: where it stands, the spot it looks at, the lens in degrees (15–100) and its roll (±30). |
+| `objects` | `[{ uid, name, box, hidden, attachedTo, actor? }]`: the build's objects and the timeline's actors. `box` is `[[x, y, z], [x, y, z]]`, its first and last block, `null` while none of it shows. One that's `attachedTo` another moves with it. |
+| `picked` | the `uid` of the object picked there, or `null`. |
+| `keys` | `[{ id, time, camera, ease, hold, mine }]`, in order. |
+| `motions` | `[{ id, object, kind, start, end, mine, … }]`: as `timeline.change` takes them, with `kind: "other"` and nothing more for the kinds it doesn't. |
+
+`mine` is `true` for what this plugin added since it was started, as long as the player hasn't changed it.
+
+### `timeline.change`
+
+`blockbrush.timeline.change({ motions, keys, remove, say })` → `call: "timeline.change"`. Needs `edit-timeline`; can fail
+with `denied`.
+
+```js
+const now = await blockbrush.timeline.read(), tower = now.objects.find(o => o.name === "Tower");
+await blockbrush.timeline.change({
+  motions: [{ object: tower.uid, kind: "scale", from: 0, to: 100, start: 0, end: 2, ease: "out" }],
+  say: "Grow the tower"
+});
+```
+
+What it adds are ordinary motions and camera keys: the player changes, undoes and saves them like their own, and the video
+plays without the plugin.
+
+| Argument | |
+|---|---|
+| `motions` | a list of motions, below. |
+| `keys` | `[{ time, camera: { eye, look, lens?, roll? }, ease?, hold? }]`: the camera at that moment, to a tenth of a second. Between keys it moves by itself. `hold`: seconds it stands still first. Light, weather and the rest stay as the timeline has them there. |
+| `remove` | ids of motions and keys to take away. Only what's `mine` goes; other ids are passed over. |
+| `say` | up to 60 characters: what the step is called. |
+
+Every motion has `object` (a `uid`), `start` and `end` (0 to `maxLength`, at least 0.1 apart), `kind`, and may have `ease`
+(`"steady"`, `"smooth"`, `"in"` or `"out"`; a key's may also be `"cut"`: it holds, then jumps to the next). Before its start
+an object stands as the motion begins, after its end as it ends. Moves add up.
+
+| `kind` | |
+|---|---|
+| `move` | `direction` (`"north"`, `"east"`, `"south"`, `"west"`, `"up"`, `"down"`) and `blocks`: how far in all, at 0.05 to 100 blocks a second. |
+| `path` | `points`: 1 to 64 `[x, y, z]` its middle goes through, from where it stands. `face: true` turns it the way it goes. |
+| `spin` | `degrees` in all, round `axis` (`"x"`, `"y"`, the default, or `"z"`). |
+| `swing` | `degrees` (±360) round `axis`; `back: true` swings it back again. |
+| `scale` | `from` and `to` in percent (0–1,000), growing up from its feet. |
+| `fade` | `from` and `to` in percent (0: not there, 100: solid). |
+
+`spin`, `swing` and `scale` take a `pivot`, `[x, y, z]`: what they turn or grow about.
+
+Answers `{ keys, motions, removed, length }`: the ids of what was added, in the order given, the ids taken away, and how
+long the timeline is now (it grows to fit). The whole call is **one undo step** of the timeline, "<plugin name>: <say>", and all
+of it is done or none. It fails with `busy` outside Video mode, and while the player records, makes the video or drags
+something; with `taken` where a key stands already, or on a lane the player locked; with `too-big` past `maxKeys` or `maxMotions`.
+
 ### `panel.show`, `panel.update`, `panel.close`
 
 See [Panels](#panels).
@@ -541,6 +608,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `pick.ended` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
 | `build.changed` | `{}` | the build changed: by the player, by undo or by a plugin (at most every 500 ms, and never in the middle of a drag). Only with `read-build` or `read-clicks`; read it again for the blocks. |
 | `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |
+| `timeline.changed` | `{}` | the timeline or the build changed, or Video mode was opened or left (at most every 500 ms). Only with `edit-timeline`; read it again for what it is now. |
 | `stopping` | `{ why }` | the plugin is about to be stopped: `"closed"` (panel closed), `"stop"` (Stop pressed), `"build"` (another build opened), `"room"` (another plugin was started, and it was the oldest of three). The Worker ends 1 second later; calls made meanwhile fail with `stopped`. |
 
 ## Errors
@@ -556,6 +624,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `too-big` | over a size limit, or the build would pass its block limit. |
 | `rate-limited` | too many calls too fast; nothing was done, try again a bit later. |
 | `no-room` | none of the blocks could go anywhere: all were `ifEmpty`, and something stood in every spot. |
+| `taken` | a key stands at that time already, or the lane is locked. |
 | `busy` | the player is in the middle of something, or a question to the player is already open. Try again later. |
 | `stopped` | the plugin is being stopped. |
 
@@ -579,6 +648,9 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxRows` | 500 | rows in a `list` field |
 | `maxOptions` | 100 | options in a `choice` field |
 | `maxMarks` | 50,000 | marks in one `view.mark` |
+| `maxKeys` | 60 | camera keys on a timeline, the player's included |
+| `maxMotions` | 200 | motions on a timeline, the player's included |
+| `maxLength` | 600 | seconds a timeline can be long |
 | `maxText` | 200 | characters in a note, a text field or a message |
 | `maxCopy` | 1,000 | characters in a `copy` field |
 
@@ -605,4 +677,5 @@ Nothing below works yet. It's here to show that each fits beside what there is, 
 - **Reading objects** as objects: `objects.list()` for their `uid`, name, layer and bounds, with a permission of its own
   (`read-objects`). A `uid` is already what `objects.add` answers.
 - **Handing over a file**: `blockbrush.download({ name, data })`, asked every time, so no permission in the list.
+- More of the timeline: light and weather in keys, effects like fireworks.
 - Writing on signs, banners, cushions.

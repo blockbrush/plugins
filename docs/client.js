@@ -159,6 +159,7 @@
     objects: Object.freeze({ add: args => call("objects.add", args) }),
     shape,
     view: Object.freeze({ mark: args => call("view.mark", args) }),
+    timeline: Object.freeze({ read: () => call("timeline.read"), change: args => call("timeline.change", args) }),
     panel: Object.freeze({
       show: spec => call("panel.show", spec),
       update: changes => call("panel.update", changes),
