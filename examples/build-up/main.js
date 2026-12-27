@@ -68,7 +68,7 @@
   let whole = false; // whether what's on the timeline was made for the whole build
   async function make() {
     const now = await blockbrush.timeline.read();
-    if (!now.open) return say("Open Video mode first: Photo and Video are under the view.");
+    if (!now.open) return say("Open Video mode first, with Video at the top.");
     const picked = values.what === "picked";
     // attached objects come with the one they hang from
     let objects = picked ? pickedOf(now) : now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
