@@ -9,11 +9,11 @@ blockbrush.motion({
   about: "feet", // it's squashed and turned about its feet, so it stays on the ground
   fields: [
     { id: "how", kind: "choice", label: "It", value: "jump", options: [{ value: "jump", label: "Jumps up from where it stands" }, { value: "drop", label: "Drops in from above" }] },
-    { id: "height", kind: "slider", label: "How high (blocks)", min: 0.5, max: 40, step: 0.5, value: 5 },
+    { id: "height", kind: "slider", label: "How high, in blocks", min: 0.5, max: 40, step: 0.5, value: 5 },
     { id: "times", kind: "slider", label: "Bounces", min: 1, max: 12, step: 1, value: 4 },
-    { id: "keeps", kind: "slider", label: "Each as high as the last (%)", min: 20, max: 100, step: 5, value: 65 },
-    { id: "squash", kind: "slider", label: "Squashed as it lands (%)", min: 0, max: 60, step: 5, value: 25 },
-    { id: "turn", kind: "slider", label: "Turns each bounce (°)", min: -360, max: 360, step: 45, value: 0 }
+    { id: "keeps", kind: "slider", label: "Each as high as the last, in %", min: 20, max: 100, step: 5, value: 65 },
+    { id: "squash", kind: "slider", label: "Squashed as it lands, in %", min: 0, max: 60, step: 5, value: 25 },
+    { id: "turn", kind: "slider", label: "Turns each bounce, in degrees", min: -360, max: 360, step: 45, value: 0 }
   ],
   make({ how, height, times, keeps, squash, turn }, { seconds }) {
     // How long a jump takes goes by the square root of its height; between two of them it's on the ground for a moment.
@@ -49,8 +49,8 @@ blockbrush.motion({
   seconds: 2,
   about: "feet",
   fields: [
-    { id: "strength", kind: "slider", label: "How far (blocks)", min: 0, max: 5, step: 0.05, value: 0.3 },
-    { id: "tilt", kind: "slider", label: "How crooked (°)", min: 0, max: 30, step: 0.5, value: 2 },
+    { id: "strength", kind: "slider", label: "How far, in blocks", min: 0, max: 5, step: 0.05, value: 0.3 },
+    { id: "tilt", kind: "slider", label: "How crooked, in degrees", min: 0, max: 30, step: 0.5, value: 2 },
     { id: "speed", kind: "slider", label: "Shakes a second", min: 1, max: 12, step: 0.5, value: 8 },
     { id: "goes", kind: "choice", label: "It", value: "fades", options: [{ value: "fades", label: "Dies away, as after a hit" }, { value: "grows", label: "Gets worse and worse" }, { value: "both", label: "Comes and goes" }, { value: "same", label: "Stays the same" }] },
     { id: "ground", kind: "toggle", label: "Stays on the ground", value: true },
@@ -82,13 +82,13 @@ blockbrush.motion({
   seconds: 6,
   fields: [
     { id: "said", kind: "note", text: "It circles the point set in the view. With no point set, one that far to its side:" },
-    { id: "radius", kind: "slider", label: "Side point (blocks away)", min: 1, max: 60, step: 1, value: 10 },
+    { id: "radius", kind: "slider", label: "Side point, blocks away", min: 1, max: 60, step: 1, value: 10 },
     { id: "rounds", kind: "slider", label: "Rounds", min: 0.25, max: 12, step: 0.25, value: 2 },
     { id: "way", kind: "choice", label: "Way round", value: "left", options: [{ value: "left", label: "Anticlockwise, from above" }, { value: "right", label: "Clockwise, from above" }] },
-    { id: "tilt", kind: "slider", label: "Ring tilted (°)", min: -80, max: 80, step: 5, value: 20 },
-    { id: "oval", kind: "slider", label: "Ring's width (%)", min: 20, max: 100, step: 5, value: 100 },
-    { id: "ends", kind: "slider", label: "Ring's size at the end (%)", min: 0, max: 300, step: 10, value: 100 },
-    { id: "climbs", kind: "slider", label: "Climbs each round (blocks)", min: -20, max: 20, step: 0.5, value: 0 },
+    { id: "tilt", kind: "slider", label: "Ring tilted, in degrees", min: -80, max: 80, step: 5, value: 20 },
+    { id: "oval", kind: "slider", label: "Ring's width, in %", min: 20, max: 100, step: 5, value: 100 },
+    { id: "ends", kind: "slider", label: "Ring's size at the end, in %", min: 0, max: 300, step: 10, value: 100 },
+    { id: "climbs", kind: "slider", label: "Climbs each round, in blocks", min: -20, max: 20, step: 0.5, value: 0 },
     { id: "faces", kind: "toggle", label: "Turns to where it's going", value: false },
     { id: "eases", kind: "toggle", label: "Starts and stops gently", value: false }
   ],
@@ -121,10 +121,10 @@ blockbrush.motion({
   seconds: 4,
   fields: [
     { id: "way", kind: "choice", label: "It", value: "falls", options: [{ value: "falls", label: "Falls apart" }, { value: "builds", label: "Builds itself up out of the heap" }] },
-    { id: "from", kind: "choice", label: "Starting", value: "top", options: [{ value: "top", label: "At the top (building: at the ground)" }, { value: "west", label: "On the west side" }, { value: "east", label: "On the east side" }, { value: "north", label: "On the north side" }, { value: "south", label: "On the south side" }, { value: "middle", label: "Round the middle" }, { value: "all", label: "Everywhere at once" }] },
-    { id: "ragged", kind: "slider", label: "How ragged (%)", min: 0, max: 100, step: 5, value: 30 },
-    { id: "wide", kind: "slider", label: "How wide the heap (blocks)", min: 0, max: 20, step: 0.5, value: 3 },
-    { id: "left", kind: "slider", label: "Stays standing (%)", min: 0, max: 90, step: 5, value: 0 },
+    { id: "from", kind: "choice", label: "Starting", value: "top", options: [{ value: "top", label: "Top first, or ground up when building" }, { value: "west", label: "On the west side" }, { value: "east", label: "On the east side" }, { value: "north", label: "On the north side" }, { value: "south", label: "On the south side" }, { value: "middle", label: "Round the middle" }, { value: "all", label: "Everywhere at once" }] },
+    { id: "ragged", kind: "slider", label: "How ragged", min: 0, max: 100, step: 5, value: 30 },
+    { id: "wide", kind: "slider", label: "How wide the heap, in blocks", min: 0, max: 20, step: 0.5, value: 3 },
+    { id: "left", kind: "slider", label: "Stays standing, in %", min: 0, max: 90, step: 5, value: 0 },
     { id: "heap", kind: "choice", label: "The heap", value: "stays", options: [{ value: "stays", label: "Stays" }, { value: "sinks", label: "Shrinks away" }] },
     { id: "take", kind: "slider", label: "Another heap", min: 1, max: 50, step: 1, value: 1 }
   ],

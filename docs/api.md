@@ -143,7 +143,8 @@ blockbrush.motion({
 - **`make(values, { seconds, object, point })`** gives back `{ whole, block, note }`, or a promise of it.
   - `seconds` is how long the bar is now. The player pulls it longer or shorter and you're asked again.
   - `object` is `{ name, size: [x, y, z], count, noBlocks }`: its size and how many blocks it has. `noBlocks` says why its blocks can't
-    move one by one (a player or mob, a playing video, too many blocks), or is `""`.
+    move one by one (a player or mob, a playing video, a whole layer, too many blocks), or is `""`. With a layer picked you're asked once
+    for the whole layer, `name` being the layer's; if you only give `block`, once more for each object in it.
   - `point` is the point the player set, counted from the object's middle, or `null`.
 
 **What it gives back:** `whole`, `block`, or both.
@@ -584,7 +585,7 @@ seconds.
 | `objects` | `[{ uid, name, box, hidden, attachedTo, actor? }]`: the build's objects and the timeline's actors. `box` is `[[x, y, z], [x, y, z]]`, its first and last block, `null` while none of it shows. One that's `attachedTo` another moves with it. |
 | `picked` | what's picked in the Scene panel: `{ name, uids }`, an object and its one `uid`, or a layer and all of its objects'. `null` when nothing is. |
 | `keys` | `[{ id, time, camera, ease, hold, mine }]`, in order. |
-| `motions` | `[{ id, object, kind, start, end, mine, … }]`: as `timeline.change` takes them, with `kind: "other"` and nothing more for the kinds it doesn't. |
+| `motions` | `[{ id, object, kind, start, end, mine, … }]`: as `timeline.change` takes them, with `kind: "other"` and nothing more for the kinds it doesn't. One that moves a whole layer has `object: null` and `layer`, the layer's name; `timeline.change` can't add those. |
 
 `mine` is `true` for what this plugin added since it was started, as long as the player hasn't changed it.
 
