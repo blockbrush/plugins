@@ -29,7 +29,7 @@
     return new Promise((ok, fail) => {
       if (nextId >= 0x7fffffff) nextId = 0;
       const id = ++nextId;
-      waiting.set(id, { ok, fail });
+      waiting.set(id, { ok, fail, from: new Error() }); // (where it was called, for the error if it fails)
       send({ bb: 1, id, call: name, args: args || {} }, transferables(args));
     });
   }
@@ -43,7 +43,11 @@
       if (!w) return;
       waiting.delete(m.id);
       if (m.ok) w.ok(m.result);
-      else w.fail(new BlockbrushError(m.error && m.error.code, m.error && m.error.message));
+      else {
+        const err = new BlockbrushError(m.error && m.error.code, m.error && m.error.message);
+        err.stack = err.name + ": " + err.message + "\n" + frames(w.from);
+        w.fail(err);
+      }
       return;
     }
     if (m.event === "hello") {
@@ -70,12 +74,28 @@
     self.removeEventListener("message", takePort);
   });
 
-  function report(err) {
-    const text = String((err && (err.stack || err.message)) || err).slice(0, 2000);
-    note("log", { level: "error", text });
-  }
+  // What went wrong, then where: some browsers leave the message out of an error's stack.
+  function frames(err) { return String((err && err.stack) || "").split("\n").filter(l => /:\d+:\d+\)?$/.test(l)).join("\n"); }
+  function words(err) { return err && err.message ? (err.name || "Error") + ": " + err.message : String(err); }
+  function report(err) { note("log", { level: "error", text: (words(err).slice(0, 1000) + "\n" + frames(err)).slice(0, 2000) }); }
   self.addEventListener("error", e => report(e.error || e.message));
   self.addEventListener("unhandledrejection", e => report(e.reason));
+
+  // console lines go to Blockbrush too, which shows them under the code in "Make a plugin": 100 a second at most.
+  let said = 0, saidAt = 0;
+  function shown(v) {
+    if (typeof v === "string") return v;
+    if (v instanceof Error) return words(v);
+    try { const t = JSON.stringify(v); return t === undefined ? String(v) : t; } catch (e) { return String(v); }
+  }
+  for (const level of ["log", "info", "warn", "error"]) {
+    const was = console[level];
+    console[level] = (...a) => {
+      was.apply(console, a);
+      if (Date.now() - saidAt > 1000) { saidAt = Date.now(); said = 0; }
+      if (++said <= 100) note("log", { level: "console", text: a.map(shown).join(" ").slice(0, 2000) });
+    };
+  }
 
   // ---- Helpers for the blocks shape ----
   const AIR = new Set(["air", "cave_air", "void_air"]);

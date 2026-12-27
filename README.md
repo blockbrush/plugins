@@ -29,6 +29,19 @@ Plugins live in their authors' own repos, not here.
 
 ## Making one
 
+### Write it in Blockbrush
+
+The quickest way, with nothing to install: open Plugins and press **Make a plugin** (or search for it with ⌘K / Ctrl+K). A panel opens beside
+your build with a small working example. Change a number or a block in it and press **Run**.
+
+- To start from a plugin you have, press ⋯ on it and choose **Edit a copy**.
+- **Details** has its name and what it may do: tick what your code uses, and nothing else.
+- An error shows under the code with its line; click it to go there. What you `console.log` shows there too.
+- It's kept in your browser as you type, and nowhere else. **Download files** gives you its `plugin.json` and script, to keep,
+  to share or to [get it listed](#getting-it-listed).
+
+### Or with your own editor
+
 1. Copy [template/](template/) into a repo of your own.
 2. Fill in `plugin.json` and write `main.js`. [docs/api.md](docs/api.md) has every call; the
    [examples](examples/) show a generator, a click tool and a read-only tool.

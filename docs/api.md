@@ -168,7 +168,12 @@ client answers `{ call: "pong", args: { n } }`. With no pong for 30 seconds the 
 responding: Stop / Wait". A plugin busy with a long loop is never stopped without asking.
 
 **Errors in the plugin:** the client sends uncaught errors as the note `{ call: "log", args: { level: "error", text } }`.
-Blockbrush shows the first one to the player ("<name> hit an error: …") and the rest only with `?debug`.
+Blockbrush shows the first one to the player ("<name> hit an error: …") and the rest only with `?debug`. For a plugin of the
+player's own, **Make a plugin** lists them all under its code, each with its line. A call that fails and isn't caught
+counts as one, with the line it was called from.
+
+**Console lines** (`console.log`, `info`, `warn`, `error`) go along as `{ call: "log", args: { level: "console", text } }`, at most 100 a
+second, and show in the same place.
 
 ## Blocks
 
