@@ -7,7 +7,9 @@
 //   use x y z [how]         a right-click on a lever, button, repeater, comparator, door, trapdoor, fence gate or note block;
 //                           with how, on what has several uses: "north" turns the item in the frame facing north, "north:stone" puts one in;
 //                           a lectern: the page to turn to (the next, without), "take", or a book to put in and its pages, "written_book:15";
-//                           a jukebox: the disc to put in (without: takes it out)
+//                           a jukebox: the disc to put in (without: takes it out); a decorated pot: the item to put one more of in;
+//                           a chiseled bookshelf: "2:book" puts one in slot 2, "2" takes it out; a shelf: "1:stone" changes what's in
+//                           slot 1 for a stone, "1" for nothing (powered: the whole row for a hotbar with only that item, in its last place)
 //   tick n                  n game ticks, each answered by "t <i> <block ticks waiting>" and "c x y z state" for what changed
 //   all                     "c x y z state" for every block that isn't air
 //   frame x y z state items an item frame hung there, "item_frame[facing=north,rotation=3]" (or glow_item_frame), with "0:stone:1" or "-" in it;
@@ -136,6 +138,7 @@ public class Lab {
       b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(':').append(it.getCount());
     }
     b.append('}');
+    if (be instanceof ChiseledBookShelfBlockEntity c && c.getLastInteractedSlot() >= 0) b.append("last").append(c.getLastInteractedSlot());
     if (be instanceof JukeboxBlockEntity j && j.getSongPlayer().isPlaying()) b.append('*');
     return b.toString();
   }
@@ -211,6 +214,7 @@ public class Lab {
       return;
     }
     if (be instanceof JukeboxBlockEntity j) { field(j, "item", what.equals("-") ? net.minecraft.world.item.ItemStack.EMPTY : stack(what.split(":")[1], 1)); return; }
+    if (be instanceof DecoratedPotBlockEntity j) { String[] a = what.split(":"); j.setTheItem(what.equals("-") ? net.minecraft.world.item.ItemStack.EMPTY : stack(a[1], Integer.parseInt(a[2]))); return; }
     if (!(be instanceof net.minecraft.world.Container)) throw new IllegalArgumentException("no container at " + p.toShortString());
     List<net.minecraft.world.item.ItemStack> items = items(be);
     for (int i = 0; i < items.size(); i++) items.set(i, net.minecraft.world.item.ItemStack.EMPTY);
@@ -368,6 +372,28 @@ public class Lab {
       var j = (JukeboxBlockEntity) level.getBlockEntity(p);
       if (how == null) { if (s.getValue(JukeboxBlock.HAS_RECORD)) j.popOutTheItem(); }
       else if (!s.getValue(JukeboxBlock.HAS_RECORD)) { var it = stack(how, 1); if (net.minecraft.world.item.JukeboxSong.fromStack(it).isPresent()) j.setTheItem(it); }
+    }
+    else if (b instanceof ChiseledBookShelfBlock) {
+      var c = (ChiseledBookShelfBlockEntity) level.getBlockEntity(p); String[] a = how.split(":"); int i = Integer.parseInt(a[0]); boolean has = s.getValue(ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.get(i));
+      if (a.length > 1) { var it = stack(a[1], 1); if (!has && it.is(net.minecraft.tags.ItemTags.BOOKSHELF_BOOKS)) c.setItem(i, it); } else if (has) c.removeItem(i, 1);
+    }
+    else if (b instanceof ShelfBlock k) {
+      String[] a = how.split(":"); int i = Integer.parseInt(a[0]); var it = a.length > 1 ? stack(a[1], 1) : net.minecraft.world.item.ItemStack.EMPTY;
+      if (!s.getValue(ShelfBlock.POWERED)) { var c = (ShelfBlockEntity) level.getBlockEntity(p); c.swapItemNoUpdate(i, it); c.setChanged(); }
+      else {   // the whole row with a hotbar that has only the item, in its last place
+        var row = k.getAllBlocksConnectedTo(level, p);
+        for (int n = 0; n < row.size(); n++) {
+          var c = (ShelfBlockEntity) level.getBlockEntity(row.get(n));
+          for (int j = 0; j < 3; j++) c.swapItemNoUpdate(j, n == row.size() - 1 && j == 2 ? it : net.minecraft.world.item.ItemStack.EMPTY);
+          c.setChanged();
+        }
+      }
+    }
+    else if (b instanceof DecoratedPotBlock) {
+      var c = (DecoratedPotBlockEntity) level.getBlockEntity(p); if (how == null) return;
+      var it = stack(how, 1); var in = c.getTheItem();
+      if (in.isEmpty()) c.setTheItem(it); else if (net.minecraft.world.item.ItemStack.isSameItemSameComponents(in, it) && in.getCount() < in.getMaxStackSize()) in.grow(1); else return;
+      c.setChanged();
     }
     else throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
   }

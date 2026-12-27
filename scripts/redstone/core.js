@@ -19,9 +19,10 @@
 // neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
-// block, turned, falling when they can't stay (see "item frames"). Not run: other entities a piston would push,
+// block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
+// bookshelves, shelves (joined rows too), decorated pots, copper chests. Not run: other entities a piston would push,
 // dispensers making entities, fluids or fire (`w.unrun` keeps where), and comparators
-// reading furnaces, brewing stands, jukeboxes, lecterns, bookshelves, shelves, pots, crafters, sculk sensors and other
+// reading furnaces, brewing stands, crafters, sculk sensors and other
 // block entities. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
 // every tick (the lab does the same to the game), and doors, trapdoors and fence gates draw one when they open or shut.
@@ -214,6 +215,7 @@ class World {
     this.dirty.add(k);
     // a block entity goes with its block, and a new one comes with a new block: the same block in another state keeps it
     const e = this.be.get(k);
+    if (e && old.kind.keeps && old.kind.keeps(s)) { e.name = s.name; return; }
     if (old.name === s.name) { if (e && s.kind.turns) this.taking(e, s.kind.turns(s)); return; }
     if (e) { e.dead = true; this.be.delete(k); }
     if (old.name === "comparator" || old.name === "moving_piston") this.extras.delete(k);
@@ -690,13 +692,24 @@ const chest = store(27, {
   chest: true,
   shape(w, s, x, y, z, d, nx, ny, nz, ns) {
     if (d < 2) return s;
-    if (ns.name === s.name) {
-      if (s.p.type === "single" && ns.p.type !== "single" && ns.p.facing === s.p.facing && (ns.p.type === "left" ? RIGHT[ns.dir] : LEFT[ns.dir]) === OPP[d])
+    if (joins(s, ns)) {
+      if (s.p.type === "single" && ns.p.type !== "single" && ns.p.facing === s.p.facing && halfAt(ns) === OPP[d])
         return w.T.with(s, "type", ns.p.type === "left" ? "right" : "left");
-    } else if (s.p.type !== "single" && (s.p.type === "left" ? RIGHT[s.dir] : LEFT[s.dir]) === d) return w.T.with(s, "type", "single");
+    } else if (s.p.type !== "single" && halfAt(s) === d) return w.T.with(s, "type", "single");
     return s;
   },
 });
+// a copper chest joins copper chests of any age, and takes the kind of the one beside it, its things staying where they are
+const isCopperChest = s => s.kind === copperChest;
+const joins = (s, ns) => ns.name === s.name || isCopperChest(s) && isCopperChest(ns);
+const halfAt = s => s.p.type === "left" ? RIGHT[s.dir] : LEFT[s.dir];
+const copperChest = {
+  ...chest, keeps: s => isCopperChest(s),
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    const to = chest.shape(w, s, x, y, z, d, nx, ny, nz, ns);
+    return isCopperChest(ns) && to.p.type !== "single" && halfAt(to) === d ? w.T.made(ns.name, to.p) : to;
+  },
+};
 
 // ---------- the blocks ----------
 const PLAIN = {};
@@ -1142,6 +1155,123 @@ const jukebox = {
   },
 };
 
+// ----- chiseled bookshelves -----
+// Six slots of one book each. A comparator reads which slot was changed last, by hand or hopper, from 1.
+const shelfSlot = i => `slot_${i}_occupied`;
+function booksChanged(w, f, i) {
+  f.last = i;
+  let s = w.get(f.x, f.y, f.z);
+  for (let k = 0; k < 6; k++) s = w.T.with(s, shelfSlot(k), !empty(f.items[k]));
+  w.set(f.x, f.y, f.z, s, TELLS | SHOWS);
+}
+const roomFor = (w, to, t) => [...Array(to.size).keys()].some(i => { const h = to.get(i); return empty(h) || h.id === t.id && h.n + t.n <= stackOf(w.T.F, h.id); });
+const bookshelf = {
+  slots: 6, entity: () => ({ last: -1 }),
+  box: (w, f) => ({
+    ...boxOf(w, f),
+    set(i, t) { if (empty(t)) this.remove(i); else if (w.T.F.is("bookshelf_books", bare(t.id))) { f.items[i] = t; booksChanged(w, f, i); } },
+    remove(i) { const t = f.items[i]; f.items[i] = null; if (empty(t)) return null; booksChanged(w, f, i); return t; },
+    canPut: (i, t) => w.T.F.is("bookshelf_books", bare(t.id)) && empty(f.items[i]),
+    canGive: (to, i, t) => roomFor(w, to, t),
+  }),
+  reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)); return e ? e.last + 1 : 0; },
+  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${bare(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.last >= 0 ? "last" + e.last : ""),
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  leaves: spill,
+  use(w, s, x, y, z, how) {
+    const [i, id] = String(how).split(":"), f = w.be.get(K(x, y, z));
+    if (!(shelfSlot(i) in s.v)) throw new Error("no slot " + i);
+    if (id) { stackOf(w.T.F, id); if (!s.v[shelfSlot(i)] && w.T.F.is("bookshelf_books", id)) f.c.set(+i, { id, n: 1 }); } else if (s.v[shelfSlot(i)]) f.c.remove(+i, 1);
+  },
+};
+// what a block held is thrown out as it goes: where it falls isn't run, but it takes the level's random numbers
+function spill(w, x, y, z, f) {
+  for (const t of f.items) {
+    if (empty(t)) continue;
+    w.unrun.add(f.k);
+    for (let k = 0; k < 3; k++) w.rand.nextDouble();
+    for (let n = t.n; n > 0;) { n -= w.rand.nextInt(21) + 10; for (let k = 0; k < 6; k++) w.rand.nextDouble(); }
+  }
+}
+
+// ----- shelves -----
+// Three slots, read only from behind, each a bit of the signal. Powered, up to three side by side facing the same way join up, and a
+// click changes all of them with the hotbar. `side_chain` says where in the row one is: left has only a neighbour on its right.
+const TO_RIGHT = { unconnected: "left", right: "center", center: "center", left: "left" }, TO_LEFT = { unconnected: "right", right: "right", center: "center", left: "center" };
+const OFF_RIGHT = { unconnected: "unconnected", right: "right", center: "right", left: "unconnected" }, OFF_LEFT = { unconnected: "unconnected", right: "unconnected", center: "left", left: "left" };
+const isShelf = s => s.kind === shelf && s.v.powered;
+// the shelf n places to the left (n < 0) or right of one facing `dir`, with its part as it is now; null when it can't join
+function shelfAt(w, dir, x, y, z, n) {
+  const d = n < 0 ? RIGHT[dir] : LEFT[dir], k = Math.abs(n), nx = x + DX[d] * k, nz = z + DZ[d] * k, s = w.get(nx, y, nz);
+  return isShelf(s) && s.dir === dir ? { x: nx, y, z: nz, part: s.p.side_chain } : null;
+}
+// all the shelves joined to one, itself too, left to right
+function shelfRow(w, x, y, z) {
+  const s = w.get(x, y, z);
+  if (!isShelf(s)) return [];
+  const row = [{ x, y, z }];
+  for (const [side, end] of [[-1, "left"], [1, "right"]]) for (let i = 1; i < 3; i++) {
+    const n = shelfAt(w, s.dir, x, y, z, side * i);
+    if (n && (n.part === "center" || n.part === end)) side < 0 ? row.unshift(n) : row.push(n);
+    if (!n || n.part !== "center") break;
+  }
+  return row;
+}
+function shelfPart(w, x, y, z, part) { const s = w.get(x, y, z); if (s.p.side_chain !== part) w.set(x, y, z, w.T.with(s, "side_chain", part), TELLS | SHOWS); }
+function shelfJoin(w, s, x, y, z, old) {
+  if (s.p.side_chain !== "unconnected" || isShelf(old) && old.p.side_chain !== "unconnected") return;
+  const l = shelfAt(w, s.dir, x, y, z, -1), r = shelfAt(w, s.dir, x, y, z, 1);
+  const nl = l ? shelfRow(w, l.x, l.y, l.z).length : 0, nr = r ? shelfRow(w, r.x, r.y, r.z).length : 0;
+  let part = "unconnected", n = 1;
+  if (nl && n + nl <= 3) { part = TO_LEFT[part]; shelfPart(w, l.x, l.y, l.z, TO_RIGHT[l.part]); n += nl; }
+  if (nr && n + nr <= 3) { part = TO_RIGHT[part]; shelfPart(w, r.x, r.y, r.z, TO_LEFT[r.part]); }
+  shelfPart(w, x, y, z, part);
+}
+function shelfLeave(w, s, x, y, z) {
+  const l = shelfAt(w, s.dir, x, y, z, -1); if (l) shelfPart(w, l.x, l.y, l.z, OFF_RIGHT[l.part]);
+  const r = shelfAt(w, s.dir, x, y, z, 1); if (r) shelfPart(w, r.x, r.y, r.z, OFF_LEFT[r.part]);
+}
+const shelf = {
+  slots: 3, leaves: spill,
+  reads(s, w, x, y, z, d) { const e = w.be.get(K(x, y, z)); return e && d === s.dir ? e.items.reduce((n, t, i) => n + (empty(t) ? 0 : 1 << i), 0) : 0; },
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z);
+    if (on === s.v.powered) return;
+    s = w.T.with(s, "powered", on);
+    w.set(x, y, z, on ? s : w.T.with(s, "side_chain", "unconnected"), TELLS | SHOWS);
+  },
+  placed(w, s, x, y, z, old) { if (s.v.powered) shelfJoin(w, s, x, y, z, old); else shelfLeave(w, s, x, y, z); },
+  gone(w, s, x, y, z) { w.outputs(x, y, z, s.name); shelfLeave(w, s, x, y, z); },
+  // "1:stone" changes what's in slot 1 for a stone, "1" for nothing; powered, the row's things go to a hotbar holding only the
+  // item, in its last place
+  use(w, s, x, y, z, how) {
+    const [i, id] = String(how).split(":"), t = id ? { id, n: 1 } : null, f = w.be.get(K(x, y, z));
+    if (id) stackOf(w.T.F, id);
+    if (!(i >= 0 && i < 3)) throw new Error("no slot " + i);
+    if (!s.v.powered) { f.items[i] = t; f.c.changed(); return; }
+    const row = shelfRow(w, x, y, z);
+    row.forEach((p, k) => { const e = w.be.get(K(p.x, p.y, p.z)); e.items = [null, null, k === row.length - 1 ? t : null]; e.c.changed(); });
+  },
+};
+
+// ----- decorated pots -----
+// One slot, a hopper's to fill and empty; a click puts one more of the same in.
+const pot = {
+  slots: 1, leaves: spill,
+  box(w, f) {
+    const told = boxOf(w, f).changed;
+    return { ...boxOf(w, f), set(i, t) { f.items[i] = t; }, remove(i, n) { const t = f.items[i]; if (empty(t)) return null; const k = Math.min(n, t.n); t.n -= k; return { id: t.id, n: k }; }, changed: told };
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  use(w, s, x, y, z, how) {
+    const f = w.be.get(K(x, y, z)), t = f.items[0];
+    if (how === undefined) return;
+    const max = stackOf(w.T.F, how);
+    if (empty(t)) f.items[0] = { id: how, n: 1 }; else if (bare(t.id) === how && t.n < max) t.n++; else return;
+    f.c.changed();
+  },
+};
+
 // ----- item frames -----
 // Not blocks: they hang in a place that may hold a block too, and `w.frames` keeps them. A comparator reads one through the
 // block it hangs on, 1 to 8 by how far its item is turned; only when it's the only one there facing that way. Nothing tells a
@@ -1536,13 +1666,13 @@ const KINDS = {
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
   piston: pistonKind(false), sticky_piston: pistonKind(true), piston_head: pistonHead,
-  lectern, jukebox,
+  lectern, jukebox, chiseled_bookshelf: bookshelf, decorated_pot: pot,
   hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
 };
 const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
-    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : PLAIN);
+    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf : PLAIN);
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file

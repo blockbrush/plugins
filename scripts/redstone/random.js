@@ -51,8 +51,13 @@ const KINDS = [
   { name: "item_frame", w: 0, things: true, state: r => `${r.p(0.8) ? "" : "glow_"}item_frame[facing=${r.pick(r.p(0.8) ? H4 : H6)},rotation=${r.int(0, 7)}]` },
   { name: "lectern", w: 2, things: true, state: r => `lectern[facing=${r.pick(H4)},has_book=${r.p(0.85)}]` },
   { name: "jukebox", w: 2, things: true, state: () => "jukebox" },
+  { name: "chiseled_bookshelf", w: 2, things: true, state: r => `chiseled_bookshelf[facing=${r.pick(H4)}${[0, 1, 2, 3, 4, 5].map(i => r.p(0.3) ? `,slot_${i}_occupied=true` : "").join("")}]` },
+  { name: "shelf", w: 3, things: true, state: r => `${r.pick(["oak", "oak", "warped"])}_shelf[facing=${r.pick(["north", "north", "east", "south", "west"])}]` },
+  { name: "decorated_pot", w: 2, things: true, state: () => "decorated_pot" },
+  { name: "copper_chest", w: 2, things: true, state: r => `${r.pick(COPPER)}[facing=${r.pick(["north", "north", "east", "south", "west"])}]` },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
+const COPPER = ["copper_chest", "waxed_copper_chest", "weathered_copper_chest", "waxed_oxidized_copper_chest"];
 // blocks a comparator reads by their state; a composter at 7 becomes 8 a second later, a cake falls without a solid block under it
 function readable(r) {
   return r.pick([() => `composter[level=${r.p(0.4) ? 7 : r.int(0, 8)}]`, () => `cake[bites=${r.int(0, 6)}]`, () => r.pick(["candle_cake", "lime_candle_cake[lit=true]"]),
@@ -62,8 +67,8 @@ function readable(r) {
       return `${{ standing: "waxed", sitting: "oxidized", running: "waxed_weathered", star: "waxed_oxidized" }[pose]}_copper_golem_statue[copper_golem_pose=${pose}]`; }])();
 }
 // what a container holds: how many slots, and the items given to it (stack sizes from the game)
-const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9, dispenser: 9 };
-const slotsOf = s => { const n = F.parse(s).name; return SLOTS[n] || (/shulker_box$/.test(n) ? 27 : 0); };
+const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9, dispenser: 9, chiseled_bookshelf: 6, decorated_pot: 1 };
+const slotsOf = s => { const n = F.parse(s).name; return SLOTS[n] || (/shulker_box$|copper_chest$/.test(n) ? 27 : /_shelf$/.test(n) ? 3 : 0); };
 const ITEMS = ["cobblestone", "cobblestone", "iron_ingot", "iron_ingot", "redstone", "oak_sign", "cake", "stick", "red_shulker_box"];
 // what a dispenser is given: things it throws, and things it uses on a block in front; nothing that makes an entity or fire
 const D_ITEMS = ["cobblestone", "redstone", "stick", "glowstone", "glass_bottle", "honeycomb", "red_shulker_box", "shulker_box"];
@@ -87,12 +92,18 @@ const BOOKS = r => [r.p(0.8) ? "written_book" : "writable_book", r.pick([1, 2, 5
 const HOLDS = {
   lectern: (r, s) => { if (!/has_book=true/.test(s)) return null; const [id, n] = BOOKS(r); return [[r.int(0, n - 1), id, n]]; },
   jukebox: r => r.p(0.3) ? [[0, r.pick(DISCS), 1]] : null,
+  chiseled_bookshelf: (r, s) => { const p = F.parse(s).props, l = [0, 1, 2, 3, 4, 5].filter(i => p[`slot_${i}_occupied`] === "true").map(i => [i, r.pick(TOMES), 1]); return l.length ? l : null; },
 };
+const TOMES = ["book", "written_book", "enchanted_book", "writable_book", "knowledge_book"], nameOf = s => F.parse(s).name;
 const HOW = {
   lectern: r => r.pick([undefined, undefined, undefined, String(r.int(0, 20)), "take", BOOKS(r).join(":")]),
   jukebox: r => r.pick([undefined, r.pick(DISCS)]),
+  chiseled_bookshelf: r => r.int(0, 5) + (r.p(0.6) ? ":" + r.pick([...TOMES, "stone"]) : ""),
+  decorated_pot: r => r.pick([undefined, ...ITEMS]),
 };
-const USABLE = /^(lectern|jukebox|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b/;
+const shelfHow = r => r.int(0, 2) + (r.p(0.6) ? ":" + r.pick(ITEMS) : "");
+const howTo = s => HOW[nameOf(s)] || (/_shelf$/.test(nameOf(s)) ? shelfHow : null);
+const USABLE = /^(lectern|jukebox|chiseled_bookshelf|decorated_pot|oak_shelf|warped_shelf|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b/;
 
 function rng(seed) {
   const f = mulberry32(seed * 2654435761 >>> 0);
@@ -186,6 +197,22 @@ function circuit(seed, opts = {}) {
   if (has("lectern")) { const m = readBy(KINDS.find(k => k.name === "lectern").state); motifs.push(m, () => { const p = m(); under(...p); const d = r.pick(H4); onTop(...step([p[0], p[1] - 1, p[2]], d), "redstone_wire"); }); }
   if (has("jukebox")) { const m = readBy(() => "jukebox"); motifs.push(m,
     () => { const p = m(); set(p[0], p[1] + 1, p[2], r.pick(["chest", "chest", "trapped_chest", "hopper[facing=down]", "barrel"])); if (r.p(0.4)) set(p[0], p[1] - 1, p[2], `hopper[facing=${r.pick([...H4, "down"])}]`); }); }
+  for (const n of ["chiseled_bookshelf", "decorated_pot", "copper_chest"]) if (has(n)) { const m = readBy(KINDS.find(k => k.name === n).state); motifs.push(m,
+    () => { const p = m(); if (set(p[0], p[1] + 1, p[2], r.pick(["hopper[facing=down]", "hopper[facing=down]", "dropper[facing=down]"]))) given.set(key(p[0], p[1] + 1, p[2]), [[0, r.pick(["stone", "book"]), r.int(1, 9)], [1, "enchanted_book", 1], [3, r.pick(ITEMS), 1]]);
+      if (r.p(0.5)) set(p[0], p[1] - 1, p[2], `hopper[facing=${r.pick([...H4, "down"])}]`); }); }
+  if (has("copper_chest")) motifs.push(
+    () => { const f = r.pick(H4), p = spot(), cw = { north: "east", east: "south", south: "west", west: "north" }[f], q = step(p, cw), c = r.pick(COPPER);
+      set(...p, `${c}[facing=${f},type=left]`); set(...q, `${r.p(0.7) ? c : r.pick(COPPER)}[facing=${f},type=right]`); onTop(...step(p, f), `comparator[facing=${OPP[f]}]`); });
+  if (has("shelf")) { const row = () => { const d = r.pick(["east", "south"]), f = r.pick(H4.filter(e => e !== d && e !== OPP[d])); let p = spot();                    // a row of shelves with dust or a comparator behind, now and then a lever or power on one
+      const from = p, n = r.int(2, 7), dust = r.p(0.7), lit = r.p(0.4);
+      for (let i = n; i--; p = step(p, d)) {
+        if (set(...p, `${r.pick(["oak", "warped"])}_shelf[facing=${r.p(0.93) ? f : r.pick(H4)}]`)) want.push(p);
+        const back = step(p, OPP[f]), up = [p[0], p[1] + 1, p[2]], down = [p[0], p[1] - 1, p[2]];
+        if (r.p(0.25)) onTop(...back, `comparator[facing=${f}]`); else if (r.p(0.5)) { if (onTop(...back, r.pick(["lever[face=floor]", "lever[face=floor]", "stone_button[face=floor]", "redstone_torch", `repeater[facing=${OPP[f]}]`]))) want.push(back, back); } else if (dust) onTop(...back, "redstone_wire");
+        if (r.p(lit ? 0.8 : 0.3)) set(...up, lit ? "redstone_block" : r.pick(["redstone_block", "redstone_lamp", "lever[face=wall,facing=" + f + "]"])); if (r.p(0.15)) set(...down, "redstone_torch");
+      }
+      const l = step(from, OPP[f]), q = step(l, OPP[d]); if (dust && onTop(...q, "lever[face=floor]")) want.push(q); };
+    motifs.push(row, row, row); }
   // pistons: with blocks ahead and something to power them, a clock, slime, an observer between two, power from above
   if (has("piston")) {
     const go = (p, d, n = 1) => [p[0] + DIRS6[d][0] * n, p[1] + DIRS6[d][1] * n, p[2] + DIRS6[d][2] * n];
@@ -284,7 +311,7 @@ function circuit(seed, opts = {}) {
     const u = usable();
     const w = want.filter(c => USABLE.test(g.get(key(...c)) || ""));
     if (hung.length && r.p(0.35)) { const f = r.pick(hung), d = /facing=(\w+)/.exec(f[3])[1]; steps.push({ use: [f[0] + ox, f[1] + oy, f[2] + oz, d + (r.p(0.5) ? ":" + r.pick(ITEMS) : "")] }); }
-    else if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); const how = HOW[F.parse(g.get(key(...c))).name], w1 = how && how(r); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz, ...(w1 === undefined ? [] : [w1])] }); }
+    else if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); const how = howTo(g.get(key(...c))), w1 = how && how(r); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz, ...(w1 === undefined ? [] : [w1])] }); }
     else {
       const p = spot(), b = r.pick(["redstone_block", "redstone_block", "stone", "air"]);
       if (keep.has(key(...p))) continue;
