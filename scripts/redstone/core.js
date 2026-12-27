@@ -20,10 +20,11 @@
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
 // block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
-// bookshelves, shelves (joined rows too), decorated pots, copper chests. Not run: other entities a piston would push,
-// dispensers making entities, fluids or fire (`w.unrun` keeps where), and comparators
-// reading furnaces, brewing stands, crafters, sculk sensors and other
-// block entities. Anything else stands there and does nothing.
+// bookshelves, shelves (joined rows too), decorated pots, copper chests, crafters, furnaces, brewing stands and composters as
+// containers: filled, emptied, read. Not run: crafting, cooking and brewing themselves (`w.unmade` keeps where one would have
+// started: from there on the game goes another way), other entities a piston would push, dispensers making entities, fluids or
+// fire (`w.unrun` keeps where). A comparator reads 0 from what the core has nothing for: a detector rail (its carts aren't run),
+// command blocks, creaking hearts, sculk sensors. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
 // every tick (the lab does the same to the game), and doors, trapdoors and fence gates draw one when they open or shut.
 "use strict";
@@ -109,7 +110,7 @@ class World {
     this.stack = []; this.added = []; this.count = 0;
     this.wireOn = true;
     this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
-    this.rand = new JavaRandom(0); this.unrun = new Set();
+    this.rand = new JavaRandom(0); this.unrun = new Set(); this.unmade = new Set();
     this.events = []; this.asked = new Set(); this.handling = false;
     this.frames = []; this.seenFrames = new Map(); this.turning = false;
   }
@@ -170,6 +171,7 @@ class World {
     return out;
   }
   // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
+  // (`w.unmade`: where crafting, cooking or brewing would have started, which isn't run either)
   lost() { return [...this.unrun].map(unK); }
   changed() {
     const out = [];
@@ -393,6 +395,7 @@ class World {
   // what a hopper or dropper reaches at a place: a container block's own, both halves of a double chest
   containerAt(x, y, z) {
     const s = this.get(x, y, z);
+    if (s.kind.container) return s.kind.container(this, s, x, y, z);
     if (!s.kind.slots) return null;
     return s.kind.chest ? chestBox(this, s, x, y, z, true) : this.be.get(K(x, y, z)).c;
   }
@@ -1272,6 +1275,91 @@ const pot = {
   },
 };
 
+// ----- crafters -----
+// Nine slots, and a comparator counts those that hold something or are shut. A signal asks for one crafting four ticks later.
+// Crafting itself isn't run (`w.unmade` keeps where one with things in it was asked to): with a recipe in it, the game goes on
+// differently from there.
+const crafter = {
+  slots: 9, leaves: spill, entity: () => ({ off: new Array(9).fill(false) }),
+  box(w, f) {
+    const c = boxOf(w, f);
+    return {
+      ...c,
+      set(i, t) { if (f.off[i] && empty(f.items[i])) { f.off[i] = false; c.changed(); } c.set(i, t); },
+      // spread evenly: not where a later slot has fewer, or nothing
+      canPut(i) {
+        const h = f.items[i];
+        if (f.off[i] || !empty(h) && h.n >= stackOf(w.T.F, h.id)) return false;
+        return empty(h) || !f.items.some((o, k) => k > i && !f.off[k] && (empty(o) || o.n < h.n && o.id === h.id));
+      },
+    };
+  },
+  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${bare(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.off.some(Boolean) ? "shut" + e.off.map((o, i) => o ? i : "").join("") : ""),
+  reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)); return e ? e.items.filter((t, i) => !empty(t) || e.off[i]).length : 0; },
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z);
+    if (on === s.v.triggered) return;
+    if (on) w.later(x, y, z, s.name, 4);
+    s = w.T.with(s, "triggered", on);
+    w.set(x, y, z, on ? s : w.T.with(s, "crafting", false), SHOWS);
+  },
+  tick(w, s, x, y, z) { const e = w.be.get(K(x, y, z)); if (e && !e.c.isEmpty()) w.unmade.add(e.k); },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  // "3" shuts slot 3 or opens it again, when it's empty
+  use(w, s, x, y, z, how) {
+    const e = w.be.get(K(x, y, z));
+    if (!(how >= 0 && how < 9)) throw new Error("no slot " + how);
+    if (!empty(e.items[how])) return;
+    e.off[how] = !e.off[how]; e.c.changed();
+  },
+};
+
+// ----- furnaces, blast furnaces, smokers -----
+// What goes in is told to comparators when it's a different thing in the first slot, or when a hopper is done with it. Cooking isn't
+// run (`w.unmade` keeps where it would start).
+const furnace = {
+  slots: 3, leaves: spill,
+  box(w, f) {
+    const c = boxOf(w, f), is = (what, t) => w.T.F.is(what, bare(t.id));
+    return {
+      ...c,
+      set(i, t) { const h = f.items[i], same = !empty(t) && !empty(h) && h.id === t.id; f.items[i] = t; if (i === 0 && !same) c.changed(); },
+      slotsFor: d => d === D ? [2, 1] : d === U ? [0] : [1],
+      canPut: (i, t) => i === 0 || i === 1 && (is("cooking_fuel", t) || bare(t.id) === "bucket" && (empty(f.items[1]) || bare(f.items[1].id) !== "bucket")),
+      canGive: (to, i, t, face) => face !== D || i !== 1 || is("furnace_fuel_bottom_takeable", t),
+    };
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  turn(w, f, s) { const [a, b] = f.items; if (!empty(a) && !empty(b) && w.T.F.is(s.name + "_cooks", bare(a.id)) && w.T.F.is("cooking_fuel", bare(b.id))) w.unmade.add(f.k); },
+};
+
+// ----- brewing stands -----
+// Bottles in the first three slots (its state shows which), what's brewed in the fourth, blaze powder in the fifth: one is burnt for
+// twenty brews as soon as there's none left. Brewing isn't run (`w.unmade` keeps where it may start).
+const brewer = {
+  slots: 5, leaves: spill, entity: () => ({ fuel: 0, bottles: null }),
+  box(w, f) {
+    const c = boxOf(w, f), is = (what, t) => w.T.F.is(what, bare(t.id));
+    return {
+      ...c,
+      slotsFor: d => d === U ? [3] : d === D ? [0, 1, 2, 3] : [0, 1, 2, 4],
+      canPut: (i, t) => i === 4 ? is("brewing_fuel", t) : i === 3 ? is("brewing_reagents", t) : is("potion_inputs", t) && empty(f.items[i]),
+      canGive: (to, i, t) => i !== 3 || bare(t.id) === "glass_bottle",
+    };
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  turn(w, f, s) {
+    const t = f.items[4];
+    if (f.fuel <= 0 && !empty(t) && w.T.F.is("brewing_fuel", bare(t.id))) { f.fuel = 20; t.n--; f.c.changed(); }
+    const bits = [0, 1, 2].map(i => !empty(f.items[i])), what = f.items[3];
+    if (f.fuel > 0 && !empty(what) && bits.some(Boolean) && w.T.F.is("brewing_reagents", bare(what.id))) w.unmade.add(f.k);
+    if (f.bottles && f.bottles.every((b, i) => b === bits[i])) return;
+    f.bottles = bits;
+    bits.forEach((b, i) => { s = w.T.with(s, "has_bottle_" + i, b); });
+    w.set(f.x, f.y, f.z, s, SHOWS);
+  },
+};
+
 // ----- item frames -----
 // Not blocks: they hang in a place that may hold a block too, and `w.frames` keeps them. A comparator reads one through the
 // block it hangs on, 1 to 8 by how far its item is turned; only when it's the only one there facing that way. Nothing tells a
@@ -1391,15 +1479,18 @@ const gate = {
 
 // ----- note blocks -----
 const HEADS = new Set(["zombie", "skeleton", "creeper", "dragon", "wither_skeleton", "piglin", "custom_head"]);
+// a note sounds as a block event, with a number of its own from the level's random ones: two steps of them
+const playNote = (w, s, x, y, z) => { if (HEADS.has(s.p.instrument) || w.get(x, y + 1, z).air) w.event(x, y, z, s.name, 0, 0); };
 const noteBlock = {
-  heard(w, s, x, y, z) { const on = w.powered(x, y, z); if (on !== s.v.powered) w.set(x, y, z, w.T.with(s, "powered", on), TELLS | SHOWS); },
+  event(w, s) { if (s.p.instrument !== "custom_head") { w.rand.nextFloat(); w.rand.nextFloat(); } },
+  heard(w, s, x, y, z) { const on = w.powered(x, y, z); if (on === s.v.powered) return; if (on) playNote(w, s, x, y, z); w.set(x, y, z, w.T.with(s, "powered", on), TELLS | SHOWS); },
   // its sound is the block under it, or the head on top
   shape(w, s, x, y, z, d) {
     if (d > 1) return s;
     const above = w.get(x, y + 1, z).instrument, below = w.get(x, y - 1, z).instrument;
     return w.T.with(s, "instrument", HEADS.has(above) ? above : HEADS.has(below) ? "harp" : below);
   },
-  use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "note", (s.v.note + 1) % 25), TELLS | SHOWS); },
+  use(w, s, x, y, z) { s = w.T.with(s, "note", (s.v.note + 1) % 25); w.set(x, y, z, s, TELLS | SHOWS); playNote(w, s, x, y, z); },
 };
 
 // ----- pistons -----
@@ -1607,7 +1698,7 @@ const pistonKind = sticky => ({
     const d = s.dir, out = w.T.with(s, "extended", true), on = pistonPowered(w, x, y, z, d);
     if (on && type) { w.set(x, y, z, out, SHOWS); return; }
     if (!on && !type) return;
-    if (!type) { if (pistonMove(w, sticky, x, y, z, d, true)) w.set(x, y, z, out, TELLS | SHOWS | MOVED); return; }
+    if (!type) { if (pistonMove(w, sticky, x, y, z, d, true)) { w.set(x, y, z, out, TELLS | SHOWS | MOVED); w.rand.nextFloat(); } return; }   // its sound's pitch
     const hx = x + DX[d], hy = y + DY[d], hz = z + DZ[d], h = w.be.get(K(hx, hy, hz));
     if (h && h.mover) moverEnd(w, h);
     const moving = w.T.of(`moving_piston[facing=${SIDE[d]},type=${sticky ? "sticky" : "normal"}]`);
@@ -1616,14 +1707,19 @@ const pistonKind = sticky => ({
     w.tellAround(x, y, z, "moving_piston");
     // its neighbours see it as it stands now, the piston's body still there
     for (const e of SHAPES) w.fit(OPP[e], x + DX[e], y + DY[e], z + DZ[e], x, y, z, w.get(x, y, z), SHOWS, DEPTH);
-    if (sticky) {
-      const ax = x + 2 * DX[d], ay = y + 2 * DY[d], az = z + 2 * DZ[d], a = w.get(ax, ay, az), f = w.be.get(K(ax, ay, az));
-      if (a.name === "moving_piston" && f && f.mover && f.dir === d && f.extending) { moverEnd(w, f); return; }
-      if (type === 1 && !a.air && pushable(a, OPP[d], false, d) && (!(a.push & 7) || isBase(a))) { pistonMove(w, sticky, x, y, z, d, false); return; }
-    }
-    w.set(hx, hy, hz, w.AIR, TELLS | SHOWS);
+    pistonBack(w, sticky, type, x, y, z, d);
+    w.rand.nextFloat();
   },
 });
+// what a retracting piston does in front of it: a sticky one pulls, any takes its head away
+function pistonBack(w, sticky, type, x, y, z, d) {
+  if (sticky) {
+    const ax = x + 2 * DX[d], ay = y + 2 * DY[d], az = z + 2 * DZ[d], a = w.get(ax, ay, az), f = w.be.get(K(ax, ay, az));
+    if (a.name === "moving_piston" && f && f.mover && f.dir === d && f.extending) { moverEnd(w, f); return; }
+    if (type === 1 && !a.air && pushable(a, OPP[d], false, d) && (!(a.push & 7) || isBase(a))) { pistonMove(w, sticky, x, y, z, d, false); return; }
+  }
+  w.set(x + DX[d], y + DY[d], z + DZ[d], w.AIR, TELLS | SHOWS);
+}
 // a piston's head goes with its piston, and the piston with its head; what the head hears, the piston hears
 const headFits = (s, b) => b.name === (s.p.type === "sticky" ? "sticky_piston" : "piston") && b.v.extended && b.dir === s.dir;
 const headBase = (w, s, x, y, z) => w.get(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir]);
@@ -1644,7 +1740,31 @@ const composter = {
   reads: s => s.v.level,
   placed(w, s, x, y, z) { if (s.v.level === 7) w.later(x, y, z, s.name, 20); },
   tick(w, s, x, y, z) { if (s.v.level === 7) w.set(x, y, z, w.T.with(s, "level", 8), TELLS | SHOWS); },
+  // Hoppers and droppers put things in from above, one at a time, till it's full; bone meal comes out below when it's ready.
+  // What they put in is gone whether it adds a layer or not, and the bone meal too when the hopper has no place for it.
+  container(w, s, x, y, z) {
+    const level = s.v.level, side = level === 8 ? D : U; let held = level === 8 ? { id: "bone_meal", n: 1 } : null, done = false;
+    const to = n => w.set(x, y, z, w.T.with(s, "level", n), TELLS | SHOWS);
+    const changed = () => {
+      if (level === 8) { to(0); done = true; return; }
+      const how = !empty(held) && w.T.F.compost(bare(held.id));
+      if (!how) return;
+      done = true; held = null;
+      if (level > 0 && how !== "always_add_one" && w.rand.nextInt(100) >= ROTS[how]) return;
+      to(level + 1);
+      if (level === 6) w.later(x, y, z, s.name, 20);
+    };
+    return {
+      size: level === 7 ? 0 : 1, hopper: null, changed, isEmpty: () => empty(held), get: () => held,
+      set(i, t) { held = t; changed(); },
+      remove(i, n) { if (empty(held)) return null; const t = held; held = null; changed(); return { id: t.id, n: 1 }; },
+      slotsFor: d => level !== 7 && d === side ? [0] : [],
+      canPut: (i, t) => level < 7 && !done && !!w.T.F.compost(bare(t.id)),
+      canGive: () => level === 8 && !done,
+    };
+  },
 };
+const ROTS = { low: 30, low_medium: 50, medium: 65, medium_high: 85 };
 const hive = { reads: s => s.v.honey_level };
 const STATUE_POSES = ["standing", "sitting", "running", "star"];
 const statue = { reads: s => STATUE_POSES.indexOf(s.p.copper_golem_pose) + 1, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name) };
@@ -1666,7 +1786,7 @@ const KINDS = {
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
   piston: pistonKind(false), sticky_piston: pistonKind(true), piston_head: pistonHead,
-  lectern, jukebox, chiseled_bookshelf: bookshelf, decorated_pot: pot,
+  lectern, jukebox, chiseled_bookshelf: bookshelf, decorated_pot: pot, crafter, furnace, blast_furnace: furnace, smoker: furnace, brewing_stand: brewer,
   hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
 };
 const shulker = store(27);

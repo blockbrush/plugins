@@ -9,7 +9,8 @@
 //                           a lectern: the page to turn to (the next, without), "take", or a book to put in and its pages, "written_book:15";
 //                           a jukebox: the disc to put in (without: takes it out); a decorated pot: the item to put one more of in;
 //                           a chiseled bookshelf: "2:book" puts one in slot 2, "2" takes it out; a shelf: "1:stone" changes what's in
-//                           slot 1 for a stone, "1" for nothing (powered: the whole row for a hotbar with only that item, in its last place)
+//                           slot 1 for a stone, "1" for nothing (powered: the whole row for a hotbar with only that item, in its last place);
+//                           a crafter: "3" shuts slot 3 or opens it again, when it's empty
 //   tick n                  n game ticks, each answered by "t <i> <block ticks waiting>" and "c x y z state" for what changed
 //   all                     "c x y z state" for every block that isn't air
 //   frame x y z state items an item frame hung there, "item_frame[facing=north,rotation=3]" (or glow_item_frame), with "0:stone:1" or "-" in it;
@@ -138,6 +139,7 @@ public class Lab {
       b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(':').append(it.getCount());
     }
     b.append('}');
+    if (be instanceof CrafterBlockEntity c) { StringBuilder shut = new StringBuilder(); for (int i = 0; i < 9; i++) if (c.isSlotDisabled(i)) shut.append(i); if (shut.length() > 0) b.append("shut").append(shut); }
     if (be instanceof ChiseledBookShelfBlockEntity c && c.getLastInteractedSlot() >= 0) b.append("last").append(c.getLastInteractedSlot());
     if (be instanceof JukeboxBlockEntity j && j.getSongPlayer().isPlaying()) b.append('*');
     return b.toString();
@@ -395,6 +397,7 @@ public class Lab {
       if (in.isEmpty()) c.setTheItem(it); else if (net.minecraft.world.item.ItemStack.isSameItemSameComponents(in, it) && in.getCount() < in.getMaxStackSize()) in.grow(1); else return;
       c.setChanged();
     }
+    else if (b instanceof CrafterBlock) { var c = (CrafterBlockEntity) level.getBlockEntity(p); int i = Integer.parseInt(how); c.setSlotState(i, c.isSlotDisabled(i)); }
     else throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
   }
 
@@ -470,6 +473,9 @@ public class Lab {
       if (st.has(net.minecraft.core.component.DataComponents.BREWING_FUEL)) out.println("x is " + name + " brewing_fuel");
       var recipes = level.recipeAccess();
       if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.BREWING_REAGENTS).test(st)) out.println("x is " + name + " brewing_reagents");
+      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.FURNACE_INPUT).test(st)) out.println("x is " + name + " furnace_cooks");
+      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.BLAST_FURNACE_INPUT).test(st)) out.println("x is " + name + " blast_furnace_cooks");
+      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.SMOKER_INPUT).test(st)) out.println("x is " + name + " smoker_cooks");
       if (net.minecraft.world.item.crafting.PotionIngredient.isPotionInput(st, recipes)) out.println("x is " + name + " potion_inputs");
       if (st.is(net.minecraft.tags.ItemTags.LECTERN_BOOKS)) out.println("x is " + name + " lectern_books");
       if (st.is(net.minecraft.tags.ItemTags.BOOKSHELF_BOOKS)) out.println("x is " + name + " bookshelf_books");
