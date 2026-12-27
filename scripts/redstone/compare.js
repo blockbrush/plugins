@@ -40,7 +40,7 @@ function room(script) {
 // one machine through the script: a list of observations, ending at the first error
 async function trace(m, script) {
   const rm = room(script), mode = script.mode || "raw";
-  const lo = [0, 1, 2].map(i => Math.min(...rm.map(p => p[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...rm.map(p => p[i])) + 2);
+  const lo = [0, 1, 2].map(i => rm.reduce((m, p) => Math.min(m, p[i]), Infinity) - 2), hi = [0, 1, 2].map(i => rm.reduce((m, p) => Math.max(m, p[i]), -Infinity) + 2);
   const tidy = cells => tidyAll(cells.filter(c => c[0] >= lo[0] && c[0] <= hi[0] && c[1] >= lo[1] && c[1] <= hi[1] && c[2] >= lo[2] && c[2] <= hi[2]));
   const out = [];
   let step = -1, tick = null;

@@ -5,7 +5,7 @@
 //   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
 //   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
-//   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, leaves, scaffolding, with pistons; all: everything
+//   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, walls, string, leaves, scaffolding, with pistons; all: everything
 const F = require("./facts");
 
 const FLATS = ["north_south", "east_west", "north_south", "east_west", "ascending_east", "ascending_north", "ascending_west", "ascending_south"];
@@ -64,6 +64,9 @@ const KINDS = [
   { name: "rail", w: 2, rails: true, state: r => `rail[shape=${r.pick([...FLATS, "south_east", "north_west"])}]` },
   { name: "detector_rail", w: 1, rails: true, state: r => `detector_rail[shape=${r.pick(FLATS)}]` },
   { name: "joined", w: 3, rails: true, state: r => r.pick(["glass_pane", "iron_bars", "oak_fence", "spruce_fence", "nether_brick_fence", "white_stained_glass_pane"]) },
+  { name: "tripwire", w: 6, rails: true, state: () => "tripwire" },
+  { name: "tripwire_hook", w: 4, rails: true, state: r => `tripwire_hook[facing=${r.pick(H4)}]` },
+  { name: "wall", w: 4, rails: true, state: r => r.pick(["cobblestone_wall", "cobblestone_wall", "blackstone_wall"]) },
   { name: "oak_leaves", w: 1, rails: true, state: r => r.pick(["oak_leaves", "spruce_leaves[distance=3]", "oak_log"]) },
   { name: "scaffolding", w: 1, rails: true, state: r => r.pick(["scaffolding[distance=0]", "scaffolding[distance=1]"]) },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
@@ -121,7 +124,7 @@ const HOW = {
 };
 const shelfHow = r => r.int(0, 2) + (r.p(0.6) ? ":" + r.pick(ITEMS) : "");
 const howTo = s => HOW[nameOf(s)] || (/_shelf$/.test(nameOf(s)) ? shelfHow : null);
-const USABLE = /^(lectern|jukebox|chiseled_bookshelf|decorated_pot|crafter|oak_shelf|warped_shelf|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b/;
+const USABLE = /^(lectern|jukebox|chiseled_bookshelf|decorated_pot|crafter|oak_shelf|warped_shelf|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b|^tripwire(\[|$)/;
 
 function rng(seed) {
   const f = mulberry32(seed * 2654435761 >>> 0);
@@ -136,7 +139,7 @@ function needs(s, x, y, z) {
   if (name === "redstone_wire") return below();
   if (name === "redstone_torch") return below("center");
   if (name === "repeater" || name === "comparator" || /rail$/.test(name)) return below("rigid");
-  if (name === "redstone_wall_torch") { const d = DIRS[p.facing]; return [[x - d[0], y, z - d[2], BIT[p.facing], "sturdy"]]; }
+  if (name === "redstone_wall_torch" || name === "tripwire_hook") { const d = DIRS[p.facing]; return [[x - d[0], y, z - d[2], BIT[p.facing], "sturdy"]]; }
   if (/(lever|_button)$/.test(name)) {
     if (p.face === "floor") return below();
     if (p.face === "ceiling") return [[x, y + 1, z, BIT.down, "sturdy"]];
@@ -226,6 +229,11 @@ function circuit(seed, opts = {}) {
       const s = `${r.pick(["hopper", "hopper", "dropper"])}[facing=${OPP[from]}]`; if (set(...q, s)) given.set(key(...q), stuff(r, s, r.p(0.8) ? what() : DULL));
       if (r.p(0.6)) set(p[0], p[1] - 1, p[2], `hopper[facing=${r.pick([...H4, "down"])}]`); if (r.p(0.5)) { const l = step(p, r.pick(H4)); if (onTop(...l, r.pick(["lever[face=floor]", "stone_button[face=floor]", "redstone_wire"]))) want.push(l); } return p; };
     motifs.push(m, fed, fed); }
+  if (has("tripwire_hook")) { const line = () => { const d = r.pick(H4), n = r.int(1, 5), p = spot(), q = step(p, d, n + 1);                              // string between two hooks, something at the block behind one
+    set(...step(p, d, -1), "stone", true); set(...step(q, d), "stone", true); set(...p, `tripwire_hook[facing=${d}]`, true); set(...q, `tripwire_hook[facing=${OPP[d]}]`, true);
+    for (let i = 1; i <= n; i++) { set(...step(p, d, i), r.p(0.95) ? "tripwire" : "stone", r.p(0.9)); want.push(step(p, d, i)); }
+    const b = step(p, d, r.p(0.7) ? -2 : 1); if (r.p(0.6)) set(b[0], b[1] - 1, b[2], "stone"); set(...b, r.pick(["redstone_wire", "redstone_lamp", `observer[facing=${d}]`, `repeater[facing=${d}]`, "sticky_piston[facing=up]"])); };
+    motifs.push(line, line, line); }
   if (has("powered_rail")) { const line = () => { const d = r.pick(H4), n = r.pick(["powered_rail", "powered_rail", "activator_rail"]), w = /north|south/.test(d) ? "north_south" : "east_west"; let p = spot(); const from = p;   // a line of rails, now and then climbing, with power at one end
       for (let i = r.int(2, 6); i--; p = step(p, d)) { const up = r.p(0.12); onTop(...p, `${r.p(0.93) ? n : r.pick(["rail", "detector_rail", "activator_rail"])}[shape=${up ? "ascending_" + d : w}]`); if (up) { set(...step(p, d), "stone"); p = [p[0], p[1] + 1, p[2]]; } }
       const l = step(from, r.pick(H4)); if (onTop(...l, r.pick(["lever[face=floor]", "lever[face=floor]", "stone_button[face=floor]", "redstone_wire"]))) want.push(l); };
@@ -372,7 +380,9 @@ function shuffle(r, a) { for (let i = a.length - 1; i > 0; i--) { const j = Math
 
 // the first difference is a hopper beside a place where an item fell: the lab's caught it, the core doesn't run items;
 // or something was crafted, cooked or brewed, which it doesn't run either
-const caught = (core, d) => core.unmade.size > 0 || !!d.pos && /^hopper/.test(d.b || "") && core.lost().some(([x, y, z]) => Math.abs(x - d.pos[0]) <= 2 && Math.abs(z - d.pos[2]) <= 2 && y - d.pos[1] >= -1 && y - d.pos[1] <= 3);
+// so are a string beside one, which the item pulls, and a block that fell
+const caught = (core, d) => core.unmade.size > 0 || !!d.pos && core.lost().some(([x, y, z]) => { const [dx, dy, dz] = [x - d.pos[0], y - d.pos[1], z - d.pos[2]];
+  return /^(hopper|tripwire)/.test(d.b || d.a || "") && Math.abs(dx) <= 2 && Math.abs(dz) <= 2 && dy >= -1 && dy <= 3 || !dx && !dz && !dy && /^(scaffolding|sand|gravel)/.test(core.raw(x, y, z).name); });
 
 // cut a script down while it still fails; never moves it
 async function shrink(script, fails, log = () => {}) {
@@ -444,6 +454,6 @@ if (require.main === module) (async () => {
       break;
     }
   } finally { await lab.close(); }
-  console.log(`${run} seeds run, ${agreed} agreed, ${drops ? drops + " left out (a hopper caught a dropped item, or something was made, which isn't run), " : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  console.log(`${run} seeds run, ${agreed} agreed, ${drops ? drops + " left out (a dropped item was caught or pulled a string, something fell or was made, which isn't run), " : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(run === agreed + drops ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

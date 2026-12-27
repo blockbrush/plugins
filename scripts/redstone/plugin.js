@@ -63,11 +63,13 @@ function tester(CORE, FACTS) {
   }
   // Dust on the open ground, or a lever whose wall wasn't picked, has nothing to hold on to: ice nobody sees goes there. Brittle
   // ice is the one block that holds things, carries no power and gives way to a piston.
+  // blocks that do something with redstone in the game, or give a signal, and stand still here
+  const STILL = /^(daylight_detector|(calibrated_)?sculk_sensor|tnt|big_dripleaf|(chain_|repeating_)?command_block|test_block)(\[|$)/;
   const HOLD = FACTS.canon("brittle_ice");
   function holds(s) {
     const at = /facing=(\w+)/.exec(s), face = /face=(\w+)/.exec(s);
     if (/^(lever|\w+_button)\b/.test(s)) return face[1] === "floor" ? DIRS.down : face[1] === "ceiling" ? DIRS.up : DIRS[BACK[at[1]]];
-    if (/wall_torch\b/.test(s)) return DIRS[BACK[at[1]]];
+    if (/wall_torch\b|^tripwire_hook\b/.test(s)) return DIRS[BACK[at[1]]];
     return /^(redstone_wire|repeater|comparator|redstone_torch|(\w+_)?rail|\w+_pressure_plate|\w+_door\[.*half=lower.*)(\[|$)/.test(s) ? DIRS.down : null;
   }
 
@@ -86,6 +88,7 @@ function tester(CORE, FACTS) {
       blocks.push(base.items.has(k) ? [...c, s, base.items.get(k)] : [...c, s]);
       if (d) { const h = keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]); if (!base.has(h)) held.add(h); }
     }
+    for (const [k, s] of base) if (STILL.test(s)) { const name = s.split("[")[0]; missed("still " + name, name, words(name) + " does nothing here", k); }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
     sim = CORE.open({ facts: FACTS });
@@ -219,7 +222,7 @@ function tester(CORE, FACTS) {
   }
 
   // ---------- the panel ----------
-  const isUsed = s => /^(lever|target)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
+  const isUsed = s => /^(lever|target|tripwire)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
   async function click(at) {
     if (!sim) return;
     const [x, y, z] = at, s = sim.raw(x, y, z);
@@ -239,6 +242,7 @@ function tester(CORE, FACTS) {
     else if (s.wire) say("signal " + s.p.power);
     else if (name === "comparator") say("gives " + (+(sim.moreAt(x, y, z) || "=0").slice(1)));
     else if (name === "repeater") say(s.v.locked ? "locked, " + (s.v.powered ? "on" : "off") : s.v.powered ? "on" : "off", [{ text: "Delay in game ticks", value: s.v.delay * 2 }]);
+    else if (name === "tripwire") say(s.v.powered ? "somebody in it" : "nobody in it");
     else if (/torch$/.test(name)) say(s.v.lit ? "on" : "off");
     else if (s.v.powered !== undefined && s.source) say(s.v.powered ? "on" : "off");
     else {
@@ -281,7 +285,7 @@ function tester(CORE, FACTS) {
   async function mark() {
     const at = [], ids = [];
     if (spot && sim) { at.push(...spot); ids.push(0); }
-    for (const [why, m] of missing) if (why !== "empty") for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
+    for (const [why, m] of missing) if (why !== "empty" && !/^still /.test(why)) for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
     const id = at.join() + "/" + ids.length;
     if (id === marks0) return;
     marks0 = id;
@@ -337,7 +341,7 @@ function tester(CORE, FACTS) {
     values = (await blockbrush.panel.show({
       title: "Redstone tester",
       fields: [
-        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it, or an observer to set it off. Any other block tells you its signal." },
+        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it, a string to walk through it, or an observer to set it off. Any other block tells you its signal." },
         { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "status", kind: "note", text: "Reading the build." },

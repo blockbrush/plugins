@@ -21,7 +21,7 @@
 // Pistons and sticky pistons: block events, blocks on their way for two ticks, twelve at most, slime and honey taking their
 // neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
 // Rails: laying, corners turning, powered and activator rails eight along; detector rails lie there, as carts aren't run. Plates
-// go down and up again on a use, a target gives what an arrow in its middle would. Fences and panes join, walls don't, leaves
+// go down and up again on a use, a target gives what an arrow in its middle would. Fences, panes and walls join, leaves
 // count their way to a log, scaffolding its way to the ground. Sand and what falls like it stays where it is (`w.unrun` keeps where).
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
@@ -2018,12 +2018,104 @@ const target = {
   placed(w, s, x, y, z, old) { if (old.name !== s.name && s.v.power > 0 && !w.isWaiting(x, y, z, s.name)) w.set(x, y, z, w.T.with(s, "power", 0), SHOWS | KNOWN_SHAPE); },
 };
 
+// ----- string and tripwire hooks -----
+// A string's hooks work out the whole line again whenever something changes on it: two hooks facing each other, nothing but string between
+// them, 40 blocks at most. Nobody walks here, so `use` on a string is somebody passing through it: it's let go ten ticks later.
+const REACH = 42;
+function hookTell(w, name, x, y, z, d) { w.tellAround(x, y, z, name); w.tellAround(x + DX[OPP[d]], y + DY[OPP[d]], z + DZ[OPP[d]], name); }
+// going: the hook is being taken away; src, strand: the string that changed, how far off it is and what it is now
+function hookLook(w, s, x, y, z, going, tells, src = -1, strand = null) {
+  const d = s.dir, hook = s.name, line = [], at = i => [x + DX[d] * i, y, z + DZ[d] * i], was = s.v;
+  let on = !going, pulled = false, far = 0;
+  for (let i = 1; i < REACH; i++) {
+    let n = w.get(...at(i));
+    if (n.name === hook) { if (n.dir === OPP[d]) far = i; break; }
+    if (n.name !== "tripwire" && i !== src) { line[i] = null; on = false; continue; }
+    if (i === src) n = strand || n;
+    if (!n.v.disarmed && n.v.powered) pulled = true;
+    line[i] = n;
+    if (i === src) { w.later(x, y, z, hook, 10); on = on && !n.v.disarmed; }
+  }
+  on = on && far > 1; pulled = pulled && on;
+  const to = w.T.with(w.T.with(w.T.of(hook), "attached", on), "powered", pulled);
+  // the sound of a line coming loose takes a random number for its pitch
+  const heard = () => { if (pulled === was.powered && !on && was.attached) w.rand.nextFloat(); };
+  if (far > 0) {
+    const q = at(far);
+    w.set(...q, w.T.with(to, "facing", SIDE[OPP[d]]), TELLS | SHOWS);
+    hookTell(w, hook, ...q, OPP[d]);
+    if (w.get(x, y, z).name !== hook) { hookGone(w, to, x, y, z); return; }
+    heard();
+  }
+  heard();
+  if (!going) { w.set(x, y, z, w.T.with(to, "facing", SIDE[d]), TELLS | SHOWS); if (tells) hookTell(w, hook, x, y, z, d); }
+  if (was.attached !== on) for (let i = 1; i < far; i++) if (line[i]) { const n = w.get(...at(i)).name; if (n === "tripwire" || n === hook) w.set(...at(i), w.T.with(line[i], "attached", on), TELLS | SHOWS); }
+}
+function hookGone(w, s, x, y, z) {
+  if (s.v.attached || s.v.powered) hookLook(w, s, x, y, z, true, false);
+  if (s.v.powered) hookTell(w, s.name, x, y, z, s.dir);
+}
+const hook = {
+  power: (w, s) => s.v.powered ? 15 : 0,
+  strong: (w, s, x, y, z, d) => s.v.powered && s.dir === d ? 15 : 0,
+  tick(w, s, x, y, z) { hookLook(w, s, x, y, z, false, true); },
+  gone(w, s, x, y, z, moved) { if (!moved) hookGone(w, s, x, y, z); },
+  shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d === OPP[s.dir] && !(ns.sturdy & bit(s.dir)) ? w.AIR : s,
+};
+// the hooks at the ends of the lines through a string, looked for southward and westward, hear what it has become
+function strandTold(w, s, x, y, z) {
+  for (const d of [S, W]) for (let i = 1; i < REACH; i++) {
+    const p = [x + DX[d] * i, y, z + DZ[d] * i], n = w.get(...p);
+    if (n.name === "tripwire_hook") { if (n.dir === OPP[d]) hookLook(w, n, ...p, false, true, i, s); break; }
+    if (n.name !== s.name) break;
+  }
+}
+function strandSet(w, s, x, y, z, on) { const to = w.T.with(s, "powered", on); w.set(x, y, z, to, TELLS | SHOWS); strandTold(w, to, x, y, z); w.later(x, y, z, s.name, on ? 10 : 1); }
+const strand = {
+  use(w, s, x, y, z) { if (!s.v.powered && !w.isWaiting(x, y, z, s.name)) strandSet(w, s, x, y, z, true); },
+  // an item frame hanging in it keeps it down once somebody has passed
+  tick(w, s, x, y, z) {
+    if (!s.v.powered) return;
+    if (w.frames.some(f => !f.dead && f.x === x && f.y === y && f.z === z && (f.dir > 1 || f.dir === U && !s.v.attached))) w.later(x, y, z, s.name, 10);
+    else strandSet(w, s, x, y, z, false);
+  },
+  placed(w, s, x, y, z, old) { if (old.name !== s.name) strandTold(w, s, x, y, z); },
+  gone(w, s, x, y, z, moved) { if (!moved) strandTold(w, w.T.with(s, "powered", true), x, y, z); },
+  shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d < 2 ? s : w.T.with(s, SIDE[d], ns.name === "tripwire_hook" ? ns.dir === OPP[d] : ns.name === s.name),
+};
+
 // ----- what else changes when a neighbour does: fences and panes joining, leaves, scaffolding, sand -----
 const LONER = /(^|_)leaves$|^barrier$|^(carved_)?pumpkin$|^jack_o_lantern$|^melon$|shulker_box$/;   // nothing joins these
 const sideJoins = yes => ({ shape(w, s, x, y, z, d, nx, ny, nz, ns) { return d < 2 ? s : w.T.with(s, SIDE[d], !LONER.test(ns.name) && !!(ns.sturdy & bit(OPP[d])) || yes(s, ns, d)); } });
 const isPane = n => /_pane$|(^|_)bars$/.test(n), isFence = n => /_fence$/.test(n);
 const pane = sideJoins((s, ns) => isPane(ns.name) || ns.wall);
 const fence = sideJoins((s, ns, d) => isFence(ns.name) && (ns.name === "nether_brick_fence") === (s.name === "nether_brick_fence") || /_fence_gate$/.test(ns.name) && (ns.dir < W) !== (d < W));
+// A wall joins what a pane does, walls and gates across it. Each arm is tall where what stands on the wall covers it, and the post in the
+// middle stands unless the wall runs straight on: by what's above, a wall's own post before all. So a change on top goes down a whole
+// column of walls at once, which many a door sends its signal by.
+const POST = [7, 7, 9, 9], ARMS = { [N]: [7, 0, 9, 9], [S]: [7, 7, 9, 16], [W]: [0, 7, 9, 9], [E]: [7, 7, 16, 9] }, WHOLE = [[0, 0, 0, 1, 1, 1]];
+// do the boxes that reach down to the wall cover all of a patch [x0, z0, x1, z1], in sixteenths?
+function covers(boxes, [x0, z0, x1, z1]) {
+  const low = boxes.filter(b => b[1] <= 1e-7 && b[4] > 1e-7).map(b => [b[0] * 16, b[2] * 16, b[3] * 16, b[5] * 16]);
+  const cuts = (a, b, i) => [...new Set([a, b, ...low.flatMap(q => [q[i], q[i + 2]]).filter(v => v > a && v < b)])].sort((p, q) => p - q), X = cuts(x0, x1, 0), Z = cuts(z0, z1, 1);
+  for (let i = 0; i + 1 < X.length; i++) for (let j = 0; j + 1 < Z.length; j++) if (!low.some(q => q[0] <= X[i] && q[2] >= X[i + 1] && q[1] <= Z[j] && q[3] >= Z[j + 1])) return false;
+  return true;
+}
+const wall = {
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if (d === D) return s;
+    const up = d === U ? ns : w.get(x, y + 1, z), boxes = up.moving ? moverBoxes(w, x, y + 1, z) : w.T.F.is("wall_side_shape_override", up.name) ? WHOLE : up.boxes;
+    let to = s;
+    for (const e of FLAT) {
+      const on = e !== d ? s.p[SIDE[e]] !== "none" : ns.wall || isPane(ns.name) || !LONER.test(ns.name) && !!(ns.sturdy & bit(OPP[e])) || /_fence_gate$/.test(ns.name) && (ns.dir < W) !== (e < W);
+      to = w.T.with(to, SIDE[e], !on ? "none" : covers(boxes, ARMS[e]) ? "tall" : "low");
+    }
+    const { north: n, south: so, west: we, east: ea } = to.p;
+    const post = up.wall && up.v.up || (n === "none") !== (so === "none") || (we === "none") !== (ea === "none") || [n, so, we, ea].every(v => v === "none")
+      || !(n === "tall" && so === "tall" || we === "tall" && ea === "tall") && (w.T.F.is("wall_post_override", up.name) || covers(boxes, POST));
+    return w.T.with(to, "up", post);
+  },
+};
 const isLog = n => /_(log|wood|hyphae)$|^(stripped_)?(crimson|warped)_stem$/.test(n);
 const leafFar = n => isLog(n.name) ? 0 : /leaves$/.test(n.name) ? n.v.distance : 7;
 const leaves = {
@@ -2055,7 +2147,7 @@ const falls = {
 };
 
 const KINDS = {
-  target, scaffolding,
+  target, scaffolding, tripwire: strand, tripwire_hook: hook,
   rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
   ...READS,
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
@@ -2068,7 +2160,7 @@ const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
     /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf :
-    /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /leaves$/.test(name) ? leaves :
+    /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /_wall$/.test(name) ? wall : /leaves$/.test(name) ? leaves :
     /^(suspicious_)?(red_)?sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$/.test(name) ? falls : PLAIN);
 }
 

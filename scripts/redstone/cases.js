@@ -344,6 +344,31 @@ const COMP = (x, z, n) => [[x, Y, z, "composter[level=1]"], [x, Y + 1, z, "hoppe
 add("composters by pistons and note blocks: their sounds take random numbers too", [...floor(7, 4), ...COMP(0, 0, 40), ...COMP(6, 0, 40), [1, Y, 0, "sticky_piston[facing=south]"], [1, Y, 1, "stone"], [2, Y, 0, "lever[face=floor]"], [3, Y, 0, "piston[facing=up]"], [4, Y, 0, "note_block"], [5, Y, 0, "lever[face=floor]"]],
   Array.from({ length: 14 }, (_, i) => [{ use: [i % 3 ? 2 : 5, Y, 0] }, T(3 + i % 5), ...(i % 4 ? [] : [{ use: [4, Y, 0] }])]).flat());
 
+const WALL = "cobblestone_wall[north=tall,south=tall,up=true]";
+add("a trapdoor on a column of walls, an observer at its foot", [...floor(4, 3), ...[0, 1, 2, 3, 4].flatMap(i => [[1, Y + i, 1, WALL], [1, Y + i, 0, "stone"], [1, Y + i, 2, "stone"]]), [1, Y + 5, 1, "oak_trapdoor[facing=east,half=bottom]"],
+  [2, Y, 1, "observer[facing=west]"], [3, Y, 1, "redstone_lamp"]], [T(3), { use: [1, Y + 5, 1] }, T(8), { use: [1, Y + 5, 1] }, T(8)]);
+add("walls joining, with things set on top of them", [...floor(9, 5), ...[0, 2, 4, 6, 8].flatMap(x => [[x, Y, 2, "cobblestone_wall"]])],
+  [[0, Y, 1, "stone"], [0, Y, 3, "stone"], [0, Y + 1, 2, "white_carpet"], [2, Y, 1, "oak_fence_gate[facing=east]"], [2, Y, 3, "glass_pane"], [2, Y + 1, 2, "torch"], [4, Y, 1, "cobblestone_wall"], [4, Y, 3, "melon"], [4, Y + 1, 2, "honey_block"], [3, Y, 2, "oak_fence"],
+    [6, Y, 1, "stone"], [6, Y, 3, "observer"], [6, Y + 1, 2, "stone_slab[type=top]"], [6, Y + 1, 2, "stone_slab"], [6, Y + 1, 2, "hopper"], [8, Y, 1, "stone"], [8, Y, 3, "stone"], [8, Y + 1, 2, "cobblestone_wall"], [8, Y + 1, 2, "stone_pressure_plate"], [8, Y + 1, 2, "air"]].map(b => ({ put: b })));
+add("pistons set blocks on walls, beside them, and push the walls", [...floor(9, 5), ...[1, 4, 7].flatMap(x => [[x, Y, 2, "cobblestone_wall"], [x, Y, 1, "stone"], [x, Y, 3, "stone"]]), ...["stone", "honey_block", "cobblestone_wall"].map((b, i) => [i * 3, Y + 1, 2, b]),
+  ...[0, 3, 6].flatMap(x => [[x, Y + 1, 1, "sticky_piston[facing=south]"], [x, Y + 1, 0, "lever[face=wall,facing=north]"]]), [2, Y, 2, "sticky_piston[facing=west]"], [2, Y + 1, 2, "lever[face=floor]"], [5, Y + 1, 2, "sticky_piston[facing=west]"], [5, Y + 2, 2, "lever[face=floor]"], [4, Y + 1, 2, "stone"], [8, Y + 1, 2, "piston[facing=west]"], [8, Y + 2, 2, "lever[face=floor]"]],
+  [T(3), ...[[2, Y + 1, 2], [5, Y + 2, 2], [8, Y + 2, 2], [0, Y + 1, 0], [6, Y + 1, 0]].flatMap(u => [{ use: u }, T(6), { use: u }, T(6)])]);
+
+// string between two hooks along x, a stone behind each, and a lamp behind that
+const LINE = (n, z = 1) => [...floor(n + 6, 3), [1, Y, z, "stone"], [0, Y, z, "redstone_lamp"], [2, Y, z, "tripwire_hook[facing=east]"], ...Array.from({ length: n }, (_, i) => [3 + i, Y, z, "tripwire"]),
+  [3 + n, Y, z, "tripwire_hook[facing=west]"], [4 + n, Y, z, "stone"], [5 + n, Y, z, "redstone_lamp"]];
+add("somebody passes through a string, twice", LINE(3), [T(3), { put: [4, Y, 1, "air"] }, { put: [4, Y, 1, "tripwire"] }, T(12), { use: [4, Y, 1] }, T(5), { use: [3, Y, 1] }, T(25), { use: [5, Y, 1] }, T(25)]);
+add("a string cut, put back, and its hook taken away", LINE(4), [{ put: [4, Y, 1, "air"] }, { put: [4, Y, 1, "tripwire"] }, T(12), { put: [5, Y, 1, "air"] }, T(12), { put: [5, Y, 1, "tripwire"] }, T(12), { use: [3, Y, 1] }, T(2), { put: [2, Y, 1, "air"] }, T(15),
+  { put: [2, Y, 1, "tripwire_hook[facing=east]"] }, { put: [3, Y, 1, "stone"] }, { put: [3, Y, 1, "tripwire"] }, T(12), { use: [3, Y, 1] }, T(3), { put: [8, Y, 1, "air"] }, T(20)]);
+add("lines of 40 and of 41 strings", [...LINE(40), ...LINE(41, 3).filter(b => b[1] === Y)], [{ put: [20, Y, 1, "air"] }, { put: [20, Y, 1, "tripwire"] }, { put: [20, Y, 3, "air"] }, { put: [20, Y, 3, "tripwire"] }, T(12), { use: [3, Y, 1] }, { use: [3, Y, 3] }, T(15), { use: [42, Y, 1] }, { use: [43, Y, 3] }, T(15)]);
+add("two lines crossing at one string", [...LINE(3, 2), ...[["stone", 0], ["tripwire_hook[facing=south]", 1], ["tripwire", 3], ["tripwire_hook[facing=north]", 4], ["stone", 5]].map(([b, z]) => [4, Y, z, b])],
+  [{ put: [4, Y, 2, "air"] }, { put: [4, Y, 2, "tripwire"] }, T(12), { use: [4, Y, 2] }, T(15), { use: [4, Y, 3] }, T(15), { use: [3, Y, 2] }, T(15)]);
+add("a string cut with shears gives no signal", LINE(3), [{ put: [4, Y, 1, "air"] }, { put: [4, Y, 1, "tripwire"] }, T(12), { put: [4, Y, 1, "tripwire[attached=true,disarmed=true,east=true,west=true]"] }, { put: [4, Y, 1, "air"] }, T(15)]);
+add("pistons push string and hooks away, an observer watches the string", [...LINE(3), [4, Y + 1, 1, "observer[facing=down]"], [4, Y + 2, 1, "redstone_lamp"], [5, Y, 0, "piston[facing=south]"], [5, Y + 1, 0, "lever[face=floor]"], [2, Y + 1, 1, "sticky_piston[facing=down]"], [2, Y + 2, 1, "lever[face=floor]"]],
+  [{ put: [3, Y, 1, "air"] }, { put: [3, Y, 1, "tripwire"] }, T(12), { use: [3, Y, 1] }, T(15), { use: [5, Y + 1, 0] }, T(15), { use: [2, Y + 2, 1] }, T(15)]);
+
+add("item frames standing in strings, and a target hit", [...LINE(3), [4, Y, 0, "stone"], [4, Y, 1, "item_frame[facing=south]"], [2, Y, 2, "tripwire"], [2, Y, 2, "item_frame[facing=up]"], [4, Y, 2, "tripwire"], [6, Y + 2, 1, "target"], [7, Y + 2, 1, "redstone_lamp"]],
+  [{ put: [3, Y, 1, "air"] }, { put: [3, Y, 1, "tripwire"] }, T(12), { use: [4, Y, 1] }, { use: [2, Y, 2] }, { use: [4, Y, 2] }, { use: [6, Y + 2, 1] }, T(8), { use: [6, Y + 2, 1] }, T(30)]);
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?

@@ -352,6 +352,7 @@ public class Lab {
     }
     BlockState s = level.getBlockState(p);
     Block b = s.getBlock();
+    if (b == Blocks.IRON_DOOR || b == Blocks.IRON_TRAPDOOR) throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
     if (b instanceof LeverBlock l) l.pull(s, level, p, null);
     else if (b instanceof ButtonBlock k) { if (!s.getValue(BlockStateProperties.POWERED)) k.press(s, level, p, null); }
     else if (b instanceof RepeaterBlock) level.setBlock(p, s.cycle(BlockStateProperties.DELAY), 3);
@@ -376,6 +377,17 @@ public class Lab {
       level.setBlock(p, s, 3);
       Method m = NoteBlock.class.getDeclaredMethod("playNote", net.minecraft.world.entity.Entity.class, BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class);
       m.setAccessible(true); m.invoke(b, null, s, level, p);
+    }
+    else if (b instanceof TargetBlock) {   // an arrow in its middle
+      if (level.getBlockTicks().hasScheduledTick(p, b)) return;
+      Method m = TargetBlock.class.getDeclaredMethod("setOutputPower", net.minecraft.world.level.LevelAccessor.class, BlockState.class, int.class, BlockPos.class, int.class);
+      m.setAccessible(true); m.invoke(null, level, s, 15, p, 20);
+    }
+    // somebody passes through: an entity that isn't in the world, so the string finds nobody when it looks again
+    else if (b instanceof net.minecraft.world.level.block.TripWireBlock) {
+      if (s.getValue(BlockStateProperties.POWERED) || level.getBlockTicks().hasScheduledTick(p, b)) return;
+      Method m = b.getClass().getDeclaredMethod("checkPressed", net.minecraft.world.level.Level.class, BlockPos.class, java.util.List.class);
+      m.setAccessible(true); m.invoke(b, level, p, java.util.List.of(new net.minecraft.world.entity.decoration.ArmorStand(level, 0, 0, 0)));
     }
     else if (b instanceof LecternBlock) {
       var l = (LecternBlockEntity) level.getBlockEntity(p); boolean has = s.getValue(LecternBlock.HAS_BOOK);
@@ -463,6 +475,8 @@ public class Lab {
       String name = BuiltInRegistries.BLOCK.getKey(b).getPath(); BlockState s = b.defaultBlockState();
       if (s.is(net.minecraft.tags.BlockTags.JUKEBOX_CONTAINERS)) out.println("x is " + name + " jukebox_containers");
       if (s.is(net.minecraft.tags.BlockTags.WOODEN_SHELVES)) out.println("x is " + name + " wooden_shelves");
+      if (s.is(net.minecraft.tags.BlockTags.WALL_POST_OVERRIDE)) out.println("x is " + name + " wall_post_override");
+      if (s.is(net.minecraft.tags.BlockTags.WALL_SIDE_SHAPE_OVERRIDE)) out.println("x is " + name + " wall_side_shape_override");
     }
     shapes.forEach((k, i) -> out.println("h " + i + " " + k));
     Set<String> listed = new HashSet<>();

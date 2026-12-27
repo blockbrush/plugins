@@ -48,7 +48,7 @@ async function open() {
     async load(blocks, mode = "raw", room = []) {
       const pts = [...blocks, ...room];
       if (!pts.length) throw new Error("load needs at least one block or room position");
-      const lo = [0, 1, 2].map(i => Math.min(...pts.map(b => b[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...pts.map(b => b[i])) + 2);
+      const lo = [0, 1, 2].map(i => pts.reduce((m, b) => Math.min(m, b[i]), Infinity) - 2), hi = [0, 1, 2].map(i => pts.reduce((m, b) => Math.max(m, b[i]), -Infinity) + 2);
       const real = blocks.filter(b => !isFrame(b[3]));
       const jobs = [say(["box", ...lo, ...hi].join(" ")), say("seed " + this.seed), ...real.map(b => say(["raw", ...b.slice(0, 4)].join(" "))),
         ...blocks.filter(b => isFrame(b[3])).map(b => say(["frame", ...b.slice(0, 4), held(b[4])].join(" "))),
