@@ -1,10 +1,10 @@
 # Plugin template
 
 1. Copy this folder into a repo of your own.
-2. In `plugin.json`, set `id` (lower case, dashes), `name`, `author`, `description`, and the `permissions` your code
-   needs: `read-selection`, `read-clicks`, `read-build`, `add-object`, `change-blocks` ([docs/api.md](../docs/api.md#permissions)). Ask for as little
-   as you can: the player sees the list before loading your plugin.
-3. Write your plugin in `main.js`, using the `blockbrush` global ([docs/api.md](../docs/api.md)). It runs in a
+2. In `plugin.json`, set `id` (lower case, dashes), `name`, `author` and `description`. This one is a shape, which needs no
+   permission. For a tool with a panel, leave `kind` out and list the `permissions` your code needs
+   ([docs/api.md](../docs/api.md#permissions)). Ask for as little as you can: the player sees the list before loading it.
+3. Write your plugin in `main.js`, using the `blockbrush` global ([docs/api.md](../docs/api.md#your-first-plugin) starts with this one). It runs in a
    Worker: no page, no `document`, no network.
 4. Load it in Blockbrush: Plugins › Load your own, or one by its address. **From this computer…** takes the two files, and
    that's all a private plugin needs. To give it to others, push it and use the raw address of `plugin.json`, e.g.

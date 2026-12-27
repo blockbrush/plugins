@@ -109,21 +109,21 @@ const many = (n, what) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"
 
   const aim = () => blockbrush.pick.start({ radius: powerOf(values), hint: "click a block to blow it up" });
   await aim();
-  blockbrush.on("panel.change", async e => {
+  blockbrush.on("panel.changed", async e => {
     // moving the strength slider means you want your own
     if (e.id === "own" && e.values.kind !== "own") e.values = (await blockbrush.panel.update({ values: { kind: "own" } })).values;
     values = e.values;
-    await blockbrush.panel.update({ fields: [{ id: "command", kind: "copy", label: "The same blast in the game", text: command(powerOf(values)) }] });
+    await blockbrush.panel.update({ fields: [{ id: "command", text: command(powerOf(values)) }] });
     await aim();
   });
 
-  const say = text => blockbrush.panel.update({ fields: [{ id: "said", kind: "note", text }] });
+  const say = text => blockbrush.panel.update({ fields: [{ id: "said", text }] });
   let busy = false;
-  blockbrush.on("pick.block", async hit => {
+  blockbrush.on("pick.clicked", async hit => {
     if (busy) return;
     busy = true;
     try {
-      const power = powerOf(values), at0 = [hit.x, hit.y, hit.z];
+      const power = powerOf(values), at0 = hit.at;
       // on the face clicked, as something standing against it would be
       const c = at0.map((v, a) => v + hit.face[a] * 0.51);
       let wide = Math.min(REACH, farthest(power)), at = await around(at0, wide);

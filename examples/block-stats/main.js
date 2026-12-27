@@ -31,8 +31,8 @@ async function tools({ list, states }, note) {
   const on = !!list && shown.has(list);
   await blockbrush.panel.update({
     fields: [
-      { id: "to", kind: "blocks", label: on ? "Replace with" : "", max: 8, hidden: !on },
-      { id: "swap", kind: "note", text: note || (on ? `${many(shown.get(list))} ${label(list, states)} picked. Backspace takes them out.` : shown.size ? "Click a block to replace it or take it out." : "") }
+      { id: "to", label: on ? "Replace with" : "", hidden: !on },
+      { id: "swap", text: note || (on ? `${many(shown.get(list))} ${label(list, states)} picked. Backspace takes them out.` : shown.size ? "Click a block to replace it or take it out." : "") }
     ],
     buttons: on ? [{ id: "replace", label: "Replace", primary: true }, { id: "remove", label: "Remove" }] : []
   });
@@ -88,8 +88,8 @@ async function count() {
     const sel = await blockbrush.selection.read();
     if (!sel.count) {
       await blockbrush.panel.update({ fields: [
-        { id: "total", kind: "note", text: "Select some blocks or objects to count them." },
-        { id: "list", kind: "list", pick: true, remove: true, rows: [] }
+        { id: "total", text: "Select some blocks or objects to count them." },
+        { id: "list", rows: [] }
       ] });
       shown = new Map();
       if (keep) keep = false; else await tools({});
@@ -109,7 +109,7 @@ async function count() {
       { id: "total", kind: "note",
         text: `${sel.count.toLocaleString("en")} ${what}, ${byName.size} kinds, ${size}` +
               (byName.size > 500 ? " (the 500 most used shown)" : "") },
-      { id: "list", kind: "list", pick: true, remove: true, rows }
+      { id: "list", rows }
     ] });
     shown = byName;
     if (keep) keep = false; else await tools((await blockbrush.panel.update({})).values);
@@ -133,8 +133,8 @@ async function count() {
     ]
   });
   blockbrush.on("selection.changed", count);
-  blockbrush.on("panel.change", ({ id, values }) => id === "states" ? count() : id === "list" ? tools(values) : undefined);
-  blockbrush.on("panel.button", ({ id, values }) => change(values, id === "replace" ? values.to : null));
-  blockbrush.on("panel.remove", ({ values }) => change(values, null));
+  blockbrush.on("panel.changed", ({ id, values }) => id === "states" ? count() : id === "list" ? tools(values) : undefined);
+  blockbrush.on("panel.pressed", ({ id, values }) => change(values, id === "replace" ? values.to : null));
+  blockbrush.on("panel.removed", ({ values }) => change(values, null));
   count();
 })();

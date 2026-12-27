@@ -1,7 +1,7 @@
 {
   "id": "block-stats",
   "name": "Block stats",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "author": "Kuues",
   "description": "Counts the blocks in the selection, most used first, and replaces any of them with another block or a mix, or takes them out.",
   "api": 1,

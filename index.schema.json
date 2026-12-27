@@ -26,6 +26,7 @@
         "description": { "type": "string", "maxLength": 200 },
         "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The reviewed version, as in its plugin.json." },
         "api": { "const": 1 },
+        "kind": { "enum": ["shape"], "description": "Only when its plugin.json has it: what the plugin is. Left out: a tool with a panel." },
         "permissions": {
           "type": "array",
           "uniqueItems": true,

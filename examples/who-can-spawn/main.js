@@ -281,7 +281,7 @@ function conditions(v, biome, level) {
 const REACH = 64, SPAN = 2 * REACH + 1, DOWN = 24, TALL = DOWN + REACH + 1;   // read-clicks reaches 64 blocks from the click
 const WIDE = REACH - 16;                                                    // a platform is followed this far, so its light is known
 async function look(c) {
-  const { blocks } = await blockbrush.build.read({ box: { min: [c[0] - REACH, c[1] - DOWN, c[2] - REACH], max: c.map(v => v + REACH) }, cut: true });
+  const { blocks } = await blockbrush.build.read({ box: { min: [c[0] - REACH, c[1] - DOWN, c[2] - REACH], max: c.map(v => v + REACH) }, allLevels: true });
   return world(blocks, [c[0] - REACH, c[1] - DOWN, c[2] - REACH], SPAN, TALL);
 }
 function world(blocks, low, S, H) {
@@ -431,7 +431,7 @@ function platform(W, [x0, y, z0]) {
 }
 // the spot a click means: on top of the block, in front of a wall and down to its floor, or in the block's own space (a carpet, a plant)
 function spotOf(W, hit) {
-  const at = [hit.x, hit.y, hit.z], K = W.kind(...at);
+  const at = hit.at, K = W.kind(...at);
   if (!K.boxes.length) return at;
   if (hit.face[1] > 0) return K.high <= 8 && !K.floor && W.kind(at[0], at[1] - 1, at[2]).floor ? at : [at[0], at[1] + 1, at[2]];
   const s = at.map((v, a) => v + hit.face[a]);
@@ -562,7 +562,7 @@ function notesFor(W, biome, kind, spot, S, C) {
     }
     if (!hit) return;
     const at = hit, first = what.has("click") || !spot;
-    if (first || what.has("build")) W = await look([at.x, at.y, at.z]);
+    if (first || what.has("build")) W = await look(at.at);
     if (first) spot = spotOf(W, at);
     if (what.size === 1 && what.has("mark")) await mark(); else await tell();
   }
@@ -575,9 +575,9 @@ function notesFor(W, biome, kind, spot, S, C) {
     busy = false;
     if (todo.size) run([...todo][0]);
   }
-  blockbrush.on("pick.block", h => { hit = h; run("click"); });
+  blockbrush.on("pick.clicked", h => { hit = h; run("click"); });
   // the farm changed: the same spot again, so you see each trapdoor count
   blockbrush.on("build.changed", () => { if (hit) run("build"); });
-  blockbrush.on("panel.change", e => { values = e.values; run(e.id); });
+  blockbrush.on("panel.changed", e => { values = e.values; run(e.id); });
   await blockbrush.pick.start({ hint: "click the floor of your farm" });
 })();

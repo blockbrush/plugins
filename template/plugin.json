@@ -1,10 +1,9 @@
 {
-  "id": "my-plugin",
-  "name": "My plugin",
+  "id": "my-ring",
+  "name": "My ring",
   "version": "0.1.0",
   "author": "Your name",
-  "description": "What it does, in a sentence.",
+  "description": "What it is, in a sentence.",
   "api": 1,
-  "main": "main.js",
-  "permissions": ["read-selection"]
+  "kind": "shape"
 }

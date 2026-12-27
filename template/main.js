@@ -1,17 +1,16 @@
-// A Blockbrush plugin. It runs in a sandbox and talks to Blockbrush only through the `blockbrush` global
-// (docs/api.md). This one shows a panel and says how many blocks are selected when you press its button.
-// Keep the permissions in plugin.json to what the code uses.
-
-(async () => {
-  await blockbrush.panel.show({
-    title: "My plugin",
-    fields: [{ id: "tip", kind: "note", text: "Select some blocks, then press Count." }],
-    buttons: [{ id: "count", label: "Count", primary: true }]
-  });
-
-  blockbrush.on("panel.button", async ({ id }) => {
-    if (id !== "count") return;
-    const sel = await blockbrush.selection.read();
-    blockbrush.notify(sel.count ? `${sel.count} blocks selected` : "Nothing selected");
-  });
-})();
+// A Blockbrush plugin: a shape for the Shape tool. It says which settings there are and which blocks they make;
+// placing it, undo and changing it again later are Blockbrush's (docs/api.md). It runs in a sandbox and talks to
+// Blockbrush only through the `blockbrush` global.
+blockbrush.shape({
+  fields: [
+    { id: "radius", kind: "slider", label: "Radius", min: 2, max: 30, value: 8 },
+    { id: "block", kind: "block", label: "Block", value: "stone_bricks" }
+  ],
+  // 0, 0, 0 is where the player clicks
+  make({ radius, block }) {
+    const b = blockbrush.blocks();
+    for (let x = -radius; x <= radius; x++) for (let z = -radius; z <= radius; z++)
+      if (Math.round(Math.hypot(x, z)) === radius) b.set(x, 0, z, block);
+    return b;
+  }
+});

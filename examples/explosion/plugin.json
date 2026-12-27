@@ -1,7 +1,7 @@
 {
   "id": "explosion",
   "name": "Explosion",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Kuues",
   "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT. In Video mode: + Motion, Explodes.",
   "api": 1,

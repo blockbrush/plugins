@@ -1,7 +1,7 @@
 # Blockbrush plugins
 
 Plugins add tools to [Blockbrush](https://blockbrush.app), the Minecraft build planner in the browser, and anyone can
-write one: a generator for spiral stairs, a counter for what a build needs, a tool for a kind of build Blockbrush
+write one: a new shape for the Shape tool, a counter for what a build needs, a tool for a kind of build Blockbrush
 doesn't know yet.
 
 This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, four plugins of our own and the list of
@@ -25,13 +25,16 @@ Two files at a web address:
 - `main.js`: its code, written against the `blockbrush` API: read the selected blocks, take clicks on the build, add or
   change blocks, show a small panel of settings, show a message.
 
+The simplest kind is a **shape**: its settings and one function that turns them into blocks. Blockbrush does the placing, the
+undo and changing it again later. [A whole one](docs/api.md#your-first-plugin) is about 15 lines.
+
 Plugins live in their authors' own repos, not here.
 
 ## Making one
 
 1. Copy [template/](template/) into a repo of your own.
-2. Fill in `plugin.json` and write `main.js`. [docs/api.md](docs/api.md) has every call; the
-   [examples](examples/) show a generator, a click tool and a read-only tool.
+2. Fill in `plugin.json` and write `main.js`. [docs/api.md](docs/api.md) starts with a
+   whole one and then has every call; the [examples](examples/) show a shape, two click tools and a tool for the selection.
 3. Load it in Blockbrush: **From this computer…** under **Load your own**, picking both files (again after each change). That's
    all a private plugin needs. To give it to others, push it and hand out the raw address of your `plugin.json`.
 
@@ -81,7 +84,7 @@ docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
 docs/sandbox.md      how Blockbrush keeps plugins sealed off
 template/            copy this to start a plugin
-examples/            explosion and who-can-spawn (click tools), spiral-stairs (a generator) and block-stats (a list that swaps blocks)
+examples/            explosion and who-can-spawn (click tools), spiral-stairs (a shape) and block-stats (a list that swaps blocks)
 index.json           reviewed plugins; its rules in index.schema.json
 scripts/check.js     checks index.json and the manifests here (--fetch: the listed plugins too)
 scripts/serve.js     serves examples/ to a Blockbrush on your computer, to try them
