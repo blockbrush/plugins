@@ -30,7 +30,8 @@ const { open } = require("./lab");
     await lab.use(0, Y, 0); ok(`${b} stays in ${n} ticks`, when(await lab.tick(40), 0, "powered=false"), n);
   }
   // the same circuit, 200 times over: always the same answer, and how fast
-  const ring = [...floor(4), ...floor(4).map(c => [c[0], c[1], 1, c[3]]), [0, Y, 0, "repeater[facing=west]"], [1, Y, 0, "redstone_wire[west=side,south=side]"], [1, Y, 1, "repeater[facing=east]"], [0, Y, 1, "redstone_wire[east=side,north=side]"]];
+  const ring = [...floor(3), ...floor(3).map(c => [c[0], c[1], 1, c[3]]), [1, Y, 0, "repeater[facing=west]"], [2, Y, 0, "redstone_wire[west=side,south=side]"], [2, Y, 1, "redstone_wire[west=side,north=side]"],
+    [1, Y, 1, "repeater[facing=east]"], [0, Y, 1, "redstone_wire[east=side,north=side]"], [0, Y, 0, "redstone_wire[east=side,south=side]"]];
   let first = null, same = true, late = 0; const t1 = Date.now();
   for (let i = 0; i < 200; i++) { await lab.load(ring); await lab.put(-1, Y, 0, "redstone_block"); await lab.put(-1, Y, 0, "air"); const T = await lab.tick(20), s = JSON.stringify(T); late = T.slice(12).reduce((n, t) => n + t.changed.length, 0); if (first === null) first = s; else if (s !== first) same = false; }
   ok("a loop of two repeaters keeps going", late > 0, true);
