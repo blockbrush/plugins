@@ -173,6 +173,15 @@ public class Lab {
     }
     return m;
   }
+  // the blocks in the air, where they are and how fast they go, in ten thousandths
+  static long fine(double v) { return Math.round(v * 1e4); }
+  static void falling() {
+    BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
+    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.FallingBlockEntity.class, AABB.of(b), e -> true)) {
+      var v = e.getDeltaMovement();
+      out.println("f " + BlockStateParser.serialize(e.getBlockState()) + " " + fine(e.getX()) + " " + fine(e.getY()) + " " + fine(e.getZ()) + " " + fine(v.x) + " " + fine(v.y) + " " + fine(v.z));
+    }
+  }
   static ItemFrame frame(BlockPos p, String facing) {
     ItemFrame got = null;
     for (ItemFrame f : frames(new BoundingBox(p))) if (f.getPos().equals(p) && f.getDirection().getName().equals(facing)) got = f;
@@ -289,6 +298,7 @@ public class Lab {
           now.forEach((k, v) -> { if (!v.equals(seenFrames.get(k))) out.println("c " + k + v); });
           seenFrames.forEach((k, v) -> { if (!now.containsKey(k)) out.println("c " + k + "] gone"); });
           seenFrames = now;
+          falling();
         }
       }
       default -> throw new IllegalArgumentException("unknown order " + a[0]);
@@ -335,6 +345,7 @@ public class Lab {
     BlockState air = Blocks.AIR.defaultBlockState();
     cells((p, i) -> level.setBlock(p, air, RAW));
     level.getBlockTicks().clearArea(b);
+    level.getFluidTicks().clearArea(b);
     level.clearBlockEvents(b);
     for (var e : level.getEntities((net.minecraft.world.entity.Entity) null, AABB.of(b).inflate(8), e -> true)) e.discard();
     seen = new BlockState[(box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1)];

@@ -18,6 +18,7 @@ function tester(CORE, FACTS) {
 
   let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
+  let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
   let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", missing = new Map(), marks0 = "";
 
   // ---------- reading the build ----------
@@ -93,7 +94,8 @@ function tester(CORE, FACTS) {
     for (const [k, s] of base) if (STILL.test(s)) { const name = s.split("[")[0]; missed("still " + name, name, words(name) + " does nothing here", k); }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
-    sim = CORE.open({ facts: FACTS });
+    sim = CORE.open({ facts: FACTS }); falling = new Map();
+    sim.ground = lo[1];   // what falls stops on the ground the build stands on
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
     sim.settle();
     absorb(sim.changed());
@@ -120,13 +122,32 @@ function tester(CORE, FACTS) {
       for (const f of [was, now]) if (f && f.own && !f.out) for (const n of [1, 2]) dirty.add(keyOf(x + n * f.d[0], y + n * f.d[1], z + n * f.d[2]));
       for (let i = 0, c = [x, y, z]; i < 3; i++) if (c[i] < begin.lo[i] - FAR || c[i] > begin.hi[i] + FAR) tooFar = true;
       if (sim && text === "air" && !base.has(k)) continue;
-      if (sim && was === undefined && !now) for (const d of SIX) if (/^(water|lava)\b/.test(sim.raw(x + d[0], y + d[1], z + d[2]).name)) { missed("fluid", "water", "Water and lava stay where they are", k); break; }
     }
   }
   function step() {
-    absorb(sim.tick(1)[0].changed);
+    const now = sim.tick(1)[0];
+    absorb(now.changed); drop(now.falling);
     ticks++;
     notRun();
+  }
+  // A block in the air is drawn from the place it's in, or from one near it when something stands there already
+  function drop(list) {
+    if (!list.length && !falling.size) return;
+    for (const k of falling.keys()) dirty.add(k);
+    falling = new Map();
+    for (const [x, y, z, text] of list) {
+      const at = [Math.floor(x), Math.floor(y + 0.001), Math.floor(z)];
+      for (let i = 0, c = at; i < 3; i++) if (c[i] < begin.lo[i] - FAR || c[i] > begin.hi[i] + FAR) tooFar = true;
+      let to = null;
+      for (const over of [/^$/, /^(water|lava|bubble_column)$/]) for (const up of [0, 1, -1]) {
+        const s = to ? null : sim.raw(at[0], at[1] + up, at[2]), k = keyOf(at[0], at[1] + up, at[2]);
+        if (s && !moving.has(k) && !falling.has(k) && (s.air || over.test(s.name))) to = [k, up];
+      }
+      if (!to) continue;
+      const near = v => Math.round(v * 16) / 16;
+      falling.set(to[0], { name: "minecraft:" + text, shift: [near(x - 0.5 - at[0]), near(y - at[1] - to[1]), near(z - 0.5 - at[2])] });
+      dirty.add(to[0]);
+    }
   }
   // what the game would do from here and this doesn't: once for each place
   const seenLost = () => (notRun.seen || (notRun.seen = new Set()));
@@ -145,7 +166,7 @@ function tester(CORE, FACTS) {
       const name = sim.raw(x, y, z).name;
       if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
       else if (/^(dispenser|dropper|crafter)$/.test(name)) missed("throw", name, "What it throws out isn't followed", k);
-      else if (/sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$|^scaffolding$/.test(name)) missed("fall", name, "Falling blocks stay where they are", k);
+      else if (name === "potent_sulfur") missed("geyser", name, "A geyser over magma comes and goes by chance, so it isn't run", k);
       else missed("drop", "air", "Items from broken blocks aren't followed", k);
     }
   }
@@ -175,6 +196,7 @@ function tester(CORE, FACTS) {
   function seen(k) {
     const [x, y, z] = cellOf(k), f = moving.get(k), s = sim.raw(x, y, z);
     if (f && f.own && !f.out) return moved(f.n < 2 ? f.carries.replace("extended=false", "extended=true") : f.carries, f.d, 0);
+    if (falling.has(k)) return falling.get(k);
     if (f) return moved(f.carries, f.d, f.out ? f.n / 2 - 1 : 1 - f.n / 2);
     if (s.air) {
       const h = head(x, y, z);
@@ -492,13 +514,15 @@ const CORE = (() => { const module = { exports: {} }, require = () => FACTS;
 // neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
 // Rails: laying, corners turning, powered and activator rails eight along; detector rails lie there, as carts aren't run. Plates
 // go down and up again on a use, a target gives what an arrow in its middle would. Fences, panes and walls join, leaves
-// count their way to a log, scaffolding its way to the ground. Sand and what falls like it stays where it is (`w.unrun` keeps where).
+// count their way to a log, scaffolding its way to the ground. Sand and what falls like it falls as an entity, pushed by
+// pistons, thrown by slime, carried by honey, bubble columns and geysers. Water and lava flow, wash things away, turn to stone where they
+// meet; dispensers fill and empty buckets. Not run there: chance (anvils cracking, geysers over magma, lava setting fire).
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
 // block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
 // bookshelves, shelves (joined rows too), decorated pots, copper chests, crafters, furnaces, brewing stands and composters as
 // containers: filled, emptied, read; furnaces, blast furnaces and smokers cook. Not run: crafting and brewing themselves (`w.unmade`
-// keeps where one would have started: from there on the game goes another way), other entities a piston would push, dispensers making entities, fluids or
+// keeps where one would have started: from there on the game goes another way), other entities a piston would push, dispensers making entities or
 // fire (`w.unrun` keeps where). A comparator reads 0 from what the core has nothing for: a detector rail (its carts aren't run),
 // command blocks, creaking hearts, sculk sensors. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
@@ -576,7 +600,7 @@ const tables = new Map();
 class World {
   constructor(F) {
     if (!tables.has(F)) tables.set(F, new States(F));
-    this.T = tables.get(F); this.AIR = this.T.air;
+    this.T = tables.get(F); this.AIR = this.T.air; this.ground = -Infinity;
     this.clear();
   }
   clear() {
@@ -589,6 +613,7 @@ class World {
     this.rand = new JavaRandom(0); this.unrun = new Set(); this.unmade = new Set();
     this.events = []; this.asked = new Set(); this.handling = false;
     this.frames = []; this.seenFrames = new Map(); this.turning = false;
+    this.falling = []; this.fell = 0; this.flows = [];
   }
 
   // ----- the same calls as the lab -----
@@ -677,9 +702,11 @@ class World {
   }
   tick(n = 1) {
     const out = [];
-    for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed() }); }
+    for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed(), falling: this.flying() }); }
     return out;
   }
+  // the blocks in the air right now, [x, y, z, state, speed x, y, z, number]: x and z of its middle, y of its underside; the number stays its own
+  flying() { return this.falling.map(e => [e.x, e.y, e.z, e.s.key, e.vx, e.vy, e.vz, e.id]); }
   // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
   // (`w.unmade`: where crafting or brewing would have started, which isn't run either)
   lost() { return [...this.unrun].map(unK); }
@@ -773,6 +800,8 @@ class World {
     }
     return true;
   }
+  // Below `ground`, when it's set, everything is solid: what falls lands there. The lab has nothing under a circuit, so there it's left out.
+  isGround(y) { return y < this.ground; }
   remove(x, y, z) { return this.set(x, y, z, this.AIR, TELLS | SHOWS); }
   // what a block becomes when it looks at its six neighbours in turn, without being put there
   fitAll(s, x, y, z) {
@@ -794,7 +823,7 @@ class World {
   breakAt(x, y, z, depth, drop) {
     const s = this.get(x, y, z); if (s.air) return false;
     if (drop && s.drops) { this.unrun.add(K(x, y, z)); for (let k = 0; k < 3 * Math.max(0, s.drops); k++) this.rand.nextDouble(); }
-    return this.set(x, y, z, this.AIR, TELLS | SHOWS, depth);
+    return this.set(x, y, z, fluidBlock(this, fluidOf(s)), TELLS | SHOWS, depth);
   }
 
   // ----- telling neighbours -----
@@ -832,6 +861,7 @@ class World {
     if (u.how === 3) { this.hear(u.s, u.x, u.y, u.z, u.by); return false; }
     const s = this.get(u.x, u.y, u.z);
     if (u.flags & NOT_WIRES && s.wire) return false;
+    if (s.p.waterlogged === "true") this.flow(u.x, u.y, u.z, false);
     const to = s.kind.shape ? s.kind.shape(this, s, u.x, u.y, u.z, u.dir, u.nx, u.ny, u.nz, u.ns) : s;
     if (to !== s) { if (to.air) this.breakAt(u.x, u.y, u.z, u.depth, !(u.flags & NO_DROPS)); else this.set(u.x, u.y, u.z, to, u.flags & ~NO_DROPS, u.depth); }
     return false;
@@ -845,6 +875,12 @@ class World {
     if (this.booked.has(id)) return;
     this.booked.add(id);
     this.waiting.push({ x, y, z, block, at: this.time + delay, rank, turn, id });
+  }
+  // water and lava wait apart from the blocks, and have their turn after them
+  flow(x, y, z, lava, wait = flowWait(lava)) {
+    const id = K(x, y, z) + (lava ? "~lava" : "~water"), turn = this.turn++;
+    if (this.booked.has(id)) return;
+    this.booked.add(id); this.flows.push({ x, y, z, lava, at: this.time + wait, turn, id });
   }
   dueThisTick(x, y, z, block) { return this.dueNow.has(K(x, y, z) + block); }
   isWaiting(x, y, z, block) { return this.booked.has(K(x, y, z) + block); }
@@ -868,6 +904,13 @@ class World {
       const s = this.get(t.x, t.y, t.z);
       if (s.name === t.block && s.kind.tick) s.kind.tick(this, s, t.x, t.y, t.z);
     }
+    if (this.flows.length) {
+      const now = [], rest = [];
+      for (const t of this.flows) (t.at <= this.time ? now : rest).push(t);
+      this.flows = rest; now.sort((a, b) => a.turn - b.turn);
+      for (const t of now) this.booked.delete(t.id);
+      for (const t of now) flowTick(this, this.get(t.x, t.y, t.z), t.x, t.y, t.z, t.lava);
+    }
     // then the block events, those asked for while they run too
     for (let n = 0; this.events.length && n < CHAIN_MAX; n++) {
       const e = this.events.shift(); this.asked.delete(e.id);
@@ -875,8 +918,9 @@ class World {
       if (s.name === e.block && s.kind.event) s.kind.event(this, s, e.x, e.y, e.z, e.a, e.b);
     }
     this.handling = false;
-    // then the entities: only item frames are run
+    // then the entities: item frames and falling blocks are run
     if (this.frames.length) { for (const f of [...this.frames]) if (!f.dead) frameTick(this, f); this.frames = this.frames.filter(f => !f.dead); }
+    if (this.falling.length) { for (const e of [...this.falling]) if (!e.dead) fallTick(this, e); this.falling = this.falling.filter(e => !e.dead); }
     // then the block entities, in the order they were made: hoppers and moving pistons
     this.turning = true;
     this.tickers.push(...this.pending); this.pending = [];
@@ -1144,6 +1188,29 @@ const DISPENSE = {
     }
     if (a.fluid) { w.unrun.add(K(x, y, z)); return STOP; }
     return FAIL;
+  },
+  // an empty bucket takes a source, the water in a block or powder snow; a full one puts its own where there's room
+  fill_bucket(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az), g = fluidOf(a);
+    if (/^(water|lava|bubble_column)$/.test(a.name) && g.source || a.name === "powder_snow") w.set(ax, ay, az, w.AIR, TELLS | SHOWS);
+    else if (a.v.waterlogged === true) w.set(ax, ay, az, w.T.with(a, "waterlogged", false), TELLS | SHOWS);
+    else return FAIL;
+    return OK(useUp(w, f, t, { id: a.name === "powder_snow" ? "powder_snow_bucket" : g.lava ? "lava_bucket" : "water_bucket", n: 1 }, x, y, z));
+  },
+  empty_bucket(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az), kind = bare(t.id);
+    if (kind === "powder_snow_bucket") { if (!a.air) return FAIL; w.set(ax, ay, az, w.T.of("powder_snow"), TELLS | SHOWS); }
+    else if (kind === "water_bucket" || kind === "lava_bucket") {
+      const g = still(kind === "lava_bucket");
+      const gives = a.replace || !a.firm;
+      if (!gives && !(holdsWater(a) && canTake(a, g))) return FAIL;
+      if (holdsWater(a) && !g.lava) fillWith(w, a, g, ax, ay, az);
+      else {
+        if (gives && a.name !== "water" && a.name !== "lava" && !a.air) w.breakAt(ax, ay, az, DEPTH, true);
+        if (!w.set(ax, ay, az, fluidBlock(w, g), TELLS | SHOWS) && !fluidIn(a).source) return FAIL;
+      }
+    } else { w.unrun.add(K(x, y, z)); return STOP; }
+    return OK(useUp(w, f, t, { id: "bucket", n: 1 }, x, y, z));
   },
   // a block item put in front, facing the dispenser's way, or up when nothing is under that place
   place_block(w, f, d, x, y, z, t, ax, ay, az) {
@@ -2212,11 +2279,13 @@ function moverSeen(w, s, k) {
   return v;
 }
 // what a moving piston's block bumps into things with, where it has got to, within its own place
-function moverBoxes(w, x, y, z) {
+function moverBoxes(w, x, y, z, pushing = -1) {
   const f = w.be.get(K(x, y, z));
   if (!f || !f.mover) return [];
   const back = !f.extending && f.source && isBase(f.moved), short = f.extending !== (1 - f.progress < 0.25), at = f.extending ? f.progress - 1 : 1 - f.progress;
   const s = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]},short=${short}]`) : f.moved;
+  // (what it pushes doesn't bump into what's moving the same way)
+  if (f.progress < 1 && pushing === (f.extending ? f.dir : OPP[f.dir])) return back ? w.T.with(f.moved, "extended", true).boxes : [];
   return (back ? w.T.with(f.moved, "extended", true).boxes : []).concat(s.boxes.map(b => shifted(b, DX[f.dir] * at, DY[f.dir] * at, DZ[f.dir] * at)));
 }
 // the half block it goes next, ahead of each of its boxes: a frame there falls
@@ -2230,11 +2299,12 @@ function moverKnocks(w, f) {
     return b;
   });
   for (const o of [...w.frames]) if (!o.dead && ahead.some(b => meet(b, frameBox(o)))) frameFalls(w, o);
+  if (w.falling.length) moverPushes(w, f, md, step, s, ahead, at);
 }
 // a moving piston's turn among the block entities: half a block a tick, and at the third tick the block it carried
 function moverTick(w, f) {
   f.lastTicked = w.time; f.progressO = f.progress;
-  if (f.progressO < 1) { if (w.frames.length) moverKnocks(w, f); f.progress = Math.min(1, f.progress + 0.5); return; }
+  if (f.progressO < 1) { if (w.frames.length || w.falling.length) moverKnocks(w, f); f.progress = Math.min(1, f.progress + 0.5); return; }
   const { x, y, z } = f;
   w.dropEntity(f);
   if (w.get(x, y, z).name !== "moving_piston") return;
@@ -2470,14 +2540,27 @@ const poweredRail = {
 // of a target. The lab has no such thing to compare with.
 const plateGives = s => s.v.power === undefined ? (s.v.powered ? 15 : 0) : s.v.power;
 function plateSet(w, s, x, y, z, on) {
-  w.set(x, y, z, s.v.power === undefined ? w.T.with(s, "powered", on) : w.T.with(s, "power", on ? 1 : 0), SHOWS);
+  w.set(x, y, z, s.v.power === undefined ? w.T.with(s, "powered", !!on) : w.T.with(s, "power", +on), SHOWS);
   w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name);
+}
+// what lies on it: a wooden one takes a fallen block for a step, a weighted one counts them, one of stone only knows the living
+const PLATE_AREA = [0.0625, 0, 0.0625, 0.9375, 0.25, 0.9375];
+function plateLoad(w, s, x, y, z) {
+  if (/(stone|blackstone)_pressure_plate$/.test(s.name) || !w.falling.length) return 0;
+  const n = fallenIn(w, PLATE_AREA, x, y, z);
+  return !n || s.v.power === undefined ? n && 15 : Math.ceil(Math.min(n, /^heavy/.test(s.name) ? 150 : 15) / (/^heavy/.test(s.name) ? 150 : 15) * 15);
+}
+function plateLook(w, s, x, y, z) {
+  const n = plateLoad(w, s, x, y, z);
+  if (n !== plateGives(s)) plateSet(w, s, x, y, z, n);
+  if (n) w.later(x, y, z, s.name, s.v.power === undefined ? 20 : 10);
 }
 const plate = {
   power: (w, s) => plateGives(s),
   strong: (w, s, x, y, z, d) => d === U ? plateGives(s) : 0,
   use(w, s, x, y, z) { if (plateGives(s)) return; plateSet(w, s, x, y, z, true); w.later(x, y, z, s.name, s.v.power === undefined ? 20 : 10); },
-  tick(w, s, x, y, z) { if (plateGives(s)) plateSet(w, s, x, y, z, false); },
+  tick(w, s, x, y, z) { if (plateGives(s)) plateLook(w, s, x, y, z); },
+  inside(w, s, x, y, z) { if (!plateGives(s)) plateLook(w, s, x, y, z); },
   gone(w, s, x, y, z, moved) { if (!moved && plateGives(s)) { w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name); } },
   shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !(ns.rigid & bit(U)) && !(ns.center & bit(U)) ? w.AIR : s,
 };
@@ -2541,12 +2624,16 @@ function strandTold(w, s, x, y, z) {
   }
 }
 function strandSet(w, s, x, y, z, on) { const to = w.T.with(s, "powered", on); w.set(x, y, z, to, TELLS | SHOWS); strandTold(w, to, x, y, z); w.later(x, y, z, s.name, on ? 10 : 1); }
+const strandArea = s => s.v.attached ? [0, 0.0625, 0, 1, 0.15625, 1] : [0, 0, 0, 1, 0.5, 1];
 const strand = {
+  insideOf: s => [strandArea(s)],
+  inside(w, s, x, y, z) { strand.use(w, s, x, y, z); },
   use(w, s, x, y, z) { if (!s.v.powered && !w.isWaiting(x, y, z, s.name)) strandSet(w, s, x, y, z, true); },
   // an item frame hanging in it keeps it down once somebody has passed
   tick(w, s, x, y, z) {
     if (!s.v.powered) return;
     if (w.frames.some(f => !f.dead && f.x === x && f.y === y && f.z === z && (f.dir > 1 || f.dir === U && !s.v.attached))) w.later(x, y, z, s.name, 10);
+    else if (fallenIn(w, strandArea(s), x, y, z)) w.later(x, y, z, s.name, 10);
     else strandSet(w, s, x, y, z, false);
   },
   placed(w, s, x, y, z, old) { if (old.name !== s.name) strandTold(w, s, x, y, z); },
@@ -2596,27 +2683,459 @@ const leaves = {
     w.set(x, y, z, w.T.with(s, "distance", i), TELLS | SHOWS);
   },
 };
+function scaffoldFar(w, x, y, z) {
+  const b = w.get(x, y - 1, z);
+  if (w.isGround(y - 1) || b.name !== "scaffolding" && b.sturdy & bit(U)) return 0;
+  let i = b.name === "scaffolding" ? b.v.distance : 7;
+  for (const d of FLAT) { const n = w.get(x + DX[d], y, z + DZ[d]); if (n.name === "scaffolding") { i = Math.min(i, n.v.distance + 1); if (i === 1) break; } }
+  return i;
+}
 const scaffolding = {
   placed(w, s, x, y, z) { w.later(x, y, z, s.name, 1); },
   shape(w, s, x, y, z) { w.later(x, y, z, s.name, 1); return s; },
   tick(w, s, x, y, z) {
-    const b = w.get(x, y - 1, z);
-    let i = b.name === s.name ? b.v.distance : 7;
-    if (b.name !== s.name && b.sturdy & bit(U)) i = 0;
-    else for (const d of FLAT) { const n = w.get(x + DX[d], y, z + DZ[d]); if (n.name === s.name) { i = Math.min(i, n.v.distance + 1); if (i === 1) break; } }
-    if (i === 7) { if (s.v.distance === 7) w.unrun.add(K(x, y, z)); else w.breakAt(x, y, z, DEPTH, true); return; }
+    const b = w.get(x, y - 1, z), i = scaffoldFar(w, x, y, z);
+    if (i === 7) { if (s.v.distance === 7) letFall(w, w.T.with(w.T.with(s, "distance", 7), "bottom", b.name !== s.name), x, y, z); else w.breakAt(x, y, z, DEPTH, true); return; }
     const to = w.T.with(w.T.with(s, "distance", i), "bottom", i > 0 && b.name !== s.name);
     if (to !== s) w.set(x, y, z, to, TELLS | SHOWS);
   },
 };
-// sand and its like would fall as an entity, which isn't run: `unrun` notes where, and it stays
+// ----- blocks that fall -----
+// Sand, gravel, concrete powder, anvils, a dragon egg and scaffolding too far from its foot. One that's told of a change looks under it a
+// little later, and with nothing there it leaves its place as an entity: that falls, is pushed by pistons, thrown by slime and carried by
+// bubble columns and geysers, and where it comes to rest it's a block again, or an item when something else stands there (`unrun`
+// keeps where, items aren't run). Anvils never crack here: in the game that's left to chance.
+const HALF_WIDE = Math.fround(0.98) / 2, HIGH = Math.fround(0.98), EDGE = 1e-7, DRAG = Math.fround(0.98), NEAR = Math.fround(1e-5);
+// what fluid a block has in it: { lava, amount, falling, source }, null for none
+const FLUIDS = new Map();
+for (const lava of [false, true]) for (let i = 0; i < 16; i++) FLUIDS.set(lava + ":" + i, { lava, level: i, source: i === 0, falling: i > 7, amount: i === 0 || i > 7 ? 8 : 8 - i });
+function fluidOf(s) {
+  if (!s.fluid) return null;
+  if (s.name === "lava" || s.name === "water") return FLUIDS.get((s.name === "lava") + ":" + Math.min(8, s.v.level));
+  return FLUIDS.get("false:0");
+}
+const fluidBlock = (w, f) => f ? w.T.of(`${f.lava ? "lava" : "water"}[level=${f.level}]`) : w.AIR;
+const isFire = s => s.name === "fire" || s.name === "soul_fire";
+const isFree = (w, x, y, z) => { if (w.isGround(y)) return false; const s = w.get(x, y, z); return s.air || isFire(s) || s.name === "water" || s.name === "lava" || s.replace; };
+// may a block that lands take this one's place?
+const givesWay = s => s.replace && (s.name !== "snow" || s.v.layers === 1);
+const box = (x, y, z) => [x - HALF_WIDE, y, z - HALF_WIDE, x + HALF_WIDE, y + HIGH, z + HALF_WIDE];
+
+function letFall(w, s, x, y, z) {
+  w.set(x, y, z, fluidBlock(w, fluidOf(s)), TELLS | SHOWS);
+  if (s.p.waterlogged === "true") s = w.T.with(s, "waterlogged", false);
+  w.falling.push({ id: ++w.fell, s, x: x + 0.5, y, z: z + 0.5, vx: 0, vy: 0, vz: 0, ox: x + 0.5, oy: y, oz: z + 0.5, time: 0, ground: false, under: null, stuck: null, moves: [], pushed: null, dead: false });
+}
+
+// what a block is to something that falls, within its own place; pushing: the way a piston is moving it just now
+const FULL = [[0, 0, 0, 1, 1, 1]], TOP = [[0, 0.875, 0, 1, 1, 1]], FOOT = [[0, 0, 0, 1, 0.125, 1]];
+function boxesFor(w, s, x, y, z, e, pushing) {
+  if (s.moving) return moverBoxes(w, x, y, z, pushing);
+  if (s.name === "scaffolding") return e.y > y + 1 - NEAR ? TOP : s.v.distance && s.v.bottom && e.y > y - NEAR ? FOOT : [];
+  return s.name === "powder_snow" ? FULL : s.boxes;
+}
+// every box of the blocks an area touches: [box, x, y, z]
+function solids(w, a, e, pushing) {
+  const lo = a.slice(0, 3).map(v => Math.floor(v - EDGE) - 1), hi = a.slice(3).map(v => Math.floor(v + EDGE) + 1), out = [];
+  for (let z = lo[2]; z <= hi[2]; z++) for (let y = lo[1]; y <= hi[1]; y++) for (let x = lo[0]; x <= hi[0]; x++) {
+    const s = w.raw(x, y, z), ground = w.isGround(y);
+    if (s.air && !ground) continue;
+    const far = (x === lo[0] || x === hi[0]) + (y === lo[1] || y === hi[1]) + (z === lo[2] || z === hi[2]);
+    if (far > 2 || far === 2 && !s.moving) continue;
+    for (const b of ground ? FULL : boxesFor(w, s, x, y, z, e, pushing)) { const c = shifted(b, x, y, z); if (meet(c, a)) out.push([c, x, y, z]); }
+  }
+  return out;
+}
+const stretched = (b, m) => b.map((v, i) => v + (i < 3 ? Math.min(0, m[i]) : Math.max(0, m[i - 3])));
+const AXES_X = [1, 0, 2], AXES_Z = [1, 2, 0];
+const axesOf = m => Math.abs(m[0]) < Math.abs(m[2]) ? AXES_Z : AXES_X;
+// how far it gets: up or down first, then along the longer way
+function bumps(m, b, list) {
+  if (!list.length) return m;
+  const got = [0, 0, 0];
+  for (const a of axesOf(m)) {
+    let by = m[a]; if (!by) continue;
+    const at = b.map((v, i) => v + got[i % 3]), p = (a + 1) % 3, q = (a + 2) % 3;
+    for (const [c] of list) {
+      if (Math.abs(by) < EDGE) { by = 0; break; }
+      if (at[p + 3] - EDGE <= c[p] || at[p] + EDGE >= c[p + 3] || at[q + 3] - EDGE <= c[q] || at[q] + EDGE >= c[q + 3]) continue;
+      if (by > 0) { const d = c[a] - at[a + 3]; if (d >= -EDGE) by = Math.min(by, d); }
+      else { const d = c[a + 3] - at[a]; if (d <= EDGE) by = Math.max(by, d); }
+    }
+    got[a] = by;
+  }
+  return got;
+}
+// the block it stands on: of those just under it, the nearest to its middle
+function standsOn(w, e, moved) {
+  const under = m => {
+    const b = box(e.x + m[0], e.y, e.z + m[2]); b[4] = b[1]; b[1] -= 1e-6;
+    let best = null, least = Infinity;
+    for (const [, x, y, z] of solids(w, b, e, -1)) {
+      const d = (x + 0.5 - e.x) ** 2 + (y + 0.5 - e.y) ** 2 + (z + 0.5 - e.z) ** 2;
+      if (d < least || d === least && (y - best[1] || z - best[2] || x - best[0]) > 0) { least = d; best = [x, y, z]; }
+    }
+    return best;
+  };
+  return under([0, 0, 0]) || (moved && !e.hangs ? under([-moved[0], 0, -moved[2]]) : null);
+}
+function below(w, e, far) {
+  if (!e.under) return [Math.floor(e.x), Math.floor(e.y - far), Math.floor(e.z)];
+  const s = w.get(...e.under);
+  if (far <= 0.5 && isFence(s.name) || s.wall || /_fence_gate$/.test(s.name)) return e.under;
+  return [e.under[0], Math.floor(e.y - far), e.under[2]];
+}
+const BOUNCE = s => s.name === "slime_block" ? 1 : /_bed$/.test(s.name) ? 0.75 : 0, SLOW = s => s.name === "soul_sand" || s.name === "honey_block" ? Math.fround(0.4) : 1;
+function goes(w, e, m, pushing = -1) {
+  if (e.stuck) { if (pushing < 0) m = m.map((v, i) => v * e.stuck[i]); e.stuck = null; e.vx = e.vy = e.vz = 0; }
+  const b = box(e.x, e.y, e.z), got = m[0] || m[1] || m[2] ? bumps(m, b, solids(w, stretched(b, m), e, pushing)) : m;
+  const long = got[0] ** 2 + got[1] ** 2 + got[2] ** 2;
+  if (long > EDGE || m[0] ** 2 + m[1] ** 2 + m[2] ** 2 - long < EDGE) {
+    const from = [e.x, e.y, e.z];
+    e.x += got[0]; e.y += got[1]; e.z += got[2];
+    if (pushing < 0) e.moves.push([from, [e.x, e.y, e.z]]);
+  }
+  const hitX = Math.abs(m[0] - got[0]) >= NEAR, hitZ = Math.abs(m[2] - got[2]) >= NEAR, hitY = m[1] !== got[1];
+  e.ground = hitY && m[1] < 0;
+  if (e.ground) { e.under = standsOn(w, e, got); e.hangs = !e.under; } else { e.hangs = false; e.under = null; }
+  if (hitX) e.vx = 0;
+  if (hitZ) e.vz = 0;
+  if (hitY) {
+    const s = w.get(...below(w, e, Math.fround(0.2))), v = e.vy;
+    const up = !e.ground ? 0 : -v <= 0.04 || s.name === "honey_block" ? 0 : BOUNCE(s);
+    if (up > 0) { const part = got[1] / v; e.vy = (part * 0.04 - v) * (1 + part * (DRAG - 1)) * up; } else e.vy = 0;
+  }
+  const at = w.get(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)); let slow = SLOW(at);
+  if (slow === 1 && at.name !== "water" && at.name !== "bubble_column") slow = SLOW(w.get(...below(w, e, Math.fround(0.500001))));
+  e.vx *= slow; e.vz *= slow;
+}
+// what the blocks it's in or came through do to it, each of them once
+function feels(w, e, moves) {
+  if (e.ground) { const s = w.get(...below(w, e, Math.fround(0.2))), v = Math.abs(e.vy); if (s.name === "slime_block" && v < 0.1) { e.vx *= 0.4 + v * 0.2; e.vz *= 0.4 + v * 0.2; } }
+  const seen = new Set();
+  const look = (from, to) => {
+    const m = to.map((v, i) => v - from[i]), end = box(...to).map((v, i) => i < 3 ? v + NEAR : v - NEAR), far = Math.hypot(...m) > 0.9999900000002526, a = m[1] ? 1 : m[0] ? 0 : 2;
+    const all = stretched(end, m.map(v => -v)), lo = all.slice(0, 3).map(Math.floor), hi = all.slice(3).map(Math.floor), down = m[a] < 0;
+    for (let i = 0; i <= hi[a] - lo[a]; i++) {
+      const c = [0, 0, 0], p = (a + 1) % 3, q = (a + 2) % 3; c[a] = down ? hi[a] - i : lo[a] + i;
+      for (c[q] = lo[q]; c[q] <= hi[q]; c[q]++) for (c[p] = lo[p]; c[p] <= hi[p]; c[p]++) {
+        const k = K(...c), s = w.get(...c); if (seen.has(k) || !s.kind.inside || e.dead) continue;
+        if (s.kind.insideOf && !s.kind.insideOf(s).some(b => meet(shifted(b, ...c), all))) continue;
+        seen.add(k); s.kind.inside(w, s, ...c, e, far || meet(end, shifted(FULL[0], ...c)));
+      }
+    }
+  };
+  for (const [from, to] of moves) {
+    let at = from; const m = to.map((v, i) => v - from[i]);
+    if (!m[0] && !m[1] && !m[2]) { look(from, to); continue; }
+    for (const a of axesOf(m)) if (m[a]) { const next = at.slice(); next[a] += m[a]; look(at, next); at = next; }
+  }
+}
+// pushed by a piston; no more than half a block one way within a tick
+function pushedBy(w, e, d, by) {
+  const a = d < 2 ? 1 : d < 4 ? 2 : 0, from = [e.x, e.y, e.z], m = [0, 0, 0];
+  if (!e.pushed || e.pushed.time !== w.time) e.pushed = { time: w.time, by: [0, 0, 0] };
+  by *= DX[d] + DY[d] + DZ[d];
+  if (by * by > EDGE) { const was = e.pushed.by[a], to = Math.max(-0.51, Math.min(0.51, was + by)); e.pushed.by[a] = to; by = to - was; if (Math.abs(by) <= NEAR) return feels(w, e, [[from, from]]); }
+  m[a] = by;
+  goes(w, e, m, d);
+  feels(w, e, [[from, [e.x, e.y, e.z]]]);
+}
+// a moving piston's half block: what's in its way goes along; slime throws it, honey carries what stands on it
+const depthIn = (a, d, b) => { const i = d < 2 ? 1 : d < 4 ? 2 : 0; return DX[d] + DY[d] + DZ[d] > 0 ? a[i + 3] - b[i] : b[i + 3] - a[i]; };
+function moverPushes(w, f, d, step, s, ahead, at) {
+  const own = [f.x + DX[f.dir] * at, f.y + DY[f.dir] * at, f.z + DZ[f.dir] * at];
+  if (s.boxes.length) {
+    const round = s.boxes.map(b => shifted(b, ...own)).reduce((a, b) => a.map((v, i) => i < 3 ? Math.min(v, b[i]) : Math.max(v, b[i])));
+    const whole = round.slice(), n = [DX[d], DY[d], DZ[d]]; for (let i = 0; i < 3; i++) if (n[i] > 0) whole[i + 3] += step; else if (n[i] < 0) whole[i] -= step;
+    for (const e of w.falling.filter(e => !e.dead && meet(box(e.x, e.y, e.z), whole))) {
+      if (f.moved.name === "slime_block") { if (DX[d]) e.vx = DX[d]; else if (DY[d]) e.vy = DY[d]; else e.vz = DZ[d]; }
+      let by = 0; const b = box(e.x, e.y, e.z);
+      for (const a of ahead) if (meet(a, b)) { by = Math.max(by, depthIn(a, d, b)); if (by >= step) break; }
+      if (by <= 0) continue;
+      pushedBy(w, e, d, Math.min(by, step) + 0.01);
+      if (!f.extending && f.source) {
+        // drawn back into the piston's own place, it's put out again
+        const o = OPP[d], cell = shifted(FULL[0], f.x, f.y, f.z), now = box(e.x, e.y, e.z);
+        if (!meet(now, cell)) continue;
+        const both = now.map((v, i) => i < 3 ? Math.max(v, cell[i]) : Math.min(v, cell[i])), out = depthIn(cell, o, now) + 0.01;
+        if (Math.abs(out - depthIn(cell, o, both) - 0.01) < 0.01) pushedBy(w, e, o, Math.min(out, step) + 0.01);
+      }
+    }
+  }
+  if (f.moved.name === "honey_block" && d > 1) {
+    const top = f.moved.boxes.reduce((a, b) => Math.max(a, b[4]), 0), a = shifted([0, top, 0, 1, 1.5000010000000001, 1], ...own);
+    for (const e of w.falling.filter(e => !e.dead && meet(box(e.x, e.y, e.z), a) && e.ground &&
+      (e.under && K(...e.under) === f.k || e.x >= a[0] && e.x <= a[3] && e.z >= a[2] && e.z <= a[5]))) pushedBy(w, e, d, step);
+  }
+}
+
+// how many falling blocks reach into an area of a block's place
+const fallenIn = (w, a, x, y, z) => { let n = 0; if (w.falling.length) { const b = shifted(a, x, y, z); for (const e of w.falling) if (!e.dead && meet(box(e.x, e.y, e.z), b)) n++; } return n; };
+
+const isPowder = s => /_concrete_powder$/.test(s.name), wetHere = (w, x, y, z) => { const f = fluidOf(w.get(x, y, z)); return !!f && !f.lava; };
+// powder sets when water touches it anywhere but underneath, where only water it's in itself counts
+function powderSets(w, x, y, z) {
+  if (wetHere(w, x, y, z)) return true;
+  return ALL.some(d => d !== D && wetHere(w, x + DX[d], y + DY[d], z + DZ[d]) && !(w.get(x + DX[d], y + DY[d], z + DZ[d]).sturdy & bit(OPP[d])));
+}
+const concreteOf = (w, s) => w.T.of(s.name.replace("_powder", ""));
+function fallTick(w, e) {
+  e.time++; e.ox = e.x; e.oy = e.y; e.oz = e.z;
+  e.vy -= 0.04; e.moves = [];
+  goes(w, e, [e.vx, e.vy, e.vz]);
+  feels(w, e, e.moves.length ? e.moves : [[[e.ox, e.oy, e.oz], [e.x, e.y, e.z]]]);
+  let x = Math.floor(e.x), y = Math.floor(e.y), z = Math.floor(e.z);
+  const powder = isPowder(e.s); let wet = powder && wetHere(w, x, y, z);
+  if (powder && e.vx ** 2 + e.vy ** 2 + e.vz ** 2 > 1) {
+    // fast enough to go past water within a tick: the first water source on its way stops it
+    for (let i = Math.floor(e.oy), up = e.y > e.oy ? 1 : -1; up > 0 ? i <= y : i >= y; i += up) {
+      const s = w.get(x, i, z), f = fluidOf(s);
+      if (f && f.source && !f.lava) { y = i; wet = true; break; }
+      if (s.boxes.some(b => b[0] < e.x - x && b[3] > e.x - x && b[2] < e.z - z && b[5] > e.z - z)) break;
+    }
+  }
+  if (e.ground || wet) {
+    const s = w.get(x, y, z);
+    e.vx *= 0.7; e.vy *= -0.5; e.vz *= 0.7;
+    if (!s.moving) {
+      e.dead = true;
+      const free = isFree(w, x, y - 1, z) && !wet, stays = !free && (e.s.name !== "scaffolding" || scaffoldFar(w, x, y, z) < 7);
+      if (/^suspicious_/.test(e.s.name)) return;
+      if (givesWay(s) && stays) {
+        const f = fluidOf(s);
+        if ("waterlogged" in e.s.p && f && f.source && !f.lava) e.s = w.T.with(e.s, "waterlogged", true);
+        w.set(x, y, z, e.s, TELLS | SHOWS);
+        if (powder && (f && !f.lava || powderSets(w, x, y, z))) w.set(x, y, z, concreteOf(w, e.s), TELLS | SHOWS);
+      } else w.unrun.add(K(x, y, z));
+      return;
+    }
+  } else if (e.time > 600 || e.time > 100 && y < -2000) { e.dead = true; w.unrun.add(K(x, y, z)); return; }
+  e.vx *= DRAG; e.vy *= DRAG; e.vz *= DRAG;
+}
+const waits = s => s.name === "dragon_egg" ? 5 : 2;
 const falls = {
-  placed(w, s, x, y, z) { w.later(x, y, z, s.name, s.name === "dragon_egg" ? 5 : 2); },
-  shape(w, s, x, y, z) { w.later(x, y, z, s.name, s.name === "dragon_egg" ? 5 : 2); return s; },
-  tick(w, s, x, y, z) { const b = w.get(x, y - 1, z); if (b.air || b.replace || /fire$/.test(b.name) || b.name === "water" || b.name === "lava") w.unrun.add(K(x, y, z)); },
+  placed(w, s, x, y, z) { w.later(x, y, z, s.name, waits(s)); },
+  shape(w, s, x, y, z) { if (isPowder(s) && powderSets(w, x, y, z)) return concreteOf(w, s); w.later(x, y, z, s.name, waits(s)); return s; },
+  tick(w, s, x, y, z) { if (isFree(w, x, y - 1, z)) letFall(w, s, x, y, z); },
+};
+// what lies or grows on something and goes with it: carpets need any block, snow a full top, plants earth, torches a middle to stand on
+const EARTH = /^((coarse_|rooted_)?dirt|mud|muddy_mangrove_roots|(pale_)?moss_block|grass_block|podzol|mycelium|farmland)$/;
+const lies = holds => ({ shape(w, s, x, y, z) { return holds(w.get(x, y - 1, z)) ? s : w.AIR; } });
+const carpet = lies(b => !b.air), plant = lies(b => EARTH.test(b.name)), standing = lies(b => !!(b.center & bit(U)));
+const fullTop = b => b.boxes.some(a => a[4] >= 1 && a[0] <= 0 && a[2] <= 0 && a[3] >= 1 && a[5] >= 1);
+const snowLayer = lies(b => !/^(ice|barrier)$/.test(b.name) && (/^(honey_block|soul_sand|mud)$/.test(b.name) || fullTop(b) || b.name === "snow" && b.v.layers === 8));
+const PLANTS = /^(short_grass|fern|dandelion|golden_dandelion|torchflower|poppy|blue_orchid|allium|azure_bluet|(red|orange|white|pink)_tulip|oxeye_daisy|cornflower|lily_of_the_valley)$/;
+// what else does something to what falls through it
+const cobweb = { inside(w, s, x, y, z, e) { e.stuck = [0.25, Math.fround(0.05), 0.25]; } };
+const honey = {
+  insideOf: s => s.boxes,
+  inside(w, s, x, y, z, e) {
+    const v = e.vy / DRAG + 0.08, wide = 0.4375 + HALF_WIDE;
+    if (e.ground || e.y > y + 0.9375 - EDGE || v >= -0.08 || !(Math.abs(x + 0.5 - e.x) + EDGE > wide || Math.abs(z + 0.5 - e.z) + EDGE > wide)) return;
+    if (v < -0.13) { e.vx *= -0.05 / v; e.vz *= -0.05 / v; }
+    e.vy = (-0.05 - 0.08) * DRAG;
+  },
+};
+const snowdrift = { inside(w, s, x, y, z, e) { e.stuck = [Math.fround(0.9), 1.5, Math.fround(0.9)]; } };
+// ----- water and lava -----
+// A flow looks again some ticks after something near it changed: what isn't a source takes its height from beside and above it, runs dry
+// with nothing to feed it, then spreads, down first, else to the sides that reach a drop soonest. It washes small things away and
+// fills what can be waterlogged. Bubble columns stand over soul sand and magma, geysers push what's over potent sulfur.
+const WASHED = new RegExp("^((soul_)?fire|.*_sapling|mangrove_propagule|.*azalea|(dead_)?(tube|brain|bubble|fire|horn)_coral(_wall)?(_fan)?|flower_pot|potted_.*|.*_button|(white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_carpet|.*candle|.*rail|.*_skull|(zombie|player|creeper|dragon|piglin)_(wall_)?head|.*copper_golem_statue|water|lava|tall_seagrass|(redstone_|soul_|copper_)?(wall_)?torch|" +
+  "(attached_)?(pumpkin|melon)_stem|kelp(_plant)?|(weeping|twisting|cave)_vines(_plant)?|big_dripleaf(_stem)?|bamboo_sapling|cobweb|snow|end_rod|chorus_plant|chorus_flower|scaffolding|powder_snow|short_grass|fern|dead_bush|bush|short_dry_grass|tall_dry_grass|seagrass|(golden_)?dandelion|torchflower(_crop)?|poppy|blue_orchid|allium|azure_bluet|(red|orange|white|pink)_tulip|oxeye_daisy|cornflower|wither_rose|" +
+  "lily_of_the_valley|(brown|red)_mushroom|redstone_wire|wheat|lever|cactus_flower|vine|glow_lichen|resin_clump|nether_wart|tripwire(_hook)?|carrots|potatoes|light|sunflower|lilac|rose_bush|peony|tall_grass|large_fern|pitcher_crop|pitcher_plant|beetroots|sweet_berry_bush|(warped|crimson)_(fungus|roots)|nether_sprouts|spore_blossom|pink_petals|wildflowers|leaf_litter|small_dripleaf|hanging_roots|frogspawn|" +
+  "pale_hanging_moss|(open|closed)_eyeblossom|firefly_bush|repeater|comparator|lily_pad|cocoa|sea_pickle|(pale_)?moss_carpet|heavy_core|red_shrub|shelf_mushroom|straw_bed)$");
+const washes = new Map(), washed = s => { let r = washes.get(s.name); if (r === undefined) washes.set(s.name, r = s.air || WASHED.test(s.name)); return r; };
+const NO_FLUID = { lava: false, level: -1, source: false, falling: false, amount: 0 };
+const fluidIn = s => fluidOf(s) || NO_FLUID;
+const holdsWater = s => "waterlogged" in s.p || /^(tall_)?seagrass$|^kelp(_plant)?$/.test(s.name);
+const canHold = s => holdsWater(s) || washed(s);
+const canTake = (s, f) => !holdsWater(s) || "waterlogged" in s.p && !(s.p.type === "double") && f.source && !f.lava;
+const sameFluid = (f, lava) => f.amount > 0 && f.lava === lava;
+const isWhole = l => l.length === 1 && FULL[0].every((v, i) => l[0][i] === v);
+const boxesAt = (w, s, x, y, z) => s.moving ? moverBoxes(w, x, y, z) : s.boxes;
+// do the faces two blocks turn to each other leave a gap between them?
+const gaps = new Map();
+function letsBy(w, d, a, ax, ay, az, b, bx, by, bz) {
+  const A = boxesAt(w, a, ax, ay, az), B = boxesAt(w, b, bx, by, bz);
+  if (isWhole(A) || isWhole(B)) return false;
+  if (!A.length && !B.length) return true;
+  const id = a.moving || b.moving ? "" : a.key + d + b.key;
+  let r = id ? gaps.get(id) : undefined; if (r !== undefined) return r;
+  const i = d < 2 ? 1 : d < 4 ? 2 : 0, p = (i + 1) % 3, q = (i + 2) % 3, up = DX[d] + DY[d] + DZ[d] > 0;
+  const face = (up ? A : B).filter(c => Math.abs(c[i + 3] - 1) < EDGE).concat((up ? B : A).filter(c => Math.abs(c[i]) < EDGE));
+  const cuts = k => [...new Set([0, 1, ...face.flatMap(c => [c[k], c[k + 3]])])].filter(v => v >= 0 && v <= 1).sort((m, n) => m - n), ps = cuts(p), qs = cuts(q);
+  r = false;
+  for (let m = 1; m < ps.length && !r; m++) for (let n = 1; n < qs.length && !r; n++) {
+    const pm = (ps[m] + ps[m - 1]) / 2, qm = (qs[n] + qs[n - 1]) / 2;
+    r = !face.some(c => c[p] < pm && c[p + 3] > pm && c[q] < qm && c[q + 3] > qm);
+  }
+  if (id) gaps.set(id, r);
+  return r;
+}
+const dropOff = lava => lava ? 2 : 1, slopes = lava => lava ? 2 : 4, flowWait = lava => lava ? 30 : 5;
+const still = lava => FLUIDS.get(lava + ":0"), running = (lava, n) => FLUIDS.get(lava + ":" + (8 - n)), pouring = lava => FLUIDS.get(lava + ":8");
+// how a flow of this kind would stand at a place, by what's beside and above it
+function flowAt(w, lava, x, y, z, s) {
+  let most = 0, sources = 0;
+  for (const d of FLAT) {
+    const nx = x + DX[d], nz = z + DZ[d], n = w.get(nx, y, nz), f = fluidIn(n);
+    if (!sameFluid(f, lava) || !letsBy(w, d, s, x, y, z, n, nx, y, nz)) continue;
+    if (f.source) sources++;
+    most = Math.max(most, f.amount);
+  }
+  if (sources >= 2 && !lava) { const b = w.get(x, y - 1, z), f = fluidIn(b); if (b.firm || w.isGround(y - 1) || sameFluid(f, lava) && f.source) return still(lava); }
+  const a = w.get(x, y + 1, z);
+  if (sameFluid(fluidIn(a), lava) && letsBy(w, U, s, x, y, z, a, x, y + 1, z)) return pouring(lava);
+  const n = most - dropOff(lava);
+  return n > 0 ? running(lava, n) : NO_FLUID;
+}
+const groundOr = (w, x, y, z) => w.isGround(y) ? w.T.of("stone") : w.get(x, y, z);
+const mayPass = (w, lava, d, s, x, y, z, n, nx, ny, nz) => { const f = fluidIn(n); return !(sameFluid(f, lava) && f.source) && canHold(n) && letsBy(w, d, s, x, y, z, n, nx, ny, nz); };
+function isHole(w, lava, x, y, z) {
+  const s = w.get(x, y, z), b = groundOr(w, x, y - 1, z);
+  return letsBy(w, D, s, x, y, z, b, x, y - 1, z) && (sameFluid(fluidIn(b), lava) || canHold(b) && canTake(b, pouring(lava)));
+}
+// how many blocks further on the nearest drop is
+function slope(w, lava, x, y, z, far, from, s) {
+  let best = 1000;
+  for (const d of FLAT) {
+    if (d === from) continue;
+    const nx = x + DX[d], nz = z + DZ[d], n = w.get(nx, y, nz);
+    if (!mayPass(w, lava, d, s, x, y, z, n, nx, y, nz) || !canTake(n, pouring(lava))) continue;
+    if (isHole(w, lava, nx, y, nz)) return far;
+    if (far < slopes(lava)) best = Math.min(best, slope(w, lava, nx, y, nz, far + 1, OPP[d], n));
+  }
+  return best;
+}
+// may the fluid there make way for another?
+const yields = (w, f, to, d, x, y, z) => !f.amount || (f.lava ? !!to.amount && !to.lava && (sameFluid(fluidIn(w.get(x, y + 1, z)), true) || f.amount >= 4) : d === D && to.lava);
+function pour(w, lava, s, d, f, x, y, z) {
+  if (lava && d === D && sameFluid(fluidIn(s), false)) { if (s.name === "water") w.set(x, y, z, w.T.of("stone"), TELLS | SHOWS); return; }
+  if (holdsWater(s)) { fillWith(w, s, f, x, y, z); return; }
+  if (!s.air) w.breakAt(x, y, z, DEPTH, true);
+  w.set(x, y, z, fluidBlock(w, f), TELLS | SHOWS);
+}
+function fillWith(w, s, f, x, y, z) {
+  if (s.v.waterlogged !== false || !canTake(s, f)) return;
+  let to = w.T.with(s, "waterlogged", true);
+  if (/campfire$|candle$/.test(s.name)) to = w.T.with(to, "lit", false);
+  w.set(x, y, z, to, TELLS | SHOWS); w.flow(x, y, z, false);
+}
+function toSides(w, s, f, x, y, z) {
+  if ((f.falling ? 7 : f.amount - dropOff(f.lava)) <= 0) return;
+  let best = 1000, to = [];
+  for (const d of FLAT) {
+    const nx = x + DX[d], nz = z + DZ[d], n = w.get(nx, y, nz);
+    if (!mayPass(w, f.lava, d, s, x, y, z, n, nx, y, nz)) continue;
+    const g = flowAt(w, f.lava, nx, y, nz, n);
+    if (!canTake(n, g)) continue;
+    const far = isHole(w, f.lava, nx, y, nz) ? 0 : slope(w, f.lava, nx, y, nz, 1, OPP[d], n);
+    if (far < best) to = [];
+    if (far <= best) { if (yields(w, fluidIn(n), g, d, nx, y, nz)) to.push([d, g]); best = far; }
+  }
+  for (const [d, g] of to.sort((a, b) => a[0] - b[0])) pour(w, f.lava, w.get(x + DX[d], y, z + DZ[d]), d, g, x + DX[d], y, z + DZ[d]);
+}
+function flowTick(w, s, x, y, z, lava) {
+  let f = fluidIn(s); if (!sameFluid(f, lava)) return;
+  if (!f.source) {
+    const to = flowAt(w, lava, x, y, z, s); let wait = flowWait(lava);
+    const high = g => sameFluid(fluidIn(w.get(x, y + 1, z)), lava) ? 9 : g.amount;
+    if (lava && to.amount && !f.falling && !to.falling && high(to) > high(f) && w.rand.nextInt(4) !== 0) wait *= 4;
+    if (!to.amount) { f = to; s = w.AIR; w.set(x, y, z, s, TELLS | SHOWS); }
+    else if (to !== f) { f = to; s = fluidBlock(w, f); w.set(x, y, z, s, TELLS | SHOWS); w.flow(x, y, z, lava, wait); }
+  }
+  if (!f.amount) return;
+  const b = groundOr(w, x, y - 1, z), g = fluidIn(b);
+  if (mayPass(w, lava, D, s, x, y, z, b, x, y - 1, z)) {
+    const to = flowAt(w, lava, x, y - 1, z, b);
+    if (yields(w, g, to, D, x, y - 1, z) && canTake(b, to)) {
+      pour(w, lava, b, D, to, x, y - 1, z);
+      if (FLAT.filter(d => { const n = fluidIn(w.get(x + DX[d], y, z + DZ[d])); return sameFluid(n, lava) && n.source; }).length >= 3) toSides(w, s, f, x, y, z);
+      return;
+    }
+  }
+  if (f.source || !(letsBy(w, D, s, x, y, z, b, x, y - 1, z) && (sameFluid(g, lava) || canHold(b) && canTake(b, pouring(lava))))) toSides(w, s, f, x, y, z);
+}
+// lava that water touches from above or beside turns to stone, water beside blue ice freezes: false when it has
+function staysFluid(w, s, x, y, z) {
+  if (s.name === "lava") {
+    const soul = w.get(x, y - 1, z).name === "soul_soil";
+    for (const d of [U, N, S, W, E]) {
+      const n = w.get(x + DX[d], y + DY[d], z + DZ[d]);
+      const to = sameFluid(fluidIn(n), false) ? fluidIn(s).source ? "obsidian" : "cobblestone" : soul && n.name === "blue_ice" ? "basalt" : null;
+      if (to) { w.set(x, y, z, w.T.of(to), TELLS | SHOWS); return false; }
+    }
+  } else for (const d of FLAT) if (w.get(x + DX[d], y, z + DZ[d]).name === "blue_ice") { w.set(x, y, z, w.T.of("brittle_ice"), TELLS | SHOWS); return false; }
+  return true;
+}
+const LIFTS = b => b.name === "soul_sand" || b.name === "magma_block";
+const mayBubble = s => s.name === "bubble_column" || s.name === "water" && fluidIn(s).source;
+const fluidKind = {
+  placed(w, s, x, y, z) { fluidKind.heard(w, s, x, y, z); },
+  heard(w, s, x, y, z) {
+    if (staysFluid(w, s, x, y, z)) w.flow(x, y, z, s.name === "lava");
+    if (s.name === "water" && fluidIn(s).source && LIFTS(w.get(x, y - 1, z))) w.later(x, y, z, s.name, 20);
+  },
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if (fluidIn(s).source || fluidIn(ns).source) w.flow(x, y, z, s.name === "lava");
+    if (d === D && s.name === "water" && fluidIn(s).source && LIFTS(ns)) w.later(x, y, z, s.name, 20);
+    return s;
+  },
+  tick(w, s, x, y, z) { if (mayBubble(s)) columnUp(w, x, y, z); },
+};
+// a bubble column takes the water over it, or gives it back, as far up as there are water sources
+function columnUp(w, x, y, z) {
+  const s = w.get(x, y, z), b = w.get(x, y - 1, z); if (!mayBubble(s)) return;
+  const to = b.name === "bubble_column" ? b : LIFTS(b) ? w.T.of(`bubble_column[drag=${b.name === "magma_block"}]`) : s.name === "bubble_column" ? w.T.of("water") : s;
+  w.set(x, y, z, to, SHOWS);
+  for (let i = y + 1; mayBubble(w.get(x, i, z)); i++) if (!w.set(x, i, z, to, SHOWS)) return;
+}
+const bubbles = {
+  tick(w, s, x, y, z) { columnUp(w, x, y, z); },
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    w.flow(x, y, z, false);
+    const b = w.get(x, y - 1, z);
+    if (!(b.name === "bubble_column" || LIFTS(b)) || d === D || d === U && ns.name !== "bubble_column" && mayBubble(ns)) w.later(x, y, z, s.name, 5);
+    return s;
+  },
+  inside(w, s, x, y, z, e, now) {
+    if (!now) return;
+    const up = w.get(x, y + 1, z), top = !up.boxes.length && !up.moving && !up.fluid;
+    e.vy = s.v.drag ? Math.max(top ? -0.9 : -0.3, e.vy - 0.03) : Math.min(top ? 1.8 : 0.7, e.vy + (top ? 0.1 : 0.06));
+  },
+};
+// potent sulfur under water: over lava its geyser never stops, over magma it comes and goes by the world's seed, which isn't run
+const letsGas = (w, s, x, y, z, under) => s.air || s.name === "water" || (s.name === "scaffolding" ? !(under > y + 1 - NEAR) && !(s.v.distance && s.v.bottom && under > y - NEAR) : !boxesAt(w, s, x, y, z).length);
+const geyser = {
+  shape(w, s, x, y, z) {
+    const f = fluidIn(w.get(x, y + 1, z)), b = w.get(x, y - 1, z), g = fluidIn(b);
+    if (!f.source || f.lava) return w.T.with(s, "potent_sulfur_state", "dry");
+    if (b.name === "lava" && g.source) return w.T.with(s, "potent_sulfur_state", "continuous");
+    if (b.name === "magma_block") { w.unrun.add(K(x, y, z)); return s.v.potent_sulfur_state === "erupting" ? s : w.T.with(s, "potent_sulfur_state", "dormant"); }
+    return w.T.with(s, "potent_sulfur_state", "wet");
+  },
+  entity: () => ({}), more: () => undefined,
+  turns: s => /^(erupting|continuous)$/.test(s.v.potent_sulfur_state),
+  turn(w, f) {
+    const { x, y, z } = f; let gas = y + 1, tall = 0;
+    if (!w.falling.length) return;
+    for (;; gas++) {
+      if (gas > y + 5) return;
+      const s = w.get(x, gas, z), g = fluidIn(s), open = letsGas(w, s, x, gas, z, y);
+      if (g.source && !g.lava ? !(s.name === "water" || open) : true) { if (s.air || open) break; return; }
+    }
+    const deep = gas - y - 1;
+    while (tall < 6 * deep && letsGas(w, w.get(x, y + 1 + tall, z), x, y + 1 + tall, z, y)) tall++;
+    const a = [x, y + 1, z, x + 1, y + 1 + Math.max(1, tall), z + 1];
+    for (const e of w.falling) if (!e.dead && meet(box(e.x, e.y, e.z), a) && e.vy < Math.fround(0.3) + deep * 0.1) e.vy += Math.fround(0.2);
+  },
 };
 
+
 const KINDS = {
+  snow: snowLayer, torch: standing, soul_torch: standing, copper_torch: standing, moss_carpet: carpet, cobweb, honey_block: honey, powder_snow: snowdrift, bubble_column: bubbles, water: fluidKind, lava: fluidKind, potent_sulfur: geyser,
   target, scaffolding, tripwire: strand, tripwire_hook: hook,
   rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
   ...READS,
@@ -2631,7 +3150,7 @@ function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
     /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf :
     /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /_wall$/.test(name) ? wall : /leaves$/.test(name) ? leaves :
-    /^(suspicious_)?(red_)?sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$/.test(name) ? falls : PLAIN);
+    /^(suspicious_)?(red_)?sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$/.test(name) ? falls : /_carpet$/.test(name) && name !== "pale_moss_carpet" ? carpet : PLANTS.test(name) ? plant : PLAIN);
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file

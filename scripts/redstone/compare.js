@@ -20,7 +20,10 @@ const F = require("./facts");
 const canon = s => { try { return F.canon(s); } catch { return s; } };
 // item frames share a place with a block, so what stands there decides too
 const byPos = (p, q) => p[1] - q[1] || p[2] - q[2] || p[0] - q[0] || isFrame(p[3]) - isFrame(q[3]) || (isFrame(p[3]) && (p[3] < q[3] ? -1 : p[3] > q[3] ? 1 : 0));
-const isFrame = s => /^(glow_)?item_frame\b/.test(s) ? 1 : 0;
+const isFrame = s => /^(glow_)?item_frame\b/.test(s) ? 1 : s[0] === "*" ? 2 : 0;
+// a block in the air, listed with the changes at every tick: "*sand 0.5,3.94,0.5 0,-0.0392,0", where it is and how fast it goes
+const fine = v => (Math.round(v * 1e4) / 1e4 || 0);
+const inAir = f => [...f.slice(0, 3).map(v => Math.floor(fine(v))), `*${canon(f[3])} ${f.slice(0, 3).map(fine)} ${f.slice(4, 7).map(fine)}`];
 // what a moving piston carries is a block state too
 const more = m => typeof m === "string" && m[0] === "~" ? m.replace(/^~([^~]*)~/, (_, s) => "~" + canon(s) + "~") : m;
 const tidyAll = cells => cells.map(c => c.length > 4 ? [c[0], c[1], c[2], canon(c[3]), more(c[4])] : [c[0], c[1], c[2], canon(c[3])]).sort(byPos);
@@ -60,7 +63,7 @@ async function trace(m, script) {
       else if (s.tick) {
         const T = await m.tick(s.tick);
         if (!Array.isArray(T) || T.length !== s.tick) throw new Error(`tick(${s.tick}) gave ${Array.isArray(T) ? T.length : typeof T} ticks`);
-        T.forEach((t, i) => out.push({ step, tick: i + 1, waiting: t.waiting, changed: tidy(t.changed) }));
+        T.forEach((t, i) => out.push({ step, tick: i + 1, waiting: t.waiting, changed: tidy(t.changed.concat((t.falling || []).map(inAir))) }));
       } else throw new Error("unknown step " + JSON.stringify(s));
     }
   } catch (e) { out.push({ step, tick, error: String(e && e.message || e), kind: errKind(e) }); }

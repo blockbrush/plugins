@@ -43,17 +43,23 @@ function stand(build, held) {
     await quiet();
     await P.fire("panel.pressed", { id: "play" });
     const sim = core.open(); sim.load(blocks, "raw"); sim.settle();
+    sim.ground = blocks.reduce((m, b) => Math.min(m, b[1]), Infinity);   // the tester has ground under the build
     let wrong = "";
     const check = where => {
+      // blocks in the air are drawn off their place, each where the simulator has it to a sixteenth
+      const air = sim.flying(); let drawn = 0;
+      const flies = (k, l) => { const c = k.split(",").map(Number); return air.some(f => "minecraft:" + f[3] === l.name && [f[0] - 0.5, f[1], f[2] - 0.5].every((v, i) => Math.abs(c[i] + l.shift[i] - v) < 0.04)); };
       const want = new Map(sim.all().map(b => [at(b[0], b[1], b[2]), b]));
       for (const k of new Set([...want.keys(), ...build.keys(), ...P.look.keys()])) {
         const w = want.get(k), l = P.look.get(k), have = l === undefined ? build.get(k) || "air" : l;
         if (w && w[3].startsWith("moving_piston")) { const carries = w[4].split("~")[1].split("[")[0]; if (bare(have.name || have).split("[")[0] !== carries) wrong = `${where}, ${k}: shows ${JSON.stringify(have)}, moving there is ${w[4]}`; }
+        else if (have.shift && flies(k, have)) { drawn++; continue; }
         else if (have.shift && /^minecraft:piston_head/.test(have.name) && !w) continue;
         else if ((have.name ? JSON.stringify(have) : bare(have)) !== (w ? w[3] : "air")) wrong = `${where}, ${k}: shows ${JSON.stringify(have)}, it's ${w ? w[3] : "air"}`;
         if (wrong) return false;
       }
-      return true;
+      if (drawn !== air.length) wrong = `${where}: ${drawn} of ${air.length} blocks in the air shown`;
+      return !wrong;
     };
     let ok = check("at the start"), stopped = false, i = 0;
     for (const st of c.script.steps) {

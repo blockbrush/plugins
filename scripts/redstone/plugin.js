@@ -16,6 +16,7 @@ function tester(CORE, FACTS) {
 
   let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
+  let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
   let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", missing = new Map(), marks0 = "";
 
   // ---------- reading the build ----------
@@ -91,7 +92,8 @@ function tester(CORE, FACTS) {
     for (const [k, s] of base) if (STILL.test(s)) { const name = s.split("[")[0]; missed("still " + name, name, words(name) + " does nothing here", k); }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
-    sim = CORE.open({ facts: FACTS });
+    sim = CORE.open({ facts: FACTS }); falling = new Map();
+    sim.ground = lo[1];   // what falls stops on the ground the build stands on
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
     sim.settle();
     absorb(sim.changed());
@@ -118,13 +120,32 @@ function tester(CORE, FACTS) {
       for (const f of [was, now]) if (f && f.own && !f.out) for (const n of [1, 2]) dirty.add(keyOf(x + n * f.d[0], y + n * f.d[1], z + n * f.d[2]));
       for (let i = 0, c = [x, y, z]; i < 3; i++) if (c[i] < begin.lo[i] - FAR || c[i] > begin.hi[i] + FAR) tooFar = true;
       if (sim && text === "air" && !base.has(k)) continue;
-      if (sim && was === undefined && !now) for (const d of SIX) if (/^(water|lava)\b/.test(sim.raw(x + d[0], y + d[1], z + d[2]).name)) { missed("fluid", "water", "Water and lava stay where they are", k); break; }
     }
   }
   function step() {
-    absorb(sim.tick(1)[0].changed);
+    const now = sim.tick(1)[0];
+    absorb(now.changed); drop(now.falling);
     ticks++;
     notRun();
+  }
+  // A block in the air is drawn from the place it's in, or from one near it when something stands there already
+  function drop(list) {
+    if (!list.length && !falling.size) return;
+    for (const k of falling.keys()) dirty.add(k);
+    falling = new Map();
+    for (const [x, y, z, text] of list) {
+      const at = [Math.floor(x), Math.floor(y + 0.001), Math.floor(z)];
+      for (let i = 0, c = at; i < 3; i++) if (c[i] < begin.lo[i] - FAR || c[i] > begin.hi[i] + FAR) tooFar = true;
+      let to = null;
+      for (const over of [/^$/, /^(water|lava|bubble_column)$/]) for (const up of [0, 1, -1]) {
+        const s = to ? null : sim.raw(at[0], at[1] + up, at[2]), k = keyOf(at[0], at[1] + up, at[2]);
+        if (s && !moving.has(k) && !falling.has(k) && (s.air || over.test(s.name))) to = [k, up];
+      }
+      if (!to) continue;
+      const near = v => Math.round(v * 16) / 16;
+      falling.set(to[0], { name: "minecraft:" + text, shift: [near(x - 0.5 - at[0]), near(y - at[1] - to[1]), near(z - 0.5 - at[2])] });
+      dirty.add(to[0]);
+    }
   }
   // what the game would do from here and this doesn't: once for each place
   const seenLost = () => (notRun.seen || (notRun.seen = new Set()));
@@ -143,7 +164,7 @@ function tester(CORE, FACTS) {
       const name = sim.raw(x, y, z).name;
       if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
       else if (/^(dispenser|dropper|crafter)$/.test(name)) missed("throw", name, "What it throws out isn't followed", k);
-      else if (/sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$|^scaffolding$/.test(name)) missed("fall", name, "Falling blocks stay where they are", k);
+      else if (name === "potent_sulfur") missed("geyser", name, "A geyser over magma comes and goes by chance, so it isn't run", k);
       else missed("drop", "air", "Items from broken blocks aren't followed", k);
     }
   }
@@ -173,6 +194,7 @@ function tester(CORE, FACTS) {
   function seen(k) {
     const [x, y, z] = cellOf(k), f = moving.get(k), s = sim.raw(x, y, z);
     if (f && f.own && !f.out) return moved(f.n < 2 ? f.carries.replace("extended=false", "extended=true") : f.carries, f.d, 0);
+    if (falling.has(k)) return falling.get(k);
     if (f) return moved(f.carries, f.d, f.out ? f.n / 2 - 1 : 1 - f.n / 2);
     if (s.air) {
       const h = head(x, y, z);

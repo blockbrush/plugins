@@ -64,7 +64,7 @@ async function open() {
     all: async () => (await say("all")).map(cell),
     async tick(n = 1) {
       const out = [];
-      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [] }); else out[out.length - 1].changed.push(cell(l));
+      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [] }); else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
       return out;
     },
     // every block of the game with its properties, default and facts per state, as Lab.java's "facts" prints them
