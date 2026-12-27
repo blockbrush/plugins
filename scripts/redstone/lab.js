@@ -1,6 +1,8 @@
 // The real game as a function: put a circuit in, step it, get back what changed at every tick.
 //   const lab = await require("./lab").open();
 //   await lab.load([[x, y, z, "lever[face=floor]"], ...]);  await lab.use(x, y, z);  const ticks = await lab.tick(20);
+// A block may have a fifth part, what a container holds: [[slot, "iron_ingot", count], ...]. Cells come back the same way, a
+// container's with what it holds ("{0:iron_ingot:3}", "{}" when empty), a comparator's with its output ("=7").
 // Needs a folder with Mojang's server.jar, started once, and an eula.txt its owner has accepted: REDSTONE_SERVER, else
 // ~/Documents/Projects/redstone-server. Nothing from it belongs in this repository.
 const { spawn, execFileSync } = require("child_process"), fs = require("fs"), os = require("os"), path = require("path");
@@ -30,7 +32,8 @@ async function open() {
     }
   });
   const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no }); p.stdin.write(s + "\n"); });
-  const cell = l => { const a = l.split(" "); return [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; };
+  const cell = l => { const a = l.split(" "), c = [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; if (a[5] !== undefined) c.push(a[5]); return c; };
+  const held = items => items && items.length ? items.map(([slot, id, n]) => `${slot}:${String(id).replace(/^minecraft:/, "")}:${n}`).join(",") : "-";
   const version = await started;
   return {
     version, say,
@@ -40,11 +43,15 @@ async function open() {
       const pts = [...blocks, ...room];
       if (!pts.length) throw new Error("load needs at least one block or room position");
       const lo = [0, 1, 2].map(i => Math.min(...pts.map(b => b[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...pts.map(b => b[i])) + 2);
-      const jobs = [say(["box", ...lo, ...hi].join(" ")), ...blocks.map(b => say(["raw", ...b].join(" ")))];
+      const jobs = [say(["box", ...lo, ...hi].join(" ")), say("seed " + this.seed), ...blocks.map(b => say(["raw", ...b.slice(0, 4)].join(" "))),
+        ...blocks.filter(b => b[4]).map(b => say(["fill", ...b.slice(0, 3), held(b[4])].join(" ")))];
       if (mode === "wake") jobs.push(say("wake"));
       await Promise.all(jobs); return this.all();
     },
+    // the first tick after a load starts the level's random numbers from seed, the next from seed + 1...: the core does the same
+    seed: 1,
     use: (x, y, z) => say(`use ${x} ${y} ${z}`), put: (x, y, z, s) => say(`put ${x} ${y} ${z} ${s}`),
+    fill: (x, y, z, items) => say(`fill ${x} ${y} ${z} ${held(items)}`),
     all: async () => (await say("all")).map(cell),
     async tick(n = 1) {
       const out = [];
@@ -60,6 +67,7 @@ async function open() {
         else if (a[0] === "p") b.props.push([a[1], a[2].split(",")]);
         else if (a[0] === "d") b.def = a[1] === "-" ? [] : a[1].split(",");
         else if (a[0] === "s") b.states.push([a[1] === "-" ? [] : a[1].split(","), a.slice(2).map(x => isNaN(x) ? x : Number(x))]);
+        else if (a[0] === "i") (out.stacks || (out.stacks = {}))[a[1]] = +a[2];
       }
       return out;
     },

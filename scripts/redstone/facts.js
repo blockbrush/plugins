@@ -4,7 +4,8 @@
 //   { version: "26.4.1",
 //     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument"],
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
-//     blocks: { name: { p, d, by, f } } }          name without "minecraft:"
+//     blocks: { name: { p, d, by, f } },           name without "minecraft:"
+//     stacks: { item: n } }                        every item, with how many of it one slot holds
 //   p   { prop: [values...] }: the block's properties, names alphabetical, values in the game's order; left out when it has none
 //   d   [values...]: the default state's value of each property, in p's order
 //   f   a number: every state has kinds[f]; or, with by, a flat table of kind numbers
@@ -64,4 +65,10 @@ function facts(name, p = {}) {
   return Object.fromEntries(d.keys.map((key, i) => [key, d.kinds[k][i]]));
 }
 function names() { return Object.keys(data().blocks); }
-module.exports = { use, parse, str, canon, facts, props, defaults, names };
+// how many of an item one slot holds; throws for an item the game hasn't got
+function stack(item) {
+  const n = String(item).replace(/^minecraft:/, ""), s = data().stacks || {};
+  if (!Object.prototype.hasOwnProperty.call(s, n)) throw new Error(`unknown item "${item}"`);
+  return s[n];
+}
+module.exports = { use, parse, str, canon, facts, props, defaults, names, stack };

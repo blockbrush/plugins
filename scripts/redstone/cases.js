@@ -73,6 +73,48 @@ add("the block behind a lever taken", [...floor(3), [0, Y, 0, "stone"], [1, Y, 0
 add("the block behind a button taken", [...floor(3), [0, Y, 0, "stone"], [1, Y, 0, "stone_button[face=wall,facing=east]"], [2, Y, 0, "redstone_lamp"]], [{ use: [1, Y, 0] }, { tick: 3 }, { put: [0, Y, 0, "air"] }, { tick: 10 }], "wake");
 add("the block under dust taken", [...floor(4), [0, Y, 0, "lever[face=floor,powered=true]"], [1, Y, 0, EW], [2, Y, 0, EW], [3, Y, 0, "redstone_lamp"]], [{ tick: 4 }, { put: [1, Y - 1, 0, "air"] }, { tick: 8 }], "wake");
 add("the block under a repeater taken", [...floor(3), [0, Y, 0, "lever[face=floor,powered=true]"], [1, Y, 0, "repeater[facing=west]"], [2, Y, 0, "redstone_lamp"]], [{ tick: 6 }, { put: [1, Y - 1, 0, "air"] }, { tick: 8 }], "wake");
+// containers, hoppers, droppers, comparators reading them
+const I = (...l) => l; // what a container holds: [slot, item, count]...
+add("a hopper from a chest into a barrel, read by a comparator", [...floor(3), [0, Y + 2, 0, "chest", I([0, "iron_ingot", 3], [5, "oak_sign", 2])], [0, Y + 1, 0, "hopper"],
+  [1, Y + 1, 0, "stone"], [0, Y, 0, "hopper[facing=east]"], [1, Y, 0, "barrel"], [2, Y, 0, "comparator[facing=west]"], [3, Y, 0, EW], [3, Y - 1, 0, "stone"]], [{ tick: 60 }]);
+add("a chain of hoppers, each a tick behind", [...floor(5), [0, Y, 0, "hopper[facing=east]", I([0, "cobblestone", 10])], [1, Y, 0, "hopper[facing=east]"], [2, Y, 0, "hopper[facing=east]"],
+  [3, Y, 0, "hopper[facing=east]"], [4, Y, 0, "chest"]], [{ tick: 80 }]);
+add("a chain of hoppers made back to front", [...floor(5), [4, Y, 0, "chest"], [3, Y, 0, "hopper[facing=east]"], [2, Y, 0, "hopper[facing=east]"], [1, Y, 0, "hopper[facing=east]"],
+  [0, Y, 0, "hopper[facing=east]", I([0, "cobblestone", 10], [2, "oak_sign", 3])]], [{ tick: 80 }]);
+add("a hopper locked by a lever and let go", [...floor(4), [0, Y, 0, "hopper[facing=east]", I([0, "redstone", 6])], [1, Y, 0, "hopper[facing=east]"], [2, Y, 0, "barrel"], [0, Y, 1, "lever[face=floor]"],
+  [1, Y, -1, "lever[face=floor]"]], [{ use: [0, Y, 1] }, { tick: 20 }, { use: [1, Y, -1] }, { tick: 10 }, { use: [0, Y, 1] }, { tick: 30 }, { use: [1, Y, -1] }, { tick: 40 }], "wake");
+add("a dropper into the open", [...floor(3), [0, Y, 0, "dropper[facing=east]", I([0, "iron_ingot", 2], [4, "stone", 1])], [0, Y + 1, 0, "lever[face=floor]"], [1, Y, 1, "comparator[facing=north]"]],
+  [{ use: [0, Y + 1, 0] }, { tick: 6 }, { use: [0, Y + 1, 0] }, { tick: 2 }, { use: [0, Y + 1, 0] }, { tick: 6 }, { use: [0, Y + 1, 0] }, { tick: 2 }, { use: [0, Y + 1, 0] }, { tick: 6 }]);
+add("a comparator reads a chest through a block", [...floor(4), [0, Y, 0, "chest", I([0, "stone", 64], [1, "stone", 64], [2, "stone", 30])], [1, Y, 0, "stone"], [2, Y, 0, "comparator[facing=west]"], [3, Y, 0, "redstone_lamp"],
+  [0, Y + 2, 0, "hopper[facing=down]", I([0, "stone", 64], [1, "stone", 64])], [0, Y + 1, 0, "glass"]], [{ put: [0, Y + 1, 0, "hopper"] }, { tick: 80 }]);
+add("a chest with a block on it reads as empty", [...floor(3), [0, Y, 0, "chest", I([0, "iron_ingot", 40])], [1, Y, 0, "comparator[facing=west]"], [2, Y, 0, "redstone_lamp"]],
+  [{ put: [-1, Y, 0, "lever[face=floor]"] }, { tick: 4 }, { put: [0, Y + 1, 0, "stone"] }, { put: [-1, Y, 0, "air"] }, { tick: 6 }, { put: [0, Y + 1, 0, "glass"] }, { put: [-1, Y, 0, "lever[face=floor]"] }, { tick: 6 }]);
+add("a double chest filled from one end, read from the other", [...floor(3, 3), [0, Y, 0, "chest[facing=south,type=right]"], [1, Y, 0, "chest[facing=south,type=left]"], [0, Y + 1, 0, "hopper", I([0, "oak_sign", 16], [1, "cake", 1], [2, "stone", 64])],
+  [0, Y + 2, 0, "barrel", I([0, "oak_sign", 16], [3, "cake", 1], [8, "cake", 1])], [1, Y, 1, "comparator[facing=north]"], [1, Y, 2, "redstone_lamp"]], [{ tick: 100 }]);
+add("a double chest comes apart", [...floor(3, 3), [0, Y, 0, "chest[facing=south,type=right]", I([0, "stone", 64])], [1, Y, 0, "chest[facing=south,type=left]", I([0, "stone", 64])], [1, Y, 1, "comparator[facing=north]"], [1, Y, 2, "redstone_lamp"]],
+  [{ tick: 4 }, { put: [0, Y, 0, "stone"] }, { tick: 6 }], "wake");
+for (const seed of [1, 2, 3]) {
+  add(`a dropper into a chest, by chance from three slots (${seed})`, [...floor(4), [0, Y, 0, "dropper[facing=east]", I([0, "iron_ingot", 5], [3, "cobblestone", 5], [7, "oak_sign", 5])], [1, Y, 0, "chest"], [-1, Y, 0, "stone"], [-2, Y, 0, "stone_button[face=wall,facing=west]"]],
+    [...Array(6)].flatMap((_, i) => [{ use: [-2, Y, 0] }, { tick: 22 + i }]));
+  cases[cases.length - 1].script.rand = seed * 1000;
+}
+// an item sorter: the filter hopper holds 88 iron and three odd items, so a comparator reads 4 and only iron fits;
+// the 89th makes it 5, which reaches the torch's block over five dust and lets the hopper under it take one
+add("an item sorter", [[0, Y + 3, 0, "barrel", I([0, "cobblestone", 9], [1, "iron_ingot", 6], [2, "cobblestone", 3], [5, "iron_ingot", 4])],
+  [0, Y + 2, 0, "hopper[facing=east]"], [1, Y + 2, 0, "hopper[facing=east]"], [2, Y + 2, 0, "barrel"],
+  [0, Y + 1, 0, "hopper[facing=west]", I([0, "iron_ingot", 64], [1, "iron_ingot", 24], [2, "stick", 1], [3, "string", 1], [4, "flint", 1])],
+  [0, Y, -1, "stone"], [0, Y + 1, -1, "comparator[facing=south]"],
+  [0, Y, -2, "stone"], [-1, Y, -2, "stone"], [-2, Y, -2, "stone"], [-2, Y, -1, "stone"], [-2, Y, 0, "stone"],
+  [0, Y + 1, -2, "redstone_wire"], [-1, Y + 1, -2, "redstone_wire"], [-2, Y + 1, -2, "redstone_wire"], [-2, Y + 1, -1, "redstone_wire"], [-2, Y + 1, 0, "redstone_wire"],
+  [-1, Y, 0, "redstone_wall_torch[facing=east]"], [0, Y, 0, "hopper[facing=south]"], [0, Y, 1, "chest"], [0, Y - 1, 1, "stone"]], [{ tick: 400 }], "put");
+add("a dropper into a hopper waits 8", [...floor(4), [0, Y, 0, "dropper[facing=east]", I([0, "iron_ingot", 5])], [1, Y, 0, "hopper[facing=east]"], [2, Y, 0, "hopper[facing=east]"], [3, Y, 0, "barrel"], [0, Y + 1, 0, "lever[face=floor]"]],
+  [{ use: [0, Y + 1, 0] }, { tick: 12 }, { use: [0, Y + 1, 0] }, { tick: 2 }, { use: [0, Y + 1, 0] }, { tick: 30 }]);
+add("a dropper into a full chest keeps its item", [...floor(3), [0, Y, 0, "dropper[facing=east]", I([0, "iron_ingot", 5])], [1, Y, 0, "hopper", I([0, "stone", 64], [1, "stone", 64], [2, "stone", 64], [3, "stone", 64], [4, "stone", 64])], [1, Y - 1, 0, "stone"],
+  [0, Y + 1, 0, "lever[face=floor]"], [2, Y, 0, "comparator[facing=west]"], [2, Y + 1, 0, "comparator[facing=west]"]], [{ use: [0, Y + 1, 0] }, { tick: 10 }]);
+add("a hopper into a shulker box and out of it", [...floor(3), [0, Y + 1, 0, "hopper[facing=down]", I([0, "red_shulker_box", 1], [1, "iron_ingot", 3])], [0, Y, 0, "shulker_box"], [0, Y - 1, 0, "hopper[facing=east]"], [1, Y - 1, 0, "barrel"]], [{ tick: 60 }]);
+// a hopper clock: two hoppers passing a stack back and forth, each locked while the other's comparator sees anything
+add("a hopper clock", [...floor(2, 4), [0, Y, 0, "hopper[facing=south]", I([0, "cobblestone", 3])], [0, Y, 1, "hopper[facing=north]"], [1, Y, 0, "comparator[facing=west]"], [1, Y, 1, "comparator[facing=west]"],
+  [2, Y, 0, "redstone_wire"], [2, Y, 1, "redstone_wire"], [2, Y - 1, 0, "stone"], [2, Y - 1, 1, "stone"]], [{ tick: 120 }], "wake");
 // the same circuits elsewhere: the order dust updates in depends on the place
 const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name); const s = c.script, mv = p => [p[0] + dx, p[1] + dy, p[2] + dz, ...p.slice(3)];
   cases.push({ name: `${name}, at ${dx} ${Y + dy} ${dz}`, script: { mode: s.mode, blocks: s.blocks.map(mv), steps: s.steps.map(t => t.use ? { use: mv(t.use) } : t.put ? { put: mv(t.put) } : t) } }); };

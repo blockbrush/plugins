@@ -3,10 +3,16 @@
 //   const sim = require("./core").open();
 //   sim.load([[x, y, z, "lever[face=floor]"], ...], "raw" | "wake");  sim.use(x, y, z);  sim.put(x, y, z, state);
 //   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...] }...], one per tick;  sim.all() → every block that isn't air
-// The same calls as lab.js, which runs the real game, so compare.js can hold one against the other.
+//   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it
+// The same calls as lab.js, which runs the real game, so compare.js can hold one against the other. A block may have a fifth
+// part, what a container holds; cells come back with it, "{slot:item:count,...}", and a comparator's with its output, "=n".
 // Rules of 26.4.1 only. Run so far: full and see-through blocks, strong and weak power, dust, torches (burning out too),
-// repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power, not yet what's in a
-// container), observers, doors, trapdoors, fence gates, note blocks. Anything else stands there and does nothing.
+// repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power and containers), observers,
+// doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers.
+// Not run: dispensers firing and droppers into the open (`w.unrun` keeps where it happened), item frames, other blocks a
+// comparator reads. Anything else stands there and does nothing.
+// Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
+// every tick (the lab does the same to the game), and doors, trapdoors and fence gates draw one when they open or shut.
 "use strict";
 
 // directions, numbered as the game numbers them
@@ -50,7 +56,7 @@ class States {
     for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
     s = {
       name, p: props, v, key, others: null, kind: kindOf(name),
-      conductor: !!f.conductor, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air,
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air,
       wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
       door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
@@ -89,12 +95,15 @@ class World {
     this.toggles = []; this.out = new Map();
     this.stack = []; this.added = []; this.count = 0;
     this.wireOn = true;
+    this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
+    this.rand = new JavaRandom(0); this.unrun = new Set();
   }
 
   // ----- the same calls as the lab -----
   load(blocks, mode = "raw") {
     this.clear();
     for (const [x, y, z, s] of blocks) this.store(x, y, z, this.T.of(s));
+    for (const b of blocks) if (b[4]) this.fill(b[0], b[1], b[2], b[4]);
     if (mode === "wake") for (const k of [...this.m.keys()].sort((a, b) => a - b)) {
       const s = this.m.get(k);
       if (s) { const [x, y, z] = unK(k); this.tellAround(x, y, z, s.name); }
@@ -102,8 +111,30 @@ class World {
     return this.all();
   }
   all() {
-    this.seen = new Map(this.m); this.dirty.clear();
-    return [...this.m.keys()].sort((a, b) => a - b).map(k => [...unK(k), this.m.get(k).key]);
+    this.seen = new Map(this.m); this.dirty.clear(); this.seenMore.clear();
+    return [...this.m.keys()].sort((a, b) => a - b).map(k => {
+      const c = [...unK(k), this.m.get(k).key], more = this.more(k);
+      if (more !== undefined) { c.push(more); this.seenMore.set(k, more); }
+      return c;
+    });
+  }
+  fill(x, y, z, items) {
+    const e = this.be.get(K(x, y, z));
+    if (!e) throw new Error(`no container at ${x} ${y} ${z}`);
+    e.items.fill(null);
+    for (const [slot, id, n] of items) {
+      const name = String(id).replace(/^minecraft:/, "");
+      if (!(slot >= 0 && slot < e.items.length)) throw new Error("no slot " + slot);
+      stackOf(this.T.F, name);
+      e.items[slot] = { id: name, n: +n };
+    }
+  }
+  // a container's contents or a comparator's output, as the lab writes them; undefined for other blocks
+  more(k) {
+    const e = this.be.get(k);
+    if (e) return "{" + e.items.map((t, i) => t && t.n > 0 ? `${i}:${t.id}:${t.n}` : "").filter(Boolean).join(",") + "}";
+    const s = this.m.get(k);
+    return s && s.name === "comparator" ? "=" + (this.out.get(k) || 0) : undefined;
   }
   put(x, y, z, s) { this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
   use(x, y, z) {
@@ -118,11 +149,14 @@ class World {
   }
   changed() {
     const out = [];
-    for (const k of [...this.dirty].sort((a, b) => a - b)) {
-      const now = this.m.get(k), was = this.seen.get(k);
-      if (now === was) continue;
-      out.push([...unK(k), (now || this.AIR).key]);
+    for (const k of [...new Set([...this.dirty, ...this.extras])].sort((a, b) => a - b)) {
+      const now = this.m.get(k), was = this.seen.get(k), more = this.more(k);
+      if (now === was && more === this.seenMore.get(k)) continue;
+      const c = [...unK(k), (now || this.AIR).key];
+      if (more !== undefined) c.push(more);
+      out.push(c);
       if (now) this.seen.set(k, now); else this.seen.delete(k);
+      if (more !== undefined) this.seenMore.set(k, more); else this.seenMore.delete(k);
     }
     this.dirty.clear();
     return out;
@@ -130,7 +164,23 @@ class World {
 
   // ----- blocks -----
   get(x, y, z) { return this.m.get(K(x, y, z)) || this.AIR; }
-  store(x, y, z, s) { const k = K(x, y, z); if (s.air) this.m.delete(k); else this.m.set(k, s); this.dirty.add(k); }
+  store(x, y, z, s) {
+    const k = K(x, y, z), old = this.m.get(k) || this.AIR;
+    if (s.air) this.m.delete(k); else this.m.set(k, s);
+    this.dirty.add(k);
+    // a block entity goes with its block, and a new one comes with a new block: the same block in another state keeps it
+    if (old.name === s.name) return;
+    const e = this.be.get(k);
+    if (e) { e.dead = true; this.be.delete(k); }
+    if (old.name === "comparator") this.extras.delete(k);
+    if (s.kind.slots) {
+      const f = { x, y, z, k, name: s.name, items: new Array(s.kind.slots).fill(null), hopper: s.name === "hopper", cooldown: -1, ticked: -1, dead: false };
+      f.c = boxOf(this, f);
+      this.be.set(k, f); this.extras.add(k);
+      if (f.hopper) this.pending.push(f);
+    } else if (s.name === "comparator") this.extras.add(k);
+    else if (e) this.extras.delete(k);
+  }
   // A block changes. What hears of it, and when, is most of what makes redstone behave as it does.
   set(x, y, z, s, flags, depth = DEPTH) {
     const old = this.get(x, y, z);
@@ -159,6 +209,8 @@ class World {
   // block starts is finished, newest first, before the block that was told beside it gets its turn.
   tellAround(x, y, z, by, skip = -1) { this.say({ how: 0, x, y, z, by, skip, i: TELL[0] === skip ? 1 : 0 }); }
   tell(x, y, z, by) { this.say({ how: 1, x, y, z, by }); }
+  // told as the block it was when told, whatever it is when its turn comes
+  tellAs(s, x, y, z, by) { this.say({ how: 3, s, x, y, z, by }); }
   fit(dir, x, y, z, nx, ny, nz, ns, flags, depth) { this.say({ how: 2, dir, x, y, z, nx, ny, nz, ns, flags, depth }); }
   say(u) {
     const busy = this.count > 0, full = this.count >= CHAIN_MAX;
@@ -184,6 +236,7 @@ class World {
       return u.i < 6;
     }
     if (u.how === 1) { this.hear(this.get(u.x, u.y, u.z), u.x, u.y, u.z, u.by); return false; }
+    if (u.how === 3) { this.hear(u.s, u.x, u.y, u.z, u.by); return false; }
     const s = this.get(u.x, u.y, u.z);
     if (u.flags & NOT_WIRES && s.wire) return false;
     const to = s.kind.shape ? s.kind.shape(this, s, u.x, u.y, u.z, u.dir, u.nx, u.ny, u.nz, u.ns) : s;
@@ -204,6 +257,7 @@ class World {
   isWaiting(x, y, z, block) { return this.booked.has(K(x, y, z) + block); }
   step() {
     this.time++;
+    this.rand.setSeed(this.seed + this.time - 1);
     const due = [], rest = [];
     for (const t of this.waiting) (t.at <= this.time ? due : rest).push(t);
     this.waiting = rest;
@@ -214,6 +268,39 @@ class World {
       const s = this.get(t.x, t.y, t.z);
       if (s.name === t.block && s.kind.tick) s.kind.tick(this, s, t.x, t.y, t.z);
     }
+    // then the block entities, in the order they were made: of ours only hoppers do anything
+    this.tickers.push(...this.pending); this.pending = [];
+    this.tickers = this.tickers.filter(f => !f.dead);
+    for (const f of this.tickers) {
+      if (f.dead) continue;
+      const s = this.get(f.x, f.y, f.z);
+      if (s.name === "hopper") hopperTick(this, f, s);
+    }
+  }
+
+  // ----- what's in containers -----
+  // A comparator beside a container, or behind a block beside it, hears of every change to what it holds.
+  outputs(x, y, z, name) {
+    for (const d of FLAT) {
+      let bx = x + DX[d], bz = z + DZ[d], b = this.get(bx, y, bz);
+      if (b.name !== "comparator") {
+        if (!b.conductor) continue;
+        bx += DX[d]; bz += DZ[d]; b = this.get(bx, y, bz);
+        if (b.name !== "comparator") continue;
+      }
+      this.tellAs(b, bx, y, bz, name);
+    }
+  }
+  // what a hopper or dropper reaches at a place: a container block's own, both halves of a double chest
+  containerAt(x, y, z) {
+    const s = this.get(x, y, z);
+    if (!s.kind.slots) return null;
+    return s.kind.chest ? chestBox(this, s, x, y, z, true) : this.be.get(K(x, y, z)).c;
+  }
+  // what a comparator reads from a block
+  analog(x, y, z, s) {
+    if (!s.kind.slots) return 0;
+    return signalOf(this.T.F, s.kind.chest ? chestBox(this, s, x, y, z, false) : this.be.get(K(x, y, z)).c);
   }
 
   // ----- power -----
@@ -236,6 +323,195 @@ class World {
     return best;
   }
 }
+
+// ---------- random numbers, as java.util.Random and the game's LegacyRandomSource make them ----------
+class JavaRandom {
+  constructor(seed) { this.setSeed(seed); }
+  setSeed(seed) { this.s = (BigInt(seed) ^ 0x5DEECE66Dn) & 0xFFFFFFFFFFFFn; }
+  next(bits) { this.s = (this.s * 0x5DEECE66Dn + 0xBn) & 0xFFFFFFFFFFFFn; return Number(BigInt.asIntN(32, this.s >> BigInt(48 - bits))); }
+  nextInt(bound) {
+    if ((bound & -bound) === bound) return Number((BigInt(bound) * BigInt(this.next(31))) >> 31n);
+    let r, v;
+    do { r = this.next(31); v = r % bound; } while (r - v + (bound - 1) > 0x7FFFFFFF);
+    return v;
+  }
+  nextFloat() { return this.next(24) / 16777216; }
+}
+
+// ---------- containers ----------
+// A stack is { id, n }; a slot is null or a stack, and a stack whose n has fallen to 0 counts as nothing, as in the game.
+const empty = t => !t || t.n <= 0;
+const stackOf = (F, id) => F.stack(id);
+// One container's slots as the game's code sees them. Hoppers change their slots quietly; every other container tells the
+// comparators round it of each change, taking out included.
+function boxOf(w, f) {
+  const told = () => { if (w.be.get(f.k) === f) w.outputs(f.x, f.y, f.z, f.name); };
+  return {
+    size: f.items.length, f, hopper: f.hopper ? f : null, faces: /shulker_box$/.test(f.name),
+    get: i => f.items[i],
+    set(i, t) { f.items[i] = t; if (!f.hopper) told(); },
+    remove(i, n) {
+      const t = f.items[i];
+      if (empty(t)) return null;
+      const k = Math.min(n, t.n); t.n -= k;
+      if (!f.hopper) told();
+      return { id: t.id, n: k };
+    },
+    changed: told,
+    isEmpty: () => f.items.every(empty),
+  };
+}
+function pair(a, b) {
+  const at = i => i >= a.size ? [b, i - a.size] : [a, i];
+  return {
+    size: a.size + b.size, hopper: null, faces: false,
+    get(i) { const [c, j] = at(i); return c.get(j); },
+    set(i, t) { const [c, j] = at(i); c.set(j, t); },
+    remove(i, n) { const [c, j] = at(i); return c.remove(j, n); },
+    changed() { a.changed(); b.changed(); },
+    isEmpty: () => a.isEmpty() && b.isEmpty(),
+  };
+}
+// a chest's container: with its other half when there is one; none when a block that carries power is on either half, unless
+// whoever asks doesn't care (hoppers and droppers don't)
+function chestBox(w, s, x, y, z, anyway) {
+  const e = w.be.get(K(x, y, z));
+  if (!e) return null;
+  const shut = (x, y, z) => w.get(x, y + 1, z).conductor;
+  if (!anyway && shut(x, y, z)) return null;
+  if (s.p.type === "single") return e.c;
+  const d = s.p.type === "left" ? RIGHT[s.dir] : LEFT[s.dir], nx = x + DX[d], nz = z + DZ[d], n = w.get(nx, y, nz), ne = w.be.get(K(nx, y, nz));
+  if (n.name !== s.name || n.p.type === "single" || n.p.type === s.p.type || n.p.facing !== s.p.facing || !ne) return e.c;
+  if (!anyway && shut(nx, y, nz)) return null;
+  return s.p.type === "right" ? pair(e.c, ne.c) : pair(ne.c, e.c);
+}
+// how full it is, 0 to 15, worked out in floats as the game does
+function signalOf(F, c) {
+  if (!c) return 0;
+  const f32 = Math.fround;
+  let f = 0;
+  for (let i = 0; i < c.size; i++) { const t = c.get(i); if (!empty(t)) f = f32(f + f32(t.n / stackOf(F, t.id))); }
+  f = f32(f / c.size);
+  return Math.floor(f32(f * 14)) + (f > 0 ? 1 : 0);
+}
+// a stack moved into a container, slot by slot; what's left of it (null when all of it went)
+function addItem(F, from, to, t, face) {
+  for (let i = 0; i < to.size && !empty(t); i++) t = moveIn(F, from, to, t, i, face);
+  return empty(t) ? null : t;
+}
+function moveIn(F, from, to, t, i, face) {
+  if (to.faces && /shulker_box$/.test(t.id)) return t; // a shulker box takes anything but shulker boxes
+  const here = to.get(i), wasEmpty = to.isEmpty();
+  let moved = false;
+  if (empty(here)) { to.set(i, t); t = null; moved = true; }
+  else if (here.n <= stackOf(F, here.id) && here.id === t.id) {
+    const k = Math.min(t.n, stackOf(F, t.id) - here.n);
+    t.n -= k; here.n += k; moved = k > 0;
+  }
+  if (moved) {
+    const h = to.hopper;
+    // a hopper that was empty waits before passing it on: one tick less when the hopper it came from has already had its turn
+    if (wasEmpty && h && !(h.cooldown > 8)) h.cooldown = 8 - (from.hopper && h.ticked >= from.hopper.ticked ? 1 : 0);
+    to.changed();
+  }
+  return t;
+}
+const full = (F, c, slots) => slots.every(i => { const t = c.get(i); return !empty(t) && t.n >= stackOf(F, t.id); });
+const allSlots = c => [...Array(c.size).keys()];
+
+// ----- hoppers -----
+// Every tick a hopper counts its wait down; when it's over and nothing powers it, it passes one item on to what it faces,
+// then takes one from the container above, and waits 8 ticks if either worked.
+function hopperTick(w, f, s) {
+  const F = w.T.F;
+  f.cooldown--; f.ticked = w.time;
+  if (f.cooldown > 0) return;
+  f.cooldown = 0;
+  if (!s.v.enabled) return;
+  let moved = false;
+  if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
+  if (!f.items.every(t => !empty(t) && t.n === stackOf(F, t.id))) moved = hopperPull(w, f) || moved;
+  if (moved) { f.cooldown = 8; f.c.changed(); }
+}
+function hopperPush(w, f, s) {
+  const F = w.T.F, d = DIR[s.p.facing], to = w.containerAt(f.x + DX[d], f.y + DY[d], f.z + DZ[d]);
+  if (!to || full(F, to, allSlots(to))) return false;
+  for (let i = 0; i < f.items.length; i++) {
+    const t = f.items[i];
+    if (empty(t)) continue;
+    const had = t.n, left = addItem(F, f.c, to, f.c.remove(i, 1), OPP[d]);
+    if (!left) { to.changed(); return true; }
+    t.n = had;
+    if (had === 1) f.c.set(i, t);
+  }
+  return false;
+}
+function hopperPull(w, f) {
+  const F = w.T.F, from = w.containerAt(f.x, f.y + 1, f.z);
+  if (!from) return false;
+  for (let i = 0; i < from.size; i++) {
+    const t = from.get(i);
+    if (empty(t)) continue;
+    const had = t.n, left = addItem(F, from, f.c, from.remove(i, 1), -1);
+    if (!left) { from.changed(); return true; }
+    t.n = had;
+    if (had === 1) from.set(i, t);
+  }
+  return false;
+}
+const hopper = {
+  slots: 5,
+  placed(w, s, x, y, z, old) { if (old.name !== s.name) hopperLock(w, s, x, y, z); },
+  heard: (w, s, x, y, z) => hopperLock(w, s, x, y, z),
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+};
+function hopperLock(w, s, x, y, z) {
+  const on = !w.powered(x, y, z);
+  if (on !== s.v.enabled) w.set(x, y, z, w.T.with(s, "enabled", on), SHOWS);
+}
+
+// ----- droppers and dispensers -----
+// Powered, from beside or from the block above, they wait 4 ticks, then a dropper passes one item from a slot picked at random
+// into the container it faces. Into the open the item is gone, not followed; dispensers firing aren't run, their item stays.
+// `unrun` notes the places either happened.
+function randomSlot(w, f) {
+  let at = -1, n = 1;
+  for (let i = 0; i < f.items.length; i++) if (!empty(f.items[i]) && w.rand.nextInt(n++) === 0) at = i;
+  return at;
+}
+const dispenserKind = drops => ({
+  slots: 9,
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z) || w.powered(x, y + 1, z);
+    if (on && !s.v.triggered) { w.later(x, y, z, s.name, 4); w.set(x, y, z, w.T.with(s, "triggered", true), SHOWS); }
+    else if (!on && s.v.triggered) w.set(x, y, z, w.T.with(s, "triggered", false), SHOWS);
+  },
+  tick(w, s, x, y, z) {
+    const f = w.be.get(K(x, y, z)), i = f ? randomSlot(w, f) : -1;
+    if (i < 0) return;
+    const t = f.items[i], d = s.dir, to = drops ? w.containerAt(x + DX[d], y + DY[d], z + DZ[d]) : null;
+    // into the open the item leaves and isn't followed; a dispenser's item isn't run at all
+    if (!to) { w.unrun.add(K(x, y, z)); if (drops) f.c.set(i, { id: t.id, n: t.n - 1 }); return; }
+    const left = addItem(w.T.F, f.c, to, { id: t.id, n: 1 }, OPP[d]);
+    f.c.set(i, left ? t : { id: t.id, n: t.n - 1 });
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+});
+
+// ----- chests, barrels, shulker boxes -----
+const store = (slots, more) => ({ slots, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name), ...more });
+// a chest joins the chest beside it that points back at it, and is single again when that one goes
+const chest = store(27, {
+  chest: true,
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if (d < 2) return s;
+    if (ns.name === s.name) {
+      if (s.p.type === "single" && ns.p.type !== "single" && ns.p.facing === s.p.facing && (ns.p.type === "left" ? RIGHT[ns.dir] : LEFT[ns.dir]) === OPP[d])
+        return w.T.with(s, "type", ns.p.type === "left" ? "right" : "left");
+    } else if (s.p.type !== "single" && (s.p.type === "left" ? RIGHT[s.dir] : LEFT[s.dir]) === d) return w.T.with(s, "type", "single");
+    return s;
+  },
+});
 
 // ---------- the blocks ----------
 const PLAIN = {};
@@ -495,7 +771,14 @@ const dust = {
 
 // ----- comparators -----
 // How strong its output is isn't in its state: the game keeps the number beside the block, and so does `w.out`.
-function compIn(w, s, x, y, z) { return diodeIn(w, s, x, y, z); }
+// a container behind it, or behind a block behind it, gives how full it is in place of any power
+function compIn(w, s, x, y, z) {
+  let p = diodeIn(w, s, x, y, z);
+  const d = s.dir, bx = x + DX[d], by = y + DY[d], bz = z + DZ[d], b = w.get(bx, by, bz);
+  if (b.analog) return w.analog(bx, by, bz, b);
+  if (p < 15 && b.conductor) { const b2 = w.get(bx + DX[d], by, bz + DZ[d]); if (b2.analog) p = w.analog(bx + DX[d], by, bz + DZ[d], b2); }
+  return p;
+}
 function compSides(w, s, x, y, z) {
   let best = 0;
   for (const d of [RIGHT[s.dir], LEFT[s.dir]]) {
@@ -581,7 +864,9 @@ const door = {
   // a door doesn't listen to its own kind: its other half changing, or the same door beside it
   heard(w, s, x, y, z, by) {
     const on = w.powered(x, y, z) || w.powered(x, s.p.half === "lower" ? y + 1 : y - 1, z);
-    if (by !== s.name && on !== s.v.powered) w.set(x, y, z, w.T.with(w.T.with(s, "powered", on), "open", on), SHOWS);
+    if (by === s.name || on === s.v.powered) return;
+    if (on !== s.v.open) w.rand.nextFloat(); // its sound's pitch
+    w.set(x, y, z, w.T.with(w.T.with(s, "powered", on), "open", on), SHOWS);
   },
   // each half copies the other, and goes when the other does
   shape(w, s, x, y, z, d, nx, ny, nz, ns) {
@@ -594,14 +879,18 @@ const door = {
 const trapdoor = {
   heard(w, s, x, y, z) {
     const on = w.powered(x, y, z);
-    if (on !== s.v.powered) w.set(x, y, z, w.T.with(w.T.with(s, "open", on), "powered", on), SHOWS);
+    if (on === s.v.powered) return;
+    if (on !== s.v.open) w.rand.nextFloat();
+    w.set(x, y, z, w.T.with(w.T.with(s, "open", on), "powered", on), SHOWS);
   },
   use(w, s, x, y, z) { if (!byHand(s.name)) throw new Error("can't use " + s.key); w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS); },
 };
 const gate = {
   heard(w, s, x, y, z) {
     const on = w.powered(x, y, z);
-    if (on !== s.v.powered) w.set(x, y, z, w.T.with(w.T.with(s, "powered", on), "open", on), SHOWS);
+    if (on === s.v.powered) return;
+    w.set(x, y, z, w.T.with(w.T.with(s, "powered", on), "open", on), SHOWS);
+    if (on !== s.v.open) w.rand.nextFloat();
   },
   // lower between walls
   shape(w, s, x, y, z, d, nx, ny, nz, ns) {
@@ -627,12 +916,14 @@ const noteBlock = {
 const KINDS = {
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
+  hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
 };
+const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
-    /_fence_gate$/.test(name) ? gate : PLAIN);
+    /_fence_gate$/.test(name) ? gate : /shulker_box$/.test(name) ? shulker : PLAIN);
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file
-function open(opts = {}) { return new World(opts.facts || require("./facts")); }
+function open(opts = {}) { const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; return w; }
 module.exports = { open, World, hashOrder };

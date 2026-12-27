@@ -4,9 +4,12 @@
 // A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z] } | { put: [x, y, z, state] } | { tick: n }] }
 //   raw and wake: load(blocks, mode, room); put: load([], "raw", room), then put each block in the order listed.
 //   room is every position a block or step names, so the space holds whatever comes later.
-// What is compared: all() once loaded, all() after every use and put, and after every tick its changed list and waiting count.
+// What is compared: all() once loaded, all() after every use and put, and after every tick its changed list and waiting count;
+// with each block what a container holds and what a comparator gives out. A block may carry a fifth part, what a container
+// holds: [[slot, item, count], ...]; in "put" mode it's filled after every block is in.
 // States go through facts.js first, so short forms are fine. a is the machine on trial, b the one trusted:
 //   "missing": b has a block (or a change) there and a hasn't; "extra": a has one b hasn't; "state": both, different;
+//   "contents": the same state, but a container holds something else or a comparator gives out another strength;
 //   "waiting": the number of block ticks waiting differs; "error": one side threw (both throwing the same kind of error agrees).
 // Command line:
 //   node scripts/redstone/compare.js file.json   the script, or a list of scripts or of { name, script }, core against lab
@@ -15,7 +18,8 @@ const F = require("./facts");
 
 const canon = s => { try { return F.canon(s); } catch { return s; } };
 const byPos = (p, q) => p[1] - q[1] || p[2] - q[2] || p[0] - q[0];
-const tidy = cells => cells.map(c => [c[0], c[1], c[2], canon(c[3])]).sort(byPos);
+const tidy = cells => cells.map(c => c.length > 4 ? [c[0], c[1], c[2], canon(c[3]), c[4]] : [c[0], c[1], c[2], canon(c[3])]).sort(byPos);
+const shown = c => c[3] + (c[4] === undefined ? "" : " " + c[4]);
 function errKind(e) {
   const m = String(e && e.message || e);
   if (/can'?t use|cannot use/i.test(m)) return "use";
@@ -32,8 +36,13 @@ function room(script) {
 async function trace(m, script) {
   const out = [], rm = room(script), mode = script.mode || "raw";
   let step = -1, tick = null;
+  m.seed = script.rand || 1;
   try {
-    if (mode === "put") { await m.load([], "raw", rm); for (const b of script.blocks) await m.put(...b.slice(0, 3), b[3]); }
+    if (mode === "put") {
+      await m.load([], "raw", rm);
+      for (const b of script.blocks) await m.put(...b.slice(0, 3), b[3]);
+      for (const b of script.blocks) if (b[4]) await m.fill(...b.slice(0, 3), b[4]);
+    }
     else await m.load(script.blocks, mode, rm);
     out.push({ step, tick, all: tidy(await m.all()) });
     for (step = 0; step < (script.steps || []).length; step++) {
@@ -55,9 +64,9 @@ function cellDiff(A, B, base) {
   let i = 0, j = 0;
   while (i < A.length || j < B.length) {
     const a = A[i], b = B[j], c = !a ? 1 : !b ? -1 : byPos(a, b);
-    if (c < 0) return { ...base, kind: "extra", pos: a.slice(0, 3), a: a[3], b: null };
-    if (c > 0) return { ...base, kind: "missing", pos: b.slice(0, 3), a: null, b: b[3] };
-    if (a[3] !== b[3]) return { ...base, kind: "state", pos: a.slice(0, 3), a: a[3], b: b[3] };
+    if (c < 0) return { ...base, kind: "extra", pos: a.slice(0, 3), a: shown(a), b: null };
+    if (c > 0) return { ...base, kind: "missing", pos: b.slice(0, 3), a: null, b: shown(b) };
+    if (a[3] !== b[3] || a[4] !== b[4]) return { ...base, kind: a[3] !== b[3] ? "state" : "contents", pos: a.slice(0, 3), a: shown(a), b: shown(b) };
     i++; j++;
   }
   return null;
@@ -88,7 +97,7 @@ function explain(script, d, names = ["core", "lab"]) {
   const where = d.step < 0 ? "once loaded" : `at step ${d.step} ${JSON.stringify(d.action)}` + (d.tick ? `, tick ${d.tick}` : "");
   const pos = d.pos ? ` at ${d.pos.join(" ")}` : "";
   const ch = d.what === "changed";
-  const what = { state: "a different state", missing: ch ? `no change where ${names[1]} has one` : `nothing where ${names[1]} has a block`,
+  const what = { state: "a different state", contents: "a different content or output", missing: ch ? `no change where ${names[1]} has one` : `nothing where ${names[1]} has a block`,
     extra: ch ? `a change ${names[1]} hasn't` : `a block where ${names[1]} has none`,
     waiting: "a different number of block ticks waiting", error: "an error on one side" }[d.kind];
   const head = `${names[0]} and ${names[1]} differ ${where}${pos} (${d.what === "all" ? "all blocks" : "what changed"}): ${names[0]} has ${what}.\n` +

@@ -7,8 +7,14 @@
 //   use x y z               a right-click on a lever, button, repeater, comparator, door, trapdoor, fence gate or note block
 //   tick n                  n game ticks, each answered by "t <i> <block ticks waiting>" and "c x y z state" for what changed
 //   all                     "c x y z state" for every block that isn't air
+//   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing
+//   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
+//   Dropped items are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
+//   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty), a comparator's in its output, "=n";
+//   "tick" says a container or comparator changed when that did, even if its state didn't.
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
-//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid" per state
+//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid" per state;
+//                           then "i name n" for every item, n how many one slot holds
 import com.mojang.brigadier.StringReader;
 import java.io.*;
 import java.lang.reflect.*;
@@ -33,6 +39,8 @@ public class Lab {
   static Method tickServer, pollTask;
   static int[] box;
   static BlockState[] seen;
+  static String[] seenMore;
+  static long seed = Long.MIN_VALUE, steps;
 
   public static void main(String[] args) throws Exception {
     out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, "UTF-8");
@@ -95,8 +103,45 @@ public class Lab {
     int i = 0;
     for (int y = box[1]; y <= box[4]; y++) for (int z = box[2]; z <= box[5]; z++) for (int x = box[0]; x <= box[3]; x++) c.go(new BlockPos(x, y, z), i++);
   }
-  static void say(BlockPos p, BlockState s) {
-    out.println("c " + p.getX() + " " + p.getY() + " " + p.getZ() + " " + BlockStateParser.serialize(s));
+  static void say(BlockPos p, BlockState s, String more) {
+    out.println("c " + p.getX() + " " + p.getY() + " " + p.getZ() + " " + BlockStateParser.serialize(s) + (more == null ? "" : " " + more));
+  }
+  // what a container holds or what a comparator gives out, as a word after its state; null for other blocks
+  static String more(BlockPos p) throws Exception {
+    var be = level.getBlockEntity(p);
+    if (be instanceof net.minecraft.world.level.block.entity.ComparatorBlockEntity c) return "=" + c.getOutputSignal();
+    if (!(be instanceof net.minecraft.world.Container box)) return null;
+    StringBuilder b = new StringBuilder("{");
+    for (int i = 0; i < box.getContainerSize(); i++) {
+      var it = box.getItem(i);
+      if (it.isEmpty()) continue;
+      if (b.length() > 1) b.append(',');
+      b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(':').append(it.getCount());
+    }
+    return b.append('}').toString();
+  }
+  // the container's own list, read and written without anything hearing of it
+  @SuppressWarnings("unchecked")
+  static List<net.minecraft.world.item.ItemStack> items(Object be) throws Exception {
+    for (Class<?> c = be.getClass(); c != null; c = c.getSuperclass())
+      try { Method m = c.getDeclaredMethod("getItems"); m.setAccessible(true); return (List<net.minecraft.world.item.ItemStack>) m.invoke(be); }
+      catch (NoSuchMethodException e) { }
+    throw new IllegalStateException("no items in " + be);
+  }
+  static void fill(BlockPos p, String what) throws Exception {
+    var be = level.getBlockEntity(p);
+    if (!(be instanceof net.minecraft.world.Container)) throw new IllegalArgumentException("no container at " + p.toShortString());
+    List<net.minecraft.world.item.ItemStack> items = items(be);
+    for (int i = 0; i < items.size(); i++) items.set(i, net.minecraft.world.item.ItemStack.EMPTY);
+    if (what.equals("-")) return;
+    for (String part : what.split(",")) {
+      String[] a = part.split(":");
+      var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(a[1]));
+      if (item.isEmpty()) throw new IllegalArgumentException("unknown item " + a[1]);
+      int slot = Integer.parseInt(a[0]);
+      if (slot < 0 || slot >= items.size()) throw new IllegalArgumentException("no slot " + slot);
+      items.set(slot, new net.minecraft.world.item.ItemStack(item.get().value(), Integer.parseInt(a[2])));
+    }
   }
 
   static void run(String[] a) throws Exception {
@@ -111,22 +156,31 @@ public class Lab {
         if (!ticking()) throw new IllegalStateException("the chunks never started ticking");
         step(); step();
         empty();
+        steps = 0;
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
         Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true);
         ((Map<?, ?>) f.get(null)).clear();
       }
       case "facts" -> facts();
+      case "fill" -> fill(at(a, 1), a[4]);
+      case "seed" -> seed = Long.parseLong(a[1]);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
-      case "put" -> level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL);
+      case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); }
       case "wake" -> cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); });
-      case "use" -> use(at(a, 1));
-      case "all" -> cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; if (!s.isAir()) say(p, s); });
+      case "use" -> { use(at(a, 1)); noDrops(); }
+      case "all" -> cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
       case "tick" -> {
         int n = Integer.parseInt(a[1]);
         for (int t = 1; t <= n; t++) {
+          if (seed != Long.MIN_VALUE) level.getRandom().setSeed(seed + steps);
+          steps++;
           step();
+          noDrops();
           out.println("t " + t + " " + level.getBlockTicks().count());
-          cells((p, i) -> { BlockState s = level.getBlockState(p); if (s != seen[i]) { seen[i] = s; say(p, s); } });
+          cells((p, i) -> {
+            BlockState s = level.getBlockState(p); String m = s.isAir() ? null : more(p);
+            if (s != seen[i] || !Objects.equals(m, seenMore[i])) { seen[i] = s; seenMore[i] = m; say(p, s, m); }
+          });
         }
       }
       default -> throw new IllegalArgumentException("unknown order " + a[0]);
@@ -146,6 +200,11 @@ public class Lab {
     if (level.getGameTime() != was + 1) throw new IllegalStateException("the game went on " + (level.getGameTime() - was) + " ticks, not 1");
   }
 
+  static void noDrops() {
+    BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
+    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b).inflate(8), e -> true)) e.discard();
+  }
+
   static void empty() throws Exception {
     BoundingBox b = new BoundingBox(box[0] - 1, box[1] - 1, box[2] - 1, box[3] + 1, box[4] + 1, box[5] + 1);
     BlockState air = Blocks.AIR.defaultBlockState();
@@ -154,6 +213,7 @@ public class Lab {
     level.clearBlockEvents(b);
     for (var e : level.getEntities((net.minecraft.world.entity.Entity) null, AABB.of(b).inflate(8), e -> true)) e.discard();
     seen = new BlockState[(box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1)];
+    seenMore = new String[seen.length];
     Arrays.fill(seen, air);
   }
 
@@ -211,6 +271,10 @@ public class Lab {
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
           + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName());
       }
+    }
+    for (var item : BuiltInRegistries.ITEM) {
+      int n = new net.minecraft.world.item.ItemStack(item).getMaxStackSize();
+      out.println("i " + BuiltInRegistries.ITEM.getKey(item).getPath() + " " + n);
     }
   }
 }
