@@ -3,7 +3,7 @@
 // height and the moon are set in its panel, only for its sums: the build and the editor stay as they are. It reads the blocks round the click (which
 // "read-clicks" allows) and changes nothing.
 //
-// The numbers are the game's own, from Java 26.3: facts typed in here, no game files. Where each comes from, to refresh them:
+// The numbers are the game's own, from Java 26.4: facts typed in here, no game files. Where each comes from, to refresh them:
 //   BIOMES, LISTS, OTHERS   data/minecraft/worldgen/biome/*.json, attributes["minecraft:gameplay/natural_mob_spawns"]
 //   MOBS            sizes: EntityType.getSpawnAABB (a slime is checked at its biggest); rules: SpawnPlacements and the
 //                   check…SpawnRules it names, then the mob's own checkSpawnRules (getWalkTargetValue: light again) and
@@ -15,7 +15,7 @@
 
 // ---- mobs: width and height in blocks, and what's special about them. Unless said they are monsters that need block light 0 ----
 const MOBS = {
-  spider: [1.4, 0.9], cave_spider: [0.7, 0.5], creeper: [0.6, 1.7], skeleton: [0.6, 1.99], stray: [0.6, 1.99, "sky"], bogged: [0.6, 1.99], parched: [0.6, 1.99, "sky"],
+  spider: [1.4, 0.9], cave_spider: [0.7, 0.5], creeper: [0.6, 1.7], skeleton: [0.6, 1.99], stray: [0.6, 1.99, "sky cold"], frostbite: [0.6, 1.95, "sky cold"], bogged: [0.6, 1.99], parched: [0.6, 1.99, "sky"],
   zombie: [0.6, 1.95], zombie_villager: [0.6, 1.95], husk: [0.6, 1.95, "sky"], drowned: [0.6, 1.95, "water"], witch: [0.6, 1.95], enderman: [0.6, 2.9], zombie_horse: [1.3965, 1.6],
   slime: [2.08, 2.08, "slime"], sulfur_cube: [0.98, 0.98, "bright"], ocelot: [0.6, 0.7, "ocelot"],
   ghast: [4, 4, "bright fire"], magma_cube: [2.08, 2.08, "bright fire"], zombified_piglin: [0.6, 1.95, "bright fire wart dim"], piglin: [0.6, 1.95, "bright wart dim"], hoglin: [1.3965, 1.4, "bright wart"],
@@ -37,12 +37,16 @@ const LISTS = {
   jungle: "zombie 95, zombie_villager 5, ocelot 2, " + COMMON,
   ocean: "zombie 95, zombie_villager 5, drowned 5, " + COMMON,
   river: "zombie 95, zombie_villager 5, drowned 100, " + COMMON,
-  frozenriver: "zombie 95, zombie_villager 5, drowned 1, " + COMMON,
+  frozenriver: "zombie 95, zombie_villager 5, drowned 1, stray 95, frostbite 25, " + COMMON,
+  frozenocean: "zombie 95, zombie_villager 5, drowned 5, stray 95, frostbite 25, " + COMMON,
+  frozenpeaks: "zombie 95, zombie_villager 5, stray 95, frostbite 25, " + COMMON,
+  snowypeaks: "zombie 95, zombie_villager 5, stray 95, frostbite 10, " + COMMON,
+  icecaves: "creeper 100, slime 100, spider 100, skeleton 90, zombie 50, frostbite 50, stray 10, enderman 10, witch 5, zombie_villager 5",
   dripstone: "zombie 95, zombie_villager 5, drowned 95, " + COMMON,
   swamp: "spider 100, zombie 95, zombie_villager 5, skeleton 70, bogged 30, creeper 100, slime 101, enderman 10, witch 5",
   desert: "spider 100, zombie 19, zombie_villager 1, husk 80, skeleton 50, parched 50, creeper 100, slime 100, enderman 10, witch 5",
-  spikes: "spider 100, zombie 95, zombie_villager 5, skeleton 20, stray 80, creeper 100, slime 100, enderman 10, witch 5",
-  snowy: "spider 100, zombie 90, zombie_villager 5, zombie_horse 5, skeleton 20, stray 80, creeper 100, slime 100, enderman 10, witch 5",
+  spikes: "spider 100, zombie 95, zombie_villager 5, skeleton 20, stray 80, frostbite 25, creeper 100, slime 100, enderman 10, witch 5",
+  snowy: "spider 100, zombie 90, zombie_villager 5, zombie_horse 5, skeleton 20, stray 80, frostbite 10, creeper 100, slime 100, enderman 10, witch 5",
   sulfur: "sulfur_cube 100, creeper 50, skeleton 50, zombie 50, slime 25, cave_spider 20, enderman 10, zombie_villager 5, witch 1",
   wastes: "zombified_piglin 100, ghast 50, piglin 15, magma_cube 2, enderman 1",
   basalt: "magma_cube 100, ghast 40",
@@ -56,7 +60,7 @@ const LISTS = {
 const FARM = "sheep 12, pig 10, chicken 10, cow 8";
 const DRY = "badlands beach birch_forest cherry_grove dappled_forest dark_forest desert eroded_badlands flower_forest forest frozen_peaks grove ice_spikes jagged_peaks meadow mushroom_fields old_growth_birch_forest old_growth_pine_taiga old_growth_spruce_taiga pale_garden " +
   "plains savanna savanna_plateau snowy_beach snowy_plains snowy_slopes snowy_taiga sparse_jungle stony_peaks stony_shore sunflower_plains swamp mangrove_swamp taiga jungle bamboo_jungle windswept_forest windswept_gravelly_hills windswept_hills windswept_savanna wooded_badlands " +
-  "ocean deep_ocean cold_ocean deep_cold_ocean frozen_ocean deep_frozen_ocean lukewarm_ocean deep_lukewarm_ocean warm_ocean river frozen_river lush_caves dripstone_caves";
+  "ocean deep_ocean cold_ocean deep_cold_ocean frozen_ocean deep_frozen_ocean lukewarm_ocean deep_lukewarm_ocean warm_ocean river frozen_river lush_caves dripstone_caves ice_caves";
 const OTHERS = {
   creature: [
     [FARM, "birch_forest dark_forest old_growth_birch_forest"], [FARM + ", armadillo 6", "badlands eroded_badlands"], [FARM + ", armadillo 6, wolf 2", "wooded_badlands"], [FARM + ", wolf 5", "forest"], [FARM + ", rabbit 4", "flower_forest"],
@@ -84,11 +88,11 @@ const KINDS = {
 const BIOMES = [
   ["Overworld", {
     plains: "plains savanna savanna_plateau sunflower_plains windswept_savanna", oldpine: "old_growth_pine_taiga", jungle: "jungle bamboo_jungle", swamp: "swamp mangrove_swamp", desert: "desert",
-    spikes: "ice_spikes", snowy: "snowy_plains", nothing: "mushroom_fields",
-    common: "badlands beach birch_forest cherry_grove dappled_forest dark_forest eroded_badlands flower_forest forest frozen_peaks grove jagged_peaks meadow old_growth_birch_forest old_growth_spruce_taiga " +
-      "pale_garden snowy_beach snowy_slopes snowy_taiga sparse_jungle stony_peaks stony_shore taiga windswept_forest windswept_gravelly_hills windswept_hills wooded_badlands" }],
-  ["Oceans and rivers", { ocean: "ocean deep_ocean cold_ocean deep_cold_ocean frozen_ocean deep_frozen_ocean lukewarm_ocean deep_lukewarm_ocean warm_ocean", river: "river", frozenriver: "frozen_river" }],
-  ["Caves", { common: "lush_caves", dripstone: "dripstone_caves", sulfur: "sulfur_caves", nothing: "deep_dark" }],
+    spikes: "ice_spikes", snowy: "snowy_plains", frozenpeaks: "frozen_peaks", snowypeaks: "jagged_peaks snowy_slopes", nothing: "mushroom_fields",
+    common: "badlands beach birch_forest cherry_grove dappled_forest dark_forest eroded_badlands flower_forest forest grove meadow old_growth_birch_forest old_growth_spruce_taiga " +
+      "pale_garden snowy_beach snowy_taiga sparse_jungle stony_peaks stony_shore taiga windswept_forest windswept_gravelly_hills windswept_hills wooded_badlands" }],
+  ["Oceans and rivers", { ocean: "ocean deep_ocean cold_ocean deep_cold_ocean lukewarm_ocean deep_lukewarm_ocean warm_ocean", frozenocean: "frozen_ocean deep_frozen_ocean", river: "river", frozenriver: "frozen_river" }],
+  ["Caves", { common: "lush_caves", dripstone: "dripstone_caves", sulfur: "sulfur_caves", icecaves: "ice_caves", nothing: "deep_dark" }],
   ["Nether", { wastes: "nether_wastes", basalt: "basalt_deltas", crimson: "crimson_forest", soul: "soul_sand_valley", enderman: "warped_forest" }],
   ["The End", { end: "the_end end_barrens end_highlands end_midlands small_end_islands" }]
 ];
@@ -165,8 +169,9 @@ function boxesOf(n, p) {
   if (n === "ladder") return [against(BACK[p.facing || "north"], 3)];
   if (/_wall_(head|skull)$/.test(n)) { const b = stump(p.facing || "north", n === "piglin_wall_head" ? 10 : 8, 8); return [[b[0], 4, b[2], b[3], 12, b[5]]]; }
   if (/amethyst_(bud|cluster)$/.test(n)) return [n[0] === "s" ? stump(p.facing, 8, 3) : stump(p.facing, 10, n[0] === "m" ? 4 : n[0] === "l" ? 5 : 7)];
+  if (n === "ice_crystal") return [stump(p.facing || "up", 10, 7)];
   if (/^end_rod$|lightning_rod$/.test(n)) return [stump(p.facing || "up", 4, 16)];
-  if (/^(pointed_dripstone|sulfur_spike)$/.test(n)) { const [a, b] = { base: [0, 12], middle: [1, 11], frustum: [2, 10] }[p.thickness] || [3, 9], tip = p.thickness === "tip", down = p.vertical_direction === "down"; return [[a, tip && down ? 5 : 0, a, b, tip && !down ? 11 : 16, b]]; }
+  if (/^(pointed_dripstone|sulfur_spike|icicle)$/.test(n)) { const o = n === "icicle" ? 2 : 0, [a, b] = ({ base: [0, 12], middle: [1, 11], frustum: [2, 10] }[p.thickness] || [3, 9]).map(v => v + o), tip = p.thickness === "tip", down = p.vertical_direction === "down"; return [[a, tip && down ? 5 : 0, a, b, tip && !down ? 11 : 16, b]]; }
   if (/_bed$/.test(n) && n !== "straw_bed") { const end = against(p.part === "head" ? p.facing || "north" : BACK[p.facing || "north"], 3); return [[0, 3, 0, 16, 9, 16], [end[0], 0, end[2], end[3], 9, end[5]]]; }
   if (n === "chorus_plant") return joined(p, 0, 5, 13).map(b => [b[0], 3, ...b.slice(2)]).concat([[3, p.down === "true" ? 0 : 3, 3, 13, p.up === "true" ? 16 : 13, 13]]);
   if (/candle$/.test(n)) return [[[7, 0, 7, 9, 6, 9], [5, 0, 6, 11, 6, 9], [5, 0, 6, 10, 6, 11], [5, 0, 5, 11, 6, 10]][(+p.candles || 1) - 1]];
@@ -200,7 +205,7 @@ function boxesOf(n, p) {
 // how much light a block gives
 const LIT = [
   [15, "beacon conduit end_gateway end_portal fire glowstone jack_o_lantern lantern .*copper_lantern lava lava_cauldron sea_lantern shroomlight .*_froglight"], [14, "end_rod torch wall_torch copper_torch copper_wall_torch"], [11, "nether_portal"],
-  [10, "crying_obsidian soul_fire soul_torch soul_wall_torch soul_lantern"], [7, "enchanting_table ender_chest"], [6, "sculk_catalyst"], [5, "amethyst_cluster"], [4, "large_amethyst_bud"], [3, "magma_block"], [2, "medium_amethyst_bud firefly_bush"],
+  [10, "crying_obsidian soul_fire soul_torch soul_wall_torch soul_lantern"], [7, "enchanting_table ender_chest"], [6, "sculk_catalyst"], [5, "amethyst_cluster"], [4, "large_amethyst_bud ice_crystal"], [3, "magma_block"], [2, "medium_amethyst_bud firefly_bush"],
   [1, "small_amethyst_bud brewing_stand brown_mushroom dragon_egg end_portal_frame .*sculk_sensor"]
 ].map(([v, names]) => [v, re(names)]);
 function lightOf(n, p) {
@@ -223,9 +228,9 @@ function lightOf(n, p) {
   return 0;
 }
 // whole blocks nothing spawns on (leaves: only an ocelot, magma: only what fire can't hurt)
-const NO_FLOOR = re(".*glass bedrock (frosted_)?ice beacon barrier chorus_flower .*copper_grate .*_leaves magma_block");
+const NO_FLOOR = re(".*glass bedrock (frosted_|brittle_)?ice beacon barrier chorus_flower .*copper_grate .*_leaves magma_block");
 // whole blocks light goes through
-const CLEAR = re("glass .*_stained_glass .*_leaves mangrove_roots (frosted_)?ice (trial_)?spawner vault beacon slime_block barrier chorus_flower (.*_)?shulker_box .*copper_grate test_instance_block");
+const CLEAR = re("glass .*_stained_glass .*_leaves mangrove_roots (frosted_|brittle_)?ice (trial_)?spawner vault beacon slime_block barrier chorus_flower (.*_)?shulker_box .*copper_grate test_instance_block");
 const SIGNAL = re(".*_button .*_pressure_plate lever redstone_(wall_)?torch redstone_wire repeater comparator trapped_chest daylight_detector lectern .*sculk_sensor .*lightning_rod tripwire_hook .*rail");
 const HURTS = re("wither_rose sweet_berry_bush cactus powder_snow"), BURNS = re("(soul_)?fire lava_cauldron");
 const WHOLE_FACE = re(".*_(slab|stairs|shelf) farmland dirt_path snow enchanting_table end_portal_frame daylight_detector lectern stonecutter .*sculk_sensor sculk_shrieker piston sticky_piston piston_head");
@@ -392,7 +397,7 @@ function check(W, mob, biome, x, y, z, C) {
   if (mob === "ghast") chance = 1 / 20;
   if (!/bright|animal|ocelot|lava/.test(rules)) {
     if (biome.group === "Nether" ? lamp > 7 : lamp) return no(`too much light (${lamp}, ${biome.group === "Nether" ? "7 at most" : "it has to be 0"})`);
-    if (is("sky") && sky < 15) return no("only under open sky");
+    if (is("sky") && sky < 15 && !(is("cold") && biome.id === "ice_caves")) return no("only under open sky");
     // the more sky, the more tries fail, whatever the hour; then the light as it is now, against a number from 0 to 7
     if (C.over) { const dark = Math.max(0, sky - (C.thunder ? 10 : C.darker)); if (dark > 7) return no("too bright by day"); chance *= (8 - dark) / 8; }
     chance *= (32 - sky) / 32;

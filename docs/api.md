@@ -358,7 +358,7 @@ kind within a second.
    { bb: 1, event: "hello", data: {
        api: 1,                            // the newest API version this Blockbrush speaks
        granted: ["read-selection"],       // permissions listed and not refused so far
-       mcVersion: "26.3",                 // the Java version picked in the Download menu, newest of its run
+       mcVersion: "26.4",                 // the Java version picked in the Download menu, newest of its run
        limits: { … }                      // see Limits
    } }
    ```
@@ -437,7 +437,7 @@ Each is shown as the client call, then the raw `call` name. Every call returns a
 `blockbrush.info()` → `call: "info"`, no args. Needs no permission.
 
 ```js
-{ api: 1, granted: ["read-selection"], mcVersion: "26.3", limits: { … } }
+{ api: 1, granted: ["read-selection"], mcVersion: "26.4", limits: { … } }
 ```
 
 `granted` drops a permission once the player has said "Don't allow" to it.

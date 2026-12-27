@@ -1,7 +1,7 @@
 // Checks what examples/who-can-spawn says about blocks, mobs, biomes and what animals stand on against a copy of the game. No game files belong
 // in this repo: both inputs are made from your own game and stay on your computer.
 //
-//   unzip -q ~/Library/Application\ Support/minecraft/versions/26.3/26.3.jar 'data/minecraft/worldgen/biome/*' 'data/minecraft/tags/block/*' -d /tmp/game
+//   unzip -q ~/Library/Application\ Support/minecraft/versions/26.4.1/26.4.1.jar 'data/minecraft/worldgen/biome/*' 'data/minecraft/tags/block/*' -d /tmp/game
 //   CP=<the jar and every library its .json names, joined with ":">     (the jar's names are readable since 26.1)
 //   javac -cp "$CP" -d /tmp/cls scripts/spawn-facts/Dump.java && java -cp "/tmp/cls:$CP" Dump /tmp/dump.txt
 //   node scripts/spawn-facts/check.js /tmp/dump.txt /tmp/game
