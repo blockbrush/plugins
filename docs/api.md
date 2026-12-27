@@ -46,7 +46,7 @@ blockbrush.shape({
 });
 ```
 
-In Blockbrush: Plugins (the puzzle piece) › Get more › **From this computer…**, and pick both files. Ring is now in the Shape
+In Blockbrush: Plugins (the puzzle piece in the top bar) › Get more › **From this computer…**, and pick both files. Ring is now in the Shape
 tool's list, under More. Click somewhere and it's there; move its slider and it changes. That's a whole plugin: Blockbrush
 does the rest. Change the code, pick the files again, and it's the new version.
 
@@ -129,8 +129,10 @@ change blocks or mark spots.
 })();
 ```
 
-A tool that lists `edit-timeline` also runs in Photo and Video mode, its panel under the Scene panel; the others wait in the
-editor. There the calls that change blocks, and `pick.start`, fail with `busy`. In the editor its panel offers Video mode.
+A tool that lists `edit-timeline` is used in Photo and Video mode, its panel under the Scene panel, and isn't among the tools in
+the editor, unless it also lists `add-object`, `change-blocks` or `read-clicks`: then it's in both. All others are in the editor
+only. In Photo and Video mode the calls that change blocks, and `pick.start`, fail with `busy`. A tool that's running goes on in
+the other place too, with its panel away.
 
 ## How a plugin runs
 

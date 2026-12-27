@@ -9,8 +9,8 @@ reviewed plugins, which is the shelf you see in Blockbrush.
 
 ## Using one
 
-Open Plugins (the puzzle piece among the tools), press **Get** on one, and its panel opens. From then on it's under the
-puzzle piece with your other tools. Try **Explosion**:
+Open Plugins (the puzzle piece in the top bar), press **Get** on one, and its panel opens. From then on it's under the
+puzzle piece among the tools, or beside Photo | Video if it's for videos. Try **Explosion**:
 click your build and it blows a crater there, by the game's own rules. Undo brings the blocks back.
 
 A plugin that isn't on the shelf loads by the address of its `plugin.json` (a GitHub file works), pasted under
