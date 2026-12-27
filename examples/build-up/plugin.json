@@ -1,9 +1,9 @@
 {
   "id": "build-up",
   "name": "Build-up",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Kuues",
-  "description": "In Video mode: your build puts itself together, object by object, while the camera goes round it. What it adds are ordinary moves and keys you can change.",
+  "description": "In Video mode: your build, or one object you pick, puts itself together while the camera goes round it. What it adds are ordinary moves and keys you can change.",
   "api": 1,
   "permissions": ["edit-timeline"],
   "tags": ["video"],
