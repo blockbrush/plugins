@@ -244,7 +244,7 @@ function tester(CORE, FACTS) {
   }
 
   // ---------- the panel ----------
-  const isUsed = s => /^(lever|target|tripwire)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
+  const isUsed = s => /^(lever|target|note_block|tripwire)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
   async function click(at) {
     if (!sim) return;
     const [x, y, z] = at, s = sim.raw(x, y, z);
@@ -265,6 +265,7 @@ function tester(CORE, FACTS) {
     else if (name === "comparator") say("gives " + (+(sim.moreAt(x, y, z) || "=0").slice(1)));
     else if (name === "repeater") say(s.v.locked ? "locked, " + (s.v.powered ? "on" : "off") : s.v.powered ? "on" : "off", [{ text: "Delay in game ticks", value: s.v.delay * 2 }]);
     else if (name === "tripwire") say(s.v.powered ? "somebody in it" : "nobody in it");
+    else if (name === "note_block") say("note " + s.v.note + (s.v.powered ? ", gets a signal" : ""));
     else if (/torch$/.test(name)) say(s.v.lit ? "on" : "off");
     else if (s.v.powered !== undefined && s.source) say(s.v.powered ? "on" : "off");
     else {
@@ -363,7 +364,7 @@ function tester(CORE, FACTS) {
     values = (await blockbrush.panel.show({
       title: "Redstone tester",
       fields: [
-        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it, a string to walk through it, or an observer to set it off. Any other block tells you its signal." },
+        { id: "how", kind: "note", text: "Click a lever, button, door, pressure plate, target or note block to use it, a string to walk through it, or an observer to set it off. Any other block tells you its signal." },
         { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "status", kind: "note", text: "Reading the build." },
