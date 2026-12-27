@@ -203,6 +203,8 @@ add("piston clock: two sticky pistons and a redstone block", [...floor(6, 2), [1
   [{ put: [2, Y, 1, "redstone_wire"] }, { tick: 30 }], "wake");
 add("flying machine: observers and slime", [...floor(12), [2, Y + 1, 0, "observer[facing=west]"], [3, Y + 1, 0, "sticky_piston[facing=east]"], [4, Y + 1, 0, "slime_block"], [5, Y + 1, 0, "slime_block"], [6, Y + 1, 0, "piston[facing=west]"], [7, Y + 1, 0, "observer[facing=east]"]],
   [{ put: [1, Y + 1, 0, "stone"] }, { tick: 40 }]);
+add("flying machine: one that keeps flying", [...floor(14, 2), [1, Y + 1, 0, "observer[facing=west]"], [2, Y + 1, 0, "piston[facing=east]"], [3, Y + 1, 0, "slime_block"], [4, Y + 1, 1, "observer[facing=east]"], [3, Y + 1, 1, "sticky_piston[facing=west]"], [2, Y + 1, 1, "slime_block"], [1, Y + 1, 1, "slime_block"]],
+  [{ put: [0, Y + 1, 0, "stone"] }, { tick: 1 }, { put: [0, Y + 1, 0, "air"] }, { tick: 80 }]);
 add("a repeater's one tick pulse on a sticky piston", [...floor(7), [0, Y, 0, "stone_button[face=floor]"], [1, Y, 0, "redstone_wire"], [2, Y, 0, "observer[facing=west]"], [3, Y, 0, "sticky_piston[facing=east]"], [4, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 12 }, { tick: 30 }]);
 add("head or base taken away", [...floor(6, 2), LV, P(0), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"]],
   [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 5 }, { put: [2, Y, 0, "air"] }, { put: [1, Y, 1, "air"] }, { tick: 3 }]);
