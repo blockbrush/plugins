@@ -10,7 +10,7 @@
 // repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power and containers), observers,
 // doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers,
 // and what comparators read off a block's state: cake, candle cakes, cauldrons, composters (7 turning 8), end portal frames,
-// beehives, respawn anchors, copper golem statues.
+// beehives, respawn anchors, copper golem statues. Copper bulbs flip on each signal that comes.
 // Not run: dispensers firing and droppers into the open (`w.unrun` keeps where it happened), item frames, and comparators
 // reading furnaces, brewing stands, jukeboxes, lecterns, bookshelves, shelves, pots, crafters, sculk sensors and other
 // block entities. Anything else stands there and does nothing.
@@ -935,6 +935,13 @@ const composter = {
 const hive = { reads: s => s.v.honey_level };
 const STATUE_POSES = ["standing", "sitting", "running", "star"];
 const statue = { reads: s => STATUE_POSES.indexOf(s.p.copper_golem_pose) + 1 };
+// a copper bulb flips when a signal comes, not when it goes
+function bulbFlip(w, s, x, y, z) {
+  const on = w.powered(x, y, z);
+  if (on === s.v.powered) return;
+  w.set(x, y, z, w.T.with(on ? w.T.with(s, "lit", !s.v.lit) : s, "powered", on), TELLS | SHOWS);
+}
+const bulb = { reads: s => s.v.lit ? 15 : 0, heard: bulbFlip, placed(w, s, x, y, z, old) { if (old.name !== s.name) bulbFlip(w, s, x, y, z); } };
 const READS = {
   cake, water_cauldron: layered, powder_snow_cauldron: layered, lava_cauldron: { reads: () => 3 }, cauldron: { reads: () => 0 },
   end_portal_frame: { reads: s => s.v.eye ? 15 : 0 }, composter, beehive: hive, bee_nest: hive,
@@ -950,7 +957,7 @@ const KINDS = {
 const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
-    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /shulker_box$/.test(name) ? shulker : PLAIN);
+    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : PLAIN);
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file

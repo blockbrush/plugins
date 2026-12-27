@@ -125,6 +125,16 @@ add("a composter filled to 7 is ready a second later, read through a block", [..
   [{ put: [0, Y, -1, "composter[level=7]"] }, { tick: 25 }, { put: [0, Y, -1, "composter[level=3]"] }, { tick: 5 }, { put: [0, Y, -1, "composter[level=7]"] }, { tick: 10 }, { put: [0, Y, -1, "composter[level=6]"] }, { tick: 15 }]);
 add("cake stands only on something solid", [...floor(6), [0, Y, 0, "glass"], [1, Y, 0, "stone_slab[type=bottom]"], [2, Y, 0, "stone_slab[type=top]"], [3, Y, 0, "redstone_lamp"], [4, Y, 0, "oak_trapdoor"], [5, Y, 0, "stone"],
   ...[0, 1, 2, 3, 4, 5].map(x => [x, Y + 1, 0, x % 2 ? "cake" : "red_candle_cake"])], [{ tick: 2 }, { put: [5, Y, 0, "air"] }, { tick: 2 }, { put: [3, Y, 0, "redstone_block"] }, { tick: 4 }], "put");
+// copper bulbs: a flip on each signal that comes, read by a comparator
+add("a copper bulb flips on each pull of a lever", [...floor(4, 2), [0, Y, 0, "lever[face=floor]"], [1, Y, 0, "redstone_wire"], [2, Y, 0, "waxed_copper_bulb"], [3, Y, 0, "comparator[facing=west]"], [2, Y, 1, "oxidized_copper_bulb[lit=true]"]],
+  [...onOff(0, Y, 0, 4), ...onOff(0, Y, 0, 4), { use: [0, Y, 0] }, { tick: 6 }], "put");
+add("a copper bulb flips on a button's pulse", [...floor(3), [0, Y, 0, "stone_button[face=floor]"], [1, Y, 0, "copper_bulb"], [2, Y, 0, "comparator[facing=west]"]],
+  [{ use: [0, Y, 0] }, { tick: 30 }, { use: [0, Y, 0] }, { tick: 30 }], "put");
+add("a copper bulb put beside a redstone block flips at once", [...floor(4), [0, Y, 0, "redstone_block"], [3, Y, 0, "comparator[facing=west]"]],
+  [{ put: [1, Y, 0, "waxed_weathered_copper_bulb"] }, { tick: 4 }, { put: [2, Y, 0, "waxed_copper_bulb[powered=true]"] }, { tick: 4 }, { put: [0, Y, 0, "stone"] }, { tick: 4 }]);
+add("a copper bulb clock with two observers", [...floor(5, 3, -1, 0), [0, Y, 0, "waxed_copper_bulb"], [1, Y, 0, "observer[facing=west]"], [2, Y, 0, "waxed_oxidized_copper_bulb"], [2, Y, 1, "observer[facing=north]"],
+  [2, Y, 2, "redstone_wire"], [1, Y, 2, "redstone_wire"], [0, Y, 2, "redstone_wire"], [0, Y, 1, "repeater[facing=south]"], [-1, Y, 0, "stone_button[face=floor]"], [3, Y, 0, "comparator[facing=west]"]],
+  [{ use: [-1, Y, 0] }, { tick: 60 }], "wake");
 // the same circuits elsewhere: the order dust updates in depends on the place
 const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name); const s = c.script, mv = p => [p[0] + dx, p[1] + dy, p[2] + dz, ...p.slice(3)];
   cases.push({ name: `${name}, at ${dx} ${Y + dy} ${dz}`, script: { mode: s.mode, blocks: s.blocks.map(mv), steps: s.steps.map(t => t.use ? { use: mv(t.use) } : t.put ? { put: mv(t.put) } : t) } }); };

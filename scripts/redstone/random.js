@@ -33,6 +33,7 @@ const KINDS = [
   { name: "note_block", w: 1, later: true, state: () => "note_block" },
   { name: "target", w: 1, later: true, state: () => "target" },
   { name: "fence_gate", w: 1, later: true, state: r => `${r.pick(["oak_fence_gate", "spruce_fence_gate"])}[facing=${r.pick(H4)}${r.p(0.3) ? ",open=true" : ""}]` },
+  { name: "copper_bulb", w: 2, later: true, state: r => `${r.pick(["waxed_copper_bulb", "waxed_exposed_copper_bulb", "oxidized_copper_bulb"])}${r.p(0.4) ? "[lit=true]" : ""}` },
   { name: "reads", w: 2, later: true, state: r => readable(r) },
   { name: "chest", w: 2, items: true, state: r => `${r.p(0.75) ? "chest" : "trapped_chest"}[facing=${r.pick(H4)}]` },
   { name: "barrel", w: 2, items: true, state: r => `barrel[facing=${r.pick([...H4, "up", "down"])}]` },
