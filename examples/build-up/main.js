@@ -14,9 +14,9 @@
         { value: "scale", label: "Grows" }, { value: "drop", label: "Drops in" }, { value: "fade", label: "Fades in" }] },
       { id: "order", kind: "choice", label: "Order", value: "up", options: [
         { value: "up", label: "Bottom to top" }, { value: "out", label: "Middle to outside" }, { value: "west", label: "West to east" }, { value: "list", label: "As in Layers, last first" }] },
-      { id: "start", kind: "number", label: "Starts at (s)", min: 0, max: 500, step: 0.5, value: 0.5 },
-      { id: "takes", kind: "slider", label: "Takes (s)", min: 1, max: 60, step: 0.5, value: 6 },
-      { id: "each", kind: "slider", label: "Each one takes (s)", min: 0.2, max: 5, step: 0.1, value: 0.8 },
+      { id: "start", kind: "number", label: "Starts at, in seconds", min: 0, max: 500, step: 0.5, value: 0.5 },
+      { id: "takes", kind: "slider", label: "Takes in all, in seconds", min: 1, max: 60, step: 0.5, value: 6 },
+      { id: "each", kind: "slider", label: "Each object, when there are several", min: 0.2, max: 5, step: 0.1, value: 0.8 },
       { id: "camera", kind: "toggle", label: "Camera goes round it", value: true },
       { id: "said", kind: "note", text: "" }
     ],
@@ -84,14 +84,15 @@
       objects = objects.filter(o => keep.has(o));
     }
     if (!objects.length) return say("The timeline is full of motions already.");
-    const start = Math.max(values.start, values.how === "drop" ? LIFT : 0), gap = objects.length > 1 ? Math.max(0, values.takes - values.each) / (objects.length - 1) : 0;
-    const motions = objects.flatMap((o, i) => comes(o.uid, round(start + i * gap), values));
-    const last = Math.max(start + (picked && all === 1 ? values.each : Math.max(values.takes, values.each)), ...stays.map(m => m.end));
+    const one = objects.length === 1 ? values.takes : Math.min(values.each, values.takes); // a single object has all of the time
+    const start = Math.max(values.start, values.how === "drop" ? LIFT : 0), gap = objects.length > 1 ? (values.takes - one) / (objects.length - 1) : 0;
+    const motions = objects.flatMap((o, i) => comes(o.uid, round(start + i * gap), { ...values, each: one }));
+    const last = Math.max(start + values.takes, ...stays.map(m => m.end));
     const end = Math.ceil((last + 1) * 10) / 10, camera = values.camera && !theirs.length;
     const did = await blockbrush.timeline.change({ remove: mine, motions, keys: camera ? orbit(box, now, 0, end) : [], say: picked ? `Bring in ${now.picked.name}`.slice(0, 60) : mine.length ? "Bring them in another way" : "Bring the objects in one by one" });
     whole = !picked;
     await say([
-      objects.length < all ? `The ${objects.length} biggest of ${all} objects: a timeline has no room for more.` : picked ? `${now.picked.name}: ${all === 1 ? "" : all + " objects, one after another, "}from ${start} s. Pick another and make it too.` : all === 1 ? "Your build is one object, so it comes as a whole. Split it up for more." : `${many(all, "object")}, one after another.`,
+      objects.length < all ? `The ${objects.length} biggest of ${all} objects: a timeline has no room for more.` : picked ? `${now.picked.name}: ${all === 1 ? "" : all + " objects, one after another, "}from ${start} s, over ${values.takes} s. Pick another and make it too.` : all === 1 ? "Your build is one object, so it comes as a whole. Split it up for more." : `${many(all, "object")}, one after another.`,
       values.camera && !camera ? "The camera is left to your own keys." : "",
       did.removed.length < mine.length ? "What's on a locked lane stayed." : "Space plays it."
     ].filter(Boolean).join(" "));
