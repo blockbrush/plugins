@@ -27,6 +27,11 @@
         "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The reviewed version, as in its plugin.json." },
         "api": { "const": 1 },
         "kind": { "enum": ["shape", "motion"], "description": "Only when its plugin.json has it: what the plugin is. Left out: a tool with a panel." },
+        "motions": {
+          "type": "array", "minItems": 1, "maxItems": 20,
+          "items": { "type": "object", "required": ["id", "name"], "additionalProperties": false, "properties": { "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,39}$" }, "name": { "type": "string", "minLength": 1, "maxLength": 40 } } },
+          "description": "Only for a pack of motions: as in its plugin.json."
+        },
         "permissions": {
           "type": "array",
           "uniqueItems": true,

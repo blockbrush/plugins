@@ -1,0 +1,36 @@
+{
+  "id": "motion-pack",
+  "name": "Motion pack",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "Make things bounce, shake, orbit or crumble into a heap in your videos. Four new motions, each with its own settings.",
+  "api": 1,
+  "kind": "motion",
+  "motions": [
+    {
+      "id": "bounce",
+      "name": "Bounce"
+    },
+    {
+      "id": "shake",
+      "name": "Shake"
+    },
+    {
+      "id": "orbit",
+      "name": "Orbit"
+    },
+    {
+      "id": "crumble",
+      "name": "Crumble"
+    }
+  ],
+  "permissions": [],
+  "tags": [
+    "video"
+  ],
+  "icon": [
+    "M4 15.5c3 -1 5.5 -.5 8 4.5c.5 -3 1.5 -5.5 3 -8",
+    "M18 9a2 2 0 1 1 0 -4a2 2 0 0 1 0 4z"
+  ],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/motion-pack"
+}

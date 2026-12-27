@@ -133,8 +133,9 @@ blockbrush.motion({
 });
 ```
 
-### `blockbrush.motion({ fields, seconds, about, make })`
+### `blockbrush.motion({ id, fields, seconds, about, make })`
 
+- **`id`** only when the plugin holds [several](#several-in-one-plugin).
 - **`fields`** are the settings, as in a [panel](#panels) (no `list` or `copy`).
 - **`seconds`** is how long a new bar is: 0.1 to 600, 3 unless said.
 - **`about`** is what it turns and grows about: its `"middle"` unless said, or its `"feet"`, so that something squashed stays on
@@ -182,8 +183,25 @@ that, `noBlocks` says so and only `whole` works.
 
 A motion needs no permission. It's told about the object it's given to and nothing else, and of the calls it may use only `info` and `notify`.
 
-[Bounce](../examples/bounce/main.js), [Shake](../examples/shake/main.js) and [Orbit](../examples/orbit/main.js) move the whole object,
-[Crumble](../examples/crumble/main.js) each block.
+### Several in one plugin
+
+A plugin can hold up to 20 motions, so there's one thing to get. List them in `plugin.json`, and hand each over under its id:
+
+```json
+"kind": "motion",
+"motions": [{ "id": "hop", "name": "Hop" }, { "id": "sway", "name": "Sway" }]
+```
+
+```js
+blockbrush.motion({ id: "hop", fields: [ … ], make: … });
+blockbrush.motion({ id: "sway", fields: [ … ], make: … });
+```
+
+Each is a motion of its own in Video mode, by its own name and with its own settings. Only the Plugins window shows them as one, and a click
+on the plugin's tile asks which. All that are listed must be handed over as the script starts. Keep an id once it's out: bars in
+people's builds go by it.
+
+The [Motion pack](../examples/motion-pack/main.js) is one: Bounce, Shake and Orbit move the whole object, Crumble each block.
 
 ## Tools
 
@@ -260,6 +278,7 @@ goes in a function as above.
 | `description` | up to 200 characters, plain text. |
 | `api` | the API version it was written for: `1`. |
 | `kind` | optional: `"shape"` for a [shape](#shapes), `"motion"` for a [motion](#motions). Left out, it's a [tool](#tools). |
+| `motions` | optional, for a motion plugin with [several](#several-in-one-plugin): 1 to 20 of `{ "id", "name" }`, ids like the plugin's, names of 1–40 characters. |
 | `main` | optional, `main.js` if left out: the script's file name, in the same folder as `plugin.json` (no `/`, no `..`), ending `.js`. |
 | `permissions` | optional: a list of [permissions](#permissions), each at most once. |
 | `icon` | optional, its icon on its tab and panel: a list of up to 12 SVG paths (what goes in `d="…"`, starting with `M`), 1,500 characters in all, on a 24 × 24 grid. Blockbrush draws them as lines 2 wide in the text's own colour, never filled. [Tabler Icons](https://tabler.io/icons) (outline) fit as they are. Without one it's a puzzle piece. |
@@ -360,8 +379,8 @@ responding: Stop / Wait". A plugin busy with a long loop is never stopped withou
 `{ event: "shape.make", data: { n, values, face } }`, one at a time, and the client answers with the note
 `{ call: "shape.made", args: { n, blocks, name, note } }`, or `{ n, error }` when `make` threw.
 
-**Motions:** `blockbrush.motion` sends the call `motion.define` with `{ fields, seconds, about }`. Blockbrush asks with the event
-`{ event: "motion.make", data: { n, values, seconds, point, object, blocks, limits } }`, one at a time, `blocks` being
+**Motions:** `blockbrush.motion` sends the call `motion.define` with `{ id, fields, seconds, about }`, once for each motion. Blockbrush asks with the event
+`{ event: "motion.make", data: { n, motion, values, seconds, point, object, blocks, limits } }`, one at a time, `motion` being its id (`""` when it has none) and `blocks`
 `{ palette, kinds: Uint16Array, xyz: Int32Array, size }` or `null`. The client answers with the note
 `{ call: "motion.made", args: { n, whole: Float32Array, blocks: { counts: Uint16Array, keys: Float32Array } | null, note } }`, or `{ n, error }`. A
 moment is twelve numbers: `at`, `move` × 3, `turn` × 3, `size` × 3, `show`, and the `pace` it's reached with (0 to 4, in the order above). `keys` has the blocks' moments one block after

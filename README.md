@@ -4,7 +4,7 @@ Plugins add tools to [Blockbrush](https://blockbrush.app), the Minecraft build p
 write one: a new shape for the Shape tool, a counter for what a build needs, a tool for a kind of build Blockbrush
 doesn't know yet.
 
-This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, twelve plugins of our own and the list of
+This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, nine plugins of our own and the list of
 reviewed plugins, which is the shelf you see in Blockbrush.
 
 ## Using one
@@ -87,7 +87,7 @@ docs/api.md          the plugin API, version 1
 docs/client.js       the `blockbrush` global plugins get, in full
 docs/sandbox.md      how Blockbrush keeps plugins sealed off
 template/            copy this to start a plugin
-examples/            explosion and who-can-spawn (click tools), spiral-stairs (a shape), bounce and crumble (motions) and more
+examples/            explosion and who-can-spawn (click tools), spiral-stairs (a shape), motion-pack (four motions) and more
 index.json           reviewed plugins; its rules in index.schema.json
 scripts/check.js     checks index.json and the manifests here (--fetch: the listed plugins too)
 scripts/serve.js     serves examples/ to a Blockbrush on your computer, to try them

@@ -12,10 +12,7 @@ Small plugins of our own, to read and copy. Each folder is a whole plugin: `plug
 | [camera-shots](camera-shots/) | camera moves worked out from the box round what's filmed and the side the player looks from, one after another, cut or glided to, leaving the player's own keys alone | `edit-timeline` |
 | [take-apart](take-apart/) | moves that add up and end exactly where they began, objects taking turns, a camera that makes room for it | `edit-timeline` |
 | [alive](alive/) | movements in whole rounds, so a looping video has no jump, for the object picked in Scene or for all of them | `edit-timeline` |
-| [bounce](bounce/) | a motion: a function of time for the whole object, squashed about its feet, as long as its bar | |
-| [shake](shake/) | a motion that never looks like a pattern, and begins and ends at rest | |
-| [orbit](orbit/) | a motion round the point the player sets in the view, or one of its own | |
-| [crumble](crumble/) | a motion block by block: a few moments with a pace for each block, and the same backwards | |
+| [motion-pack](motion-pack/) | four motions in one plugin. Bounce, Shake and Orbit move the whole object, Crumble each block | |
 
 The reviewed ones are listed in `index.json`. To try a change of yours, run `node scripts/serve.js` and open Blockbrush with
 `?debug&plugins=http://localhost:8910/index.json`.

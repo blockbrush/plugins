@@ -55,7 +55,7 @@
     }
     if (m.event === "ping") { port.postMessage({ bb: 1, call: "pong", args: { n: m.data && m.data.n } }); return; }
     if (m.event === "shape.make") { if (maker) make(m.data); return; }
-    if (m.event === "motion.make") { if (mover) makeMotion(m.data); return; }
+    if (m.event === "motion.make") { if (movers.size) makeMotion(m.data); return; }
     if (typeof m.event === "string") {
       for (const fn of [...(listeners.get(m.event) || [])]) {
         try { const r = fn(m.data); if (r && typeof r.catch === "function") r.catch(report); }
@@ -152,19 +152,21 @@
   }
 
   // ---- A plugin that is a motion ("kind": "motion" in plugin.json) ----
-  // motion({ fields, seconds, about, make }): the settings, and the function from settings to movement. Blockbrush asks with
-  // "motion.make", one question at a time, and is answered with "motion.made".
+  // motion({ id, fields, seconds, about, make }): the settings, and the function from settings to movement. Blockbrush asks with
+  // "motion.make", one question at a time, and is answered with "motion.made". A pack calls motion() once for each it lists in
+  // plugin.json, with its id there.
   // What make gives back: { whole, block, note }. whole is one track for the object; block(b) gives a track for each block
   // (or nothing: it stays). A track is a function of time, or a list of moments { at, move, turn, size, show, pace }.
   // Either way it's sent as moments of twelve numbers: at, move x y z, turn x y z, size x y z, show, pace.
   const PACES = ["steady", "in", "out", "smooth", "hold"], WIDE = 12, NEAR = [0, 0.01, 0.01, 0.01, 0.4, 0.4, 0.4, 0.004, 0.004, 0.004, 0.008];
-  let mover = null;
+  const movers = new Map(); // id ("" when the plugin is one motion) -> make
   function motion(spec) {
     if (!spec || typeof spec.make !== "function") throw new TypeError("motion() needs { fields, make }, make being a function");
-    if (mover) throw new Error("motion() can only be called once");
-    mover = spec.make;
+    const id = spec.id === undefined ? "" : spec.id;
+    if (movers.has(id)) throw new Error(id ? `motion() was called twice for "${id}"` : "motion() can only be called once, unless each has an id");
+    movers.set(id, spec.make);
     const args = { fields: spec.fields || [] };
-    for (const k of ["seconds", "about"]) if (spec[k] !== undefined) args[k] = spec[k];
+    for (const k of ["id", "seconds", "about"]) if (spec[k] !== undefined) args[k] = spec[k];
     return call("motion.define", args);
   }
   function moment(p, at) {
@@ -218,9 +220,9 @@
   }
   const still = T => T.every(k => k.every((v, c) => c === 0 || c === 11 || v === (c > 6 ? 1 : 0)));
   const flat = L => { const out = new Float32Array(L.length * WIDE); L.forEach((k, i) => out.set(k, i * WIDE)); return out; };
-  async function makeMotion({ n, values, seconds, object, point, blocks: B, limits }) {
+  async function makeMotion({ n, motion: id, values, seconds, object, point, blocks: B, limits }) {
     try {
-      const out = await mover(values, { seconds, object, point });
+      const out = await movers.get(id || "")(values, { seconds, object, point });
       if (!out || typeof out !== "object" || (out.whole == null && out.block == null)) throw new Error("make() gave back no movement: it needs whole, block or both");
       const args = { n, whole: flat(track(out.whole, seconds, 30, 1800, limits.whole)), blocks: null }, give = [args.whole.buffer];
       if (out.block != null) {

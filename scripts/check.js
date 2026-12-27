@@ -34,6 +34,7 @@ function checkManifest(m, where, bad = msg => problems.push(`${where}: ${msg}`))
   if (m.description != null && !isText(m.description, 0, 200)) bad('"description" must be up to 200 characters');
   if (m.api !== 1) bad('"api" must be 1');
   if (m.kind !== undefined && m.kind !== "shape" && m.kind !== "motion") bad('"kind" must be "shape" or "motion", or left out');
+  if (m.motions !== undefined && (m.kind !== "motion" || !Array.isArray(m.motions) || !m.motions.length || m.motions.length > 20 || !m.motions.every(o => o && ID.test(o.id || "") && isText(o.name, 1, 40)) || new Set(m.motions.map(o => o.id)).size !== m.motions.length)) bad('"motions" is for "kind": "motion": 1 to 20 of { "id", "name" }, each id once');
   if (m.main !== undefined && (typeof m.main !== "string" || !MAIN.test(m.main) || m.main.startsWith("."))) bad('"main" must be a .js file name in the same folder');
   if (m.permissions !== undefined && !Array.isArray(m.permissions)) bad('"permissions" must be a list');
   else if (m.permissions) {
@@ -57,7 +58,7 @@ if (index) {
     const bad = msg => problems.push(`index.json plugins[${i}] ${p && p.id || ""}: ${msg}`);
     if (!p || typeof p !== "object") { bad("not an object"); continue; }
     for (const k of KEYS) if (!(k in p)) bad(`"${k}" is required`);
-    for (const k of Object.keys(p)) if (!KEYS.includes(k) && k !== "picture" && k !== "tags" && k !== "kind") bad(`unknown field "${k}"`);
+    for (const k of Object.keys(p)) if (!KEYS.includes(k) && k !== "picture" && k !== "tags" && k !== "kind" && k !== "motions") bad(`unknown field "${k}"`);
     checkManifest(p, null, bad);
     if (ids.has(p.id)) bad("id listed twice"); ids.add(p.id);
     if (!URL_PINNED.test(p.url || "")) bad('"url" must be the raw.githubusercontent.com address of its plugin.json, pinned to a 40-character commit');
@@ -96,6 +97,7 @@ async function fetchAll() {
       const m = JSON.parse((await fetchCapped(p.url, MANIFEST_MAX)).toString("utf8"));
       checkManifest(m, null, bad);
       for (const k of ["id", "version", "api", "kind"]) if (m[k] !== p[k]) bad(`plugin.json says ${k} ${JSON.stringify(m[k])}, the index ${JSON.stringify(p[k])}`);
+      if (JSON.stringify(m.motions) !== JSON.stringify(p.motions)) bad("its motions aren't the ones in the index");
       const asked = [...(m.permissions || [])].sort().join(","), listed = [...p.permissions].sort().join(",");
       if (asked !== listed) bad(`plugin.json asks for [${asked}], the index lists [${listed}]`);
       if ((m.tags || []).join() !== (p.tags || []).join()) bad(`plugin.json's tags are [${m.tags || ""}], the index's [${p.tags || ""}]`);
