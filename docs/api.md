@@ -89,12 +89,17 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
 |---|---|---|
 | `read-selection` | read the selected blocks ([`selection.read`](#selectionread)) and hear when the selection changes | when loading it: it's in the list the load prompt shows |
 | `read-clicks` | take the player's clicks in the view ([`pick.start`](#pickstart)), and read the blocks round a clicked one ([`build.read`](#buildread) with a `box`) | when loading it |
-| `read-build` | read every block on show in the open build ([`build.read`](#buildread)) | when loading it, **and** the first time it reads |
-| `add-object` | add blocks to the build as a new object ([`objects.add`](#objectsadd)) | when loading it, **and** the first time it adds |
-| `change-blocks` | erase and change blocks in the build ([`build.change`](#buildchange)) | when loading it, **and** the first time it changes something |
+| `read-build` | read every block on show in the open build ([`build.read`](#buildread)) | when loading it |
+| `add-object` | add blocks to the build as a new object ([`objects.add`](#objectsadd)) | when loading it |
+| `change-blocks` | erase and change blocks in the build ([`build.change`](#buildchange)) | when loading it |
 
-- An answer to a first-time question (Allow / Don't allow) is kept for that version of the plugin. A new version asks
-  again. The player can take answers back with "Ask me again" in the plugin's ⋯ menu.
+- Loading a plugin is the player's yes to everything it lists. Nothing more is asked when it first reads, adds or
+  changes blocks.
+- A new version that lists nothing more is taken without a question and keeps the answers as they were. One that wants
+  more shows the load prompt again; yes allows the new permissions, and a "Don't allow" given before stays.
+- "Ask me again" in the plugin's menu clears its answers. Then `read-build`, `add-object` and `change-blocks` are each
+  asked about (Allow / Don't allow) the first time they're used, and that answer is kept.
+- So a call can still fail with `denied`: handle it.
 - "Don't allow" makes the call fail with `denied`. The plugin can carry on; asking again in the same run fails at once
   with `denied`, without bothering the player. Esc on the question is "not now": `denied` for this run, asked again in
   the next.
@@ -233,7 +238,7 @@ The blocks are what the player sees: paint, erasing, stair corners and fence joi
 
 ### `build.read`
 
-`blockbrush.build.read()` → `call: "build.read"`, no args. Needs `read-build`; asks the first time.
+`blockbrush.build.read()` → `call: "build.read"`, no args. Needs `read-build`; can fail with `denied`.
 
 The same answer as `selection.read`, with `from: "build"`, for every block on show in the open build.
 
@@ -247,7 +252,7 @@ its roof. Hidden objects and layers stay left out.
 
 ### `build.change`
 
-`blockbrush.build.change({ blocks, say, name })` → `call: "build.change"`. Needs `change-blocks`; asks the first time.
+`blockbrush.build.change({ blocks, say, name })` → `call: "build.change"`. Needs `change-blocks`; can fail with `denied`.
 
 | Argument | |
 |---|---|
@@ -317,7 +322,7 @@ again: `pick.start` then keeps the new settings and answers `{ on: false }`.
 
 ### `objects.add`
 
-`blockbrush.objects.add({ name, blocks, place, carve, replace, data })` → `call: "objects.add"`. Needs `add-object`; asks the first time.
+`blockbrush.objects.add({ name, blocks, place, carve, replace, data })` → `call: "objects.add"`. Needs `add-object`; can fail with `denied`.
 
 | Argument | |
 |---|---|

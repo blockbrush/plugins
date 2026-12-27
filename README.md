@@ -65,8 +65,9 @@ The short version: a plugin can only touch what you let it, and never your other
 - **It can only ask.** Everything a plugin does goes through a short list of calls, and Blockbrush checks every one.
   It can't draw on the page either: it describes a panel and Blockbrush draws it, so a plugin can't fake a Blockbrush
   dialog or a sign-in box.
-- **You say yes first.** Before it loads, you see what it asks for. Reading your whole build, adding blocks
-  or changing them asks again the first time it happens. Anything it does to a build is one step you can undo.
+- **You say yes first.** Before it loads, you see what it asks for, and loading it is your yes to that list. A new
+  version that wants more asks again. You can take your yes back in its menu. Anything it does to a build is one step
+  you can undo.
 - **You can stop it.** Its panel has a Stop button, and a plugin stuck in a loop can't freeze Blockbrush.
 - **Reviewed means a person read it.** The mark says someone read that exact version's code. Plugins that aren't
   listed still load, with a plainer warning: the sandbox protects you either way, the review just adds a pair of eyes.

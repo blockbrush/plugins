@@ -25,8 +25,8 @@ Blockbrush ──MessagePort──▶ Worker (client.js + the plugin's main.js)
 A single `MessagePort` joins the plugin to Blockbrush. Everything that comes through it is treated as a stranger's:
 
 - Only the calls in [api.md](api.md) exist, and each one's arguments are checked for type, size and range.
-- A call needs its permission in `plugin.json`. Reading the whole build, adding blocks and changing blocks also ask the
-  player the first time.
+- A call needs its permission in `plugin.json`. Loading a plugin is the player's yes to what it lists; reading the whole
+  build, adding blocks and changing blocks are asked about again only after "Ask me again" in its menu.
 - Calls are limited in rate and size. A plugin that floods the port or keeps sending nonsense is stopped.
 - Answers are fresh copies of plain data, never Blockbrush's own objects.
 - Block names have to be blocks the game has.
