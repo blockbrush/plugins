@@ -13,6 +13,10 @@ async function open() {
   if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
   const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java"), cls = path.join(DIR, "lab-classes");
   if (!fs.existsSync(cls + "/Lab.class") || fs.statSync(cls + "/Lab.class").mtimeMs < fs.statSync(src).mtimeMs) execFileSync(JAVA + "javac", ["-nowarn", "-d", cls, "-cp", cp, src], { stdio: "inherit" });
+  // A new, empty world every time: what the last run left standing (a clock still running, say) would be in this one's way.
+  const world = (/^level-name=(.*)$/m.exec(fs.readFileSync(DIR + "/server.properties", "utf8")) || [])[1];
+  if (world !== "lab") throw new Error(`The server's world must be called "lab" (level-name in server.properties), as it's deleted at every start`);
+  fs.rmSync(path.join(DIR, "lab"), { recursive: true, force: true });
   const log = fs.openSync(DIR + "/lab.log", "w");
   const p = spawn(JAVA + "java", ["-Xmx1G", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED", "-cp", cls + ":" + cp, "Lab"], { cwd: DIR, stdio: ["pipe", "pipe", log] });
   let rest = "", lines = [], ready, dead = null; const waits = [], started = new Promise((a, b) => { ready = a; p.on("exit", c => { dead = new Error(`The server stopped (${c}), see ${DIR}/lab.log`); b(dead); for (const w of waits.splice(0)) w.no(dead); }); });
@@ -30,9 +34,12 @@ async function open() {
   const version = await started;
   return {
     version, say,
-    // an emptied space with room round the circuit; mode "raw" leaves it as it is, "wake" has every block look round once
-    async load(blocks, mode = "raw") {
-      const lo = [0, 1, 2].map(i => Math.min(...blocks.map(b => b[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...blocks.map(b => b[i])) + 2);
+    // an emptied space with room round the circuit; mode "raw" leaves it as it is, "wake" has every block look round once;
+    // room: more positions [x, y, z] the space must also hold (for blocks put there later)
+    async load(blocks, mode = "raw", room = []) {
+      const pts = [...blocks, ...room];
+      if (!pts.length) throw new Error("load needs at least one block or room position");
+      const lo = [0, 1, 2].map(i => Math.min(...pts.map(b => b[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...pts.map(b => b[i])) + 2);
       const jobs = [say(["box", ...lo, ...hi].join(" ")), ...blocks.map(b => say(["raw", ...b].join(" ")))];
       if (mode === "wake") jobs.push(say("wake"));
       await Promise.all(jobs); return this.all();
@@ -42,6 +49,18 @@ async function open() {
     async tick(n = 1) {
       const out = [];
       for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [] }); else out[out.length - 1].changed.push(cell(l));
+      return out;
+    },
+    // every block of the game with its properties, default and facts per state, as Lab.java's "facts" prints them
+    async facts() {
+      const out = []; let b;
+      for (const l of await say("facts")) {
+        const a = l.split(" ");
+        if (a[0] === "b") out.push(b = { name: a[1], props: [], def: null, states: [] });
+        else if (a[0] === "p") b.props.push([a[1], a[2].split(",")]);
+        else if (a[0] === "d") b.def = a[1] === "-" ? [] : a[1].split(",");
+        else if (a[0] === "s") b.states.push([a[1] === "-" ? [] : a[1].split(","), a.slice(2).map(x => isNaN(x) ? x : Number(x))]);
+      }
       return out;
     },
     close: () => new Promise(r => { p.on("exit", r); p.stdin.end(); }),

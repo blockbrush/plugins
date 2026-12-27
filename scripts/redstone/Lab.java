@@ -4,9 +4,11 @@
 //   raw x y z state         puts a block there as it is: nothing round it notices
 //   put x y z state         puts it there as /setblock does: its neighbours notice
 //   wake                    every block in the box tells its neighbours once, from the bottom up, north to south, west to east
-//   use x y z               a right-click on a lever, button, repeater or comparator
+//   use x y z               a right-click on a lever, button, repeater, comparator, door, trapdoor, fence gate or note block
 //   tick n                  n game ticks, each answered by "t <i> <block ticks waiting>" and "c x y z state" for what changed
 //   all                     "c x y z state" for every block that isn't air
+//   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
+//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid" per state
 import com.mojang.brigadier.StringReader;
 import java.io.*;
 import java.lang.reflect.*;
@@ -28,7 +30,7 @@ public class Lab {
   static PrintStream out;
   static MinecraftServer server;
   static ServerLevel level;
-  static Method tickServer;
+  static Method tickServer, pollTask;
   static int[] box;
   static BlockState[] seen;
 
@@ -43,6 +45,8 @@ public class Lab {
     level = server.overworld();
     tickServer = MinecraftServer.class.getDeclaredMethod("tickServer", BooleanSupplier.class);
     tickServer.setAccessible(true);
+    pollTask = MinecraftServer.class.getDeclaredMethod("pollTask");
+    pollTask.setAccessible(true);
     server.submit(() -> { server.tickRateManager().setFrozen(true); }).join();
     out.println("ready " + net.minecraft.SharedConstants.getCurrentVersion().name()); out.flush();
     BufferedReader in = new BufferedReader(new InputStreamReader(orders, "UTF-8"));
@@ -101,10 +105,17 @@ public class Lab {
         if (box != null) empty();
         box = new int[6]; for (int i = 0; i < 6; i++) box[i] = Integer.parseInt(a[i + 1]);
         for (int x = (box[0] >> 4) - 1; x <= (box[3] >> 4) + 1; x++) for (int z = (box[2] >> 4) - 1; z <= (box[5] >> 4) + 1; z++) level.setChunkForced(x, z, true);
-        // a forced chunk only ticks once the game has gone round a few times
-        for (int i = 0; i < 40; i++) step();
+        // a forced chunk's block ticks only run once its entities are read in, which ends in a task for this
+        // thread: we are inside one, so those tasks have to be run by hand
+        for (int i = 0; i < 400 && !ticking(); i++) { step(); while ((Boolean) pollTask.invoke(server)) { } if (i > 8) Thread.sleep(2); }
+        if (!ticking()) throw new IllegalStateException("the chunks never started ticking");
+        step(); step();
         empty();
+        // torch burnout remembers recent toggles in a static map that outlives the circuit before
+        Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true);
+        ((Map<?, ?>) f.get(null)).clear();
       }
+      case "facts" -> facts();
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
       case "put" -> level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL);
       case "wake" -> cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); });
@@ -120,6 +131,12 @@ public class Lab {
       }
       default -> throw new IllegalArgumentException("unknown order " + a[0]);
     }
+  }
+
+  static boolean ticking() {
+    for (int x = box[0] >> 4; x <= box[3] >> 4; x++) for (int z = box[2] >> 4; z <= box[5] >> 4; z++)
+      if (!level.isPositionTickingWithEntitiesLoaded(net.minecraft.world.level.ChunkPos.pack(x, z))) return false;
+    return true;
   }
 
   static void step() throws Exception {
@@ -153,6 +170,47 @@ public class Lab {
       Method m = ComparatorBlock.class.getDeclaredMethod("refreshOutputState", net.minecraft.world.level.Level.class, BlockPos.class, BlockState.class);
       m.setAccessible(true); m.invoke(b, level, p, s);
     }
+    else if (b instanceof DoorBlock d) { if (d.type().canOpenByHand()) d.setOpen(null, level, s, p, !d.isOpen(s)); }
+    else if (b instanceof TrapDoorBlock) {
+      Method m = TrapDoorBlock.class.getDeclaredMethod("getType"); m.setAccessible(true);
+      if (((net.minecraft.world.level.block.state.properties.BlockSetType) m.invoke(b)).canOpenByHand()) {
+        Method t = TrapDoorBlock.class.getDeclaredMethod("toggle", BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class, net.minecraft.world.entity.player.Player.class);
+        t.setAccessible(true); t.invoke(b, s, level, p, null);
+      }
+    }
+    // a player turns an opening gate to face away from them; this one is used from the side it faces, so it keeps its facing
+    else if (b instanceof FenceGateBlock) level.setBlock(p, s.cycle(BlockStateProperties.OPEN), 10);
+    else if (b instanceof NoteBlock) {
+      s = s.cycle(BlockStateProperties.NOTE);
+      level.setBlock(p, s, 3);
+      Method m = NoteBlock.class.getDeclaredMethod("playNote", net.minecraft.world.entity.Entity.class, BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class);
+      m.setAccessible(true); m.invoke(b, null, s, level, p);
+    }
     else throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
+  }
+
+  static <T extends Comparable<T>> String val(net.minecraft.world.level.block.state.properties.Property<T> q, BlockState s) { return q.getName(s.getValue(q)); }
+  static String vals(List<net.minecraft.world.level.block.state.properties.Property<?>> ps, BlockState s) {
+    StringBuilder b = new StringBuilder(); for (var q : ps) { if (b.length() > 0) b.append(','); b.append(val(q, s)); } return b.length() == 0 ? "-" : b.toString();
+  }
+  static <T extends Comparable<T>> String all(net.minecraft.world.level.block.state.properties.Property<T> q) {
+    StringBuilder b = new StringBuilder(); for (T v : q.getPossibleValues()) { if (b.length() > 0) b.append(','); b.append(q.getName(v)); } return b.toString();
+  }
+  static void facts() {
+    var g = net.minecraft.world.level.EmptyBlockGetter.INSTANCE; BlockPos o = BlockPos.ZERO;
+    for (Block b : BuiltInRegistries.BLOCK) {
+      out.println("b " + BuiltInRegistries.BLOCK.getKey(b).getPath());
+      List<net.minecraft.world.level.block.state.properties.Property<?>> ps = new ArrayList<>(b.getStateDefinition().getProperties());
+      ps.sort(Comparator.comparing(net.minecraft.world.level.block.state.properties.Property::getName));
+      for (var q : ps) out.println("p " + q.getName() + " " + all(q));
+      out.println("d " + vals(ps, b.defaultBlockState()));
+      for (BlockState s : b.getStateDefinition().getPossibleStates()) {
+        int[] m = new int[3]; SupportType[] t = { SupportType.FULL, SupportType.CENTER, SupportType.RIGID };
+        for (var d : net.minecraft.core.Direction.values()) for (int k = 0; k < 3; k++) if (s.isFaceSturdy(g, o, d, t[k])) m[k] |= 1 << d.ordinal();
+        out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
+          + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
+          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName());
+      }
+    }
   }
 }
