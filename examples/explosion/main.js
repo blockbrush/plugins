@@ -1,22 +1,21 @@
 // Explosion: click a block and it blows a crater there, as the game would. It reads the blocks round the click
 // (which "read-clicks" allows), works out which ones go, and erases them in one undo step ("change-blocks").
 
-// ---- how well each block stands up to a blast: the game's own numbers (Java 26.3). What's not listed has 6, as stone does ----
+// ---- how well each block stands up to a blast: the game's own numbers (Java 26.4). What's not listed has 6, as stone does ----
 const WOOD = "(oak|spruce|birch|jungle|acacia|cherry|dark_oak|pale_oak|mangrove|poplar|bamboo|bamboo_mosaic|crimson|warped)";
 const RESISTANCE = [
   [1200, "bedrock|(crying_)?obsidian|(chipped_|damaged_)?anvil|enchanting_table|end_portal(_frame)?|end_gateway|(repeating_|chain_)?command_block|barrier|light|structure_block|jigsaw|test(_instance)?_block|netherite_block|ancient_debris|respawn_anchor|reinforced_deepslate|heavy_core|ender_chest"],
   [100, "water|lava"], [50, "trial_spawner|vault"], [10, "creaking_heart"], [9, "end_stone.*|dragon_egg"], [6, "smooth_(red_)?sandstone.*|smooth_quartz.*|.*copper_(trap)?door|nether_brick_fence|hardened_clay"],
   [5, "spawner|iron_(trap)?door|bell"], [4.8, "hopper"], [4, "cobweb"], [2.8, "blue_ice"], [1.4, ".*glazed_terracotta"], [4.2, ".*terracotta|(smooth_|polished_)?basalt"], [1.8, ".*_concrete(_stairs|_slab)?"],
-  [3.5, "(blast_)?furnace|(soul_|.*copper_)?lantern|dispenser|dropper|smoker|stonecutter|lodestone|crafter"], [0.65, "dirt_path"], [0.25, "suspicious_.*|powder_snow"], [0.75, "infested_.*|calcite"],
+  [3.5, "(blast_)?furnace|(soul_|.*copper_)?lantern|dispenser|dropper|smoker|stonecutter|lodestone|crafter"], [0.65, "dirt_path"], [0.25, "suspicious_.*|powder_snow"], [0.75, "infested_.*|(polished_)?calcite.*"],
   [3, WOOD + "_(planks|stairs|slab|fence|fence_gate|door|trapdoor|shelf)|bamboo_mosaic|.*_ore|lapis_block|packed_mud|mud_brick.*|cocoa|beacon|observer|conduit|sculk_catalyst|sculk_shrieker|pointed_dripstone|sulfur_spike"],
   [2.5, ".*_table|(trapped_)?chest|dried_kelp_block|loom|barrel|lectern"], [2, ".*_(log|wood|hyphae)|(stripped_)?(crimson|warped)_stem|cauldron|.*_cauldron|.*shulker_box|(soul_)?campfire|(stripped_)?bamboo_block|bone_block"],
-  [1.5, "(sticky_)?piston(_head)?|.*bookshelf|.*amethyst.*|.*_sensor"], [1, ".*_(head|skull|sign|banner)|(carved_)?pumpkin|jack_o_lantern|melon|.*wart_block|bamboo(_sapling)?|shroomlight|dripstone_block"],
+  [1.5, "(sticky_)?piston(_head)?|.*bookshelf|.*amethyst.*|ice_crystal|.*_sensor"], [1, ".*_(head|skull|sign|banner)|(carved_)?pumpkin|jack_o_lantern|melon|.*wart_block|bamboo(_sapling)?|shroomlight|dripstone_block"],
   [0.8, ".*_wool(_stairs|_slab)?|note_block|(chiseled_|cut_)?(red_)?sandstone(_stairs|_wall)?|(cut_)?red_sandstone_slab|(chiseled_)?quartz_(block|pillar|stairs|slab|bricks)"], [0.7, "(.*_)?rail|(muddy_)?mangrove_roots"],
-  [0.6, "grass_block|gravel|farmland|clay|mycelium|composter|beehive|honeycomb_block|(wet_)?sponge"], [0.5, ".*dirt|(red_|soul_)?sand|.*_(pressure_plate|button|concrete_powder)|(packed_|frosted_)?ice|(.*_)?cake|turtle_egg|sniffer_egg|podzol|lever|soul_soil|brewing_stand|hay_block|magma_block|target|mud"],
+  [0.6, "snow_brick.*|grass_block|gravel|farmland|clay|mycelium|composter|beehive|honeycomb_block|(wet_)?sponge"], [0.5, ".*dirt|(red_|soul_)?sand|.*_(pressure_plate|button|concrete_powder)|(packed_|frosted_|brittle_|chiseled_packed_)?ice|packed_ice_brick.*|icicle|(.*_)?cake|turtle_egg|sniffer_egg|podzol|lever|soul_soil|brewing_stand|hay_block|magma_block|target|mud"],
   [0.4, ".*_nylium|ladder|cactus|netherrack|chorus_plant|chorus_flower"], [0.3, ".*glass(_pane)?|.*froglight|glowstone|redstone_lamp|sea_lantern|bee_nest"], [0.2, ".*_(leaves|bed)|snow_block|.*mushroom_block|mushroom_stem|vine|glow_lichen|daylight_detector|sculk|sculk_vein"],
   [0.1, ".*_carpet|(.*_)?candle|snow|(pale_)?moss_block|big_dripleaf(_stem)?"],
   [0, "(.*_)?air|.*(sapling|propagule|roots|grass|fern|bush|seagrass|dandelion|torchflower|poppy|orchid|allium|bluet|tulip|daisy|cornflower|rose|valley|mushroom|torch|fire|crop|coral|fan|fungus|vines|vines_plant|azalea|eyeblossom|pot)|(attached_)?(melon|pumpkin)_stem|potted_.*|tnt|redstone_wire|wheat|cactus_flower|sugar_cane|nether_portal|repeater|resin_(clump|block)|lily_pad|nether_wart|tripwire(_hook)?|carrots|potatoes|comparator|slime_block|sunflower|lilac|peony|end_rod|beetroots|structure_void|kelp(_plant)?|dried_ghast|sea_pickle|bubble_column|scaffolding|nether_sprouts|honey_block|spore_blossom|pink_petals|wildflowers|leaf_litter|small_dripleaf|frogspawn|pale_hanging_moss|red_shrub|moving_piston|pitcher_plant"]
-  
 ].map(([value, names]) => [value, new RegExp("^(" + names + ")$")]);
 
 const base = name => name.replace(/^minecraft:/, "").replace(/\[.*$/, "");
