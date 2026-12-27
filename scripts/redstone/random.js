@@ -2,11 +2,12 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|all]
+//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
 //   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
 //   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, walls, string, leaves, scaffolding, with pistons;
-//   falls: sand and what falls like it, plates and what it lands in, with rails'; flows: those, water, lava, buckets; all: everything
+//   falls: sand and what falls like it, plates and what it lands in, with rails'; flows: those, water, lava, buckets;
+//   looks: stairs, mushroom blocks and others that change beside a neighbour, ladders, signs, lanterns, with pistons; all: everything
 const F = require("./facts");
 
 const FLATS = ["north_south", "east_west", "north_south", "east_west", "ascending_east", "ascending_north", "ascending_west", "ascending_south"];
@@ -75,6 +76,10 @@ const KINDS = [
   { name: "landing", w: 4, falls: true, state: r => r.pick(["cobweb", "powder_snow", "soul_sand", "snow[layers=1]", "snow[layers=3]", "short_grass", "oak_slab[waterlogged=true]", "oak_leaves[persistent=true,waterlogged=true]", "red_carpet", "ice", "mud"]) },
   { name: "water", w: 7, flows: true, state: r => r.p(0.7) ? "water" : "lava" },
   { name: "wet", w: 5, flows: true, state: r => r.pick(["soul_sand", "magma_block", "potent_sulfur", "oak_slab", "oak_fence", "oak_stairs[facing=east]", "iron_trapdoor", "iron_bars", "oak_stairs[facing=north,half=top]", "blue_ice", "soul_soil", "short_grass", "white_candle[lit=true]", "scaffolding[distance=0]", "cobweb"]) },
+  { name: "looks", w: 10, looks: true, state: r => r.pick(["oak_stairs", "stone_stairs"].map(n => `${n}[facing=${r.pick(H4)},half=${r.pick(["top", "bottom", "bottom"])}]`)) },
+  { name: "skins", w: 5, looks: true, state: r => r.pick(["mushroom_stem", "red_mushroom_block", "brown_mushroom_block", "mushroom_stem", "grass_block", "snow_block", "podzol", "campfire", "hay_block"]) },
+  { name: "hung", w: 5, looks: true, state: r => r.pick([`ladder[facing=${r.pick(H4)}]`, `wall_torch[facing=${r.pick(H4)}]`, `oak_wall_sign[facing=${r.pick(H4)}]`, `red_wall_banner[facing=${r.pick(H4)}]`, "lantern", "lantern[hanging=true]", "oak_sign", "red_banner", "oak_hanging_sign",
+    `oak_wall_hanging_sign[facing=${r.pick(H4)}]`, "white_candle", `amethyst_cluster[facing=${r.pick(H6)}]`, "soul_lantern[hanging=true]", `soul_wall_torch[facing=${r.pick(H4)}]`]) },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 const COPPER = ["copper_chest", "waxed_copper_chest", "weathered_copper_chest", "waxed_oxidized_copper_chest"];
@@ -158,7 +163,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails && !k.falls && !k.flows).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails && !k.falls && !k.flows && !k.looks).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -440,8 +445,8 @@ module.exports = { circuit, shrink, KINDS, needs, mulberry32 };
 if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
-  const names = f => KINDS.filter(f).map(x => x.name);
-  const kinds = k === "falls" ? names(x => !x.items && !x.things && !x.makers && !x.flows) : k === "flows" ? names(x => !x.items && !x.things && !x.makers || x.name === "dispenser") : k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "things" ? names(x => !x.makers && !x.rails && !x.falls && !x.flows && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails && !x.falls && !x.flows) : k === "rails" ? names(x => !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
+  const names = f => KINDS.filter(x => f(x) && (!x.looks || k === "all" || k === "looks")).map(x => x.name);
+  const kinds = k === "looks" ? names(x => x.looks || !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "falls" ? names(x => !x.items && !x.things && !x.makers && !x.flows) : k === "flows" ? names(x => !x.items && !x.things && !x.makers || x.name === "dispenser") : k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "things" ? names(x => !x.makers && !x.rails && !x.falls && !x.flows && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails && !x.falls && !x.flows) : k === "rails" ? names(x => !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }

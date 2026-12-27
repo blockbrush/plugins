@@ -2725,15 +2725,15 @@ const box = (x, y, z) => [x - HALF_WIDE, y, z - HALF_WIDE, x + HALF_WIDE, y + HI
 function letFall(w, s, x, y, z) {
   w.set(x, y, z, fluidBlock(w, fluidOf(s)), TELLS | SHOWS);
   if (s.p.waterlogged === "true") s = w.T.with(s, "waterlogged", false);
-  w.falling.push({ id: ++w.fell, s, x: x + 0.5, y, z: z + 0.5, vx: 0, vy: 0, vz: 0, ox: x + 0.5, oy: y, oz: z + 0.5, time: 0, ground: false, under: null, stuck: null, moves: [], pushed: null, dead: false });
+  w.falling.push({ id: ++w.fell, s, x: x + 0.5, y, z: z + 0.5, vx: 0, vy: 0, vz: 0, ox: x + 0.5, oy: y, oz: z + 0.5, time: 0, ground: false, under: null, stuck: null, drop: 0, moves: [], pushed: null, dead: false });
 }
 
 // what a block is to something that falls, within its own place; pushing: the way a piston is moving it just now
-const FULL = [[0, 0, 0, 1, 1, 1]], TOP = [[0, 0.875, 0, 1, 1, 1]], FOOT = [[0, 0, 0, 1, 0.125, 1]];
+const FULL = [[0, 0, 0, 1, 1, 1]], SUNK = [[0, 0, 0, 1, Math.fround(0.9), 1]], TOP = [[0, 0.875, 0, 1, 1, 1]], FOOT = [[0, 0, 0, 1, 0.125, 1]];
 function boxesFor(w, s, x, y, z, e, pushing) {
   if (s.moving) return moverBoxes(w, x, y, z, pushing);
   if (s.name === "scaffolding") return e.y > y + 1 - NEAR ? TOP : s.v.distance && s.v.bottom && e.y > y - NEAR ? FOOT : [];
-  return s.name === "powder_snow" ? FULL : s.boxes;
+  return s.name === "powder_snow" ? e.drop > 2.5 ? SUNK : FULL : s.boxes;
 }
 // every box of the blocks an area touches: [box, x, y, z]
 function solids(w, a, e, pushing) {
@@ -2831,6 +2831,10 @@ function feels(w, e, moves) {
     if (!m[0] && !m[1] && !m[2]) { look(from, to); continue; }
     for (const a of axesOf(m)) if (m[a]) { const next = at.slice(); next[a] += m[a]; look(at, next); at = next; }
   }
+  // how far it has dropped since it last stood or was held up: after 2.5 blocks powder snow gives a little
+  const dy = moves.reduce((n, [from, to]) => n + (to[1] - from[1]), 0);
+  if (dy < 0) e.drop -= dy;
+  if (e.ground) e.drop = 0;
 }
 // pushed by a piston; no more than half a block one way within a tick
 function pushedBy(w, e, d, by) {
@@ -2925,20 +2929,46 @@ const EARTH = /^((coarse_|rooted_)?dirt|mud|muddy_mangrove_roots|(pale_)?moss_bl
 const lies = holds => ({ shape(w, s, x, y, z) { return holds(w.get(x, y - 1, z)) ? s : w.AIR; } });
 const carpet = lies(b => !b.air), plant = lies(b => EARTH.test(b.name)), standing = lies(b => !!(b.center & bit(U)));
 const fullTop = b => b.boxes.some(a => a[4] >= 1 && a[0] <= 0 && a[2] <= 0 && a[3] >= 1 && a[5] >= 1);
-const snowLayer = lies(b => !/^(ice|barrier)$/.test(b.name) && (/^(honey_block|soul_sand|mud)$/.test(b.name) || fullTop(b) || b.name === "snow" && b.v.layers === 8));
+const snowLayer = lies(b => !/^(ice|barrier)$/.test(b.name) && (/^(honey_block|soul_sand|mud)$/.test(b.name) || b.name === "scaffolding" || fullTop(b) || b.name === "snow" && b.v.layers === 8));
 const PLANTS = /^(short_grass|fern|dandelion|golden_dandelion|torchflower|poppy|blue_orchid|allium|azure_bluet|(red|orange|white|pink)_tulip|oxeye_daisy|cornflower|lily_of_the_valley)$/;
+// what hangs or stands on another block and goes with it: `side` says which way that block is, `holds` whether it's enough
+const leans = (side, holds) => ({
+  shape(w, s, x, y, z, d) { const b = side(s); return d === b && !holds(w.get(x + DX[b], y + DY[b], z + DZ[b]), OPP[b]) ? w.AIR : s; },
+});
+const behind = s => OPP[s.dir], beneath = () => D;
+const faced = (b, d) => !!(b.sturdy & bit(d)), middle = (b, d) => !!(b.center & bit(d)), firm = b => b.firm;
+const ladder = leans(behind, faced), wallSign = leans(behind, firm), sign = leans(beneath, firm), hangingSign = leans(() => U, middle);
+const lantern = leans(s => s.v.hanging ? U : D, middle);
+// a sign on a bracket stays whatever goes
+// ----- blocks that look different beside others -----
+// Stairs turn a corner with the stairs before or behind them, a mushroom block has no skin where it touches its own kind, earth is white under
+// snow, a campfire smokes higher over hay. None of it is a signal, but an observer sees it.
+const isStairs = (b, s) => /_stairs$/.test(b.name) && b.p.half === s.p.half;
+const stairs = {
+  shape(w, s, x, y, z, d) {
+    if (d < N) return s;
+    const at = e => w.get(x + DX[e], y, z + DZ[e]), across = b => isStairs(b, s) && b.dir < W !== s.dir < W;
+    const open = e => { const b = at(e); return !(isStairs(b, s) && b.dir === s.dir); };
+    const ahead = at(s.dir), back = at(OPP[s.dir]);
+    return w.T.with(s, "shape", across(ahead) && open(OPP[ahead.dir]) ? ahead.dir === LEFT[s.dir] ? "outer_left" : "outer_right"
+      : across(back) && open(back.dir) ? back.dir === LEFT[s.dir] ? "inner_left" : "inner_right" : "straight");
+  },
+};
+const mushroom = { shape(w, s, x, y, z, d, nx, ny, nz, ns) { return ns.name === s.name ? w.T.with(s, SIDE[d], false) : s; } };
+const snowy = { shape(w, s, x, y, z, d, nx, ny, nz, ns) { return d === U ? w.T.with(s, "snowy", /^(snow|snow_block|powder_snow)$/.test(ns.name)) : s; } };
+const campfire = { shape(w, s, x, y, z, d, nx, ny, nz, ns) { return d === D ? w.T.with(s, "signal_fire", ns.name === "hay_block") : s; } };
 // what else does something to what falls through it
-const cobweb = { inside(w, s, x, y, z, e) { e.stuck = [0.25, Math.fround(0.05), 0.25]; } };
+const cobweb = { inside(w, s, x, y, z, e) { e.stuck = [0.25, Math.fround(0.05), 0.25]; e.drop = 0; } };
 const honey = {
   insideOf: s => s.boxes,
   inside(w, s, x, y, z, e) {
     const v = e.vy / DRAG + 0.08, wide = 0.4375 + HALF_WIDE;
     if (e.ground || e.y > y + 0.9375 - EDGE || v >= -0.08 || !(Math.abs(x + 0.5 - e.x) + EDGE > wide || Math.abs(z + 0.5 - e.z) + EDGE > wide)) return;
     if (v < -0.13) { e.vx *= -0.05 / v; e.vz *= -0.05 / v; }
-    e.vy = (-0.05 - 0.08) * DRAG;
+    e.vy = (-0.05 - 0.08) * DRAG; e.drop = 0;
   },
 };
-const snowdrift = { inside(w, s, x, y, z, e) { e.stuck = [Math.fround(0.9), 1.5, Math.fround(0.9)]; } };
+const snowdrift = { inside(w, s, x, y, z, e) { e.stuck = [Math.fround(0.9), 1.5, Math.fround(0.9)]; e.drop = 0; } };
 // ----- water and lava -----
 // A flow looks again some ticks after something near it changed: what isn't a source takes its height from beside and above it, runs dry
 // with nothing to feed it, then spreads, down first, else to the sides that reach a drop soonest. It washes small things away and
@@ -3105,6 +3135,7 @@ const bubbles = {
     if (!now) return;
     const up = w.get(x, y + 1, z), top = !up.boxes.length && !up.moving && !up.fluid;
     e.vy = s.v.drag ? Math.max(top ? -0.9 : -0.3, e.vy - 0.03) : Math.min(top ? 1.8 : 0.7, e.vy + (top ? 0.1 : 0.06));
+    if (!top) e.drop = 0;
   },
 };
 // potent sulfur under water: over lava its geyser never stops, over magma it comes and goes by the world's seed, which isn't run
@@ -3137,6 +3168,7 @@ const geyser = {
 
 const KINDS = {
   snow: snowLayer, torch: standing, soul_torch: standing, copper_torch: standing, moss_carpet: carpet, cobweb, honey_block: honey, powder_snow: snowdrift, bubble_column: bubbles, water: fluidKind, lava: fluidKind, potent_sulfur: geyser,
+  ladder, campfire, soul_campfire: campfire, grass_block: snowy, podzol: snowy, mycelium: snowy, mushroom_stem: mushroom, red_mushroom_block: mushroom, brown_mushroom_block: mushroom,
   target, scaffolding, tripwire: strand, tripwire_hook: hook,
   rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
   ...READS,
@@ -3150,7 +3182,9 @@ const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
     /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf :
-    /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /_wall$/.test(name) ? wall : /leaves$/.test(name) ? leaves :
+    /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /_wall$/.test(name) ? wall : /leaves$/.test(name) ? leaves : /_stairs$/.test(name) ? stairs :
+    /_wall_hanging_sign$/.test(name) ? PLAIN : /_hanging_sign$/.test(name) ? hangingSign : /_wall_(sign|banner)$/.test(name) ? wallSign : /_(sign|banner)$/.test(name) ? sign :
+    /(^|_)lantern$/.test(name) && name !== "sea_lantern" && name !== "jack_o_lantern" ? lantern : /wall_torch$|amethyst_cluster$|amethyst_bud$|^ice_crystal$/.test(name) ? ladder :
     /^(suspicious_)?(red_)?sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$/.test(name) ? falls : /_carpet$/.test(name) && name !== "pale_moss_carpet" ? carpet : PLANTS.test(name) ? plant : PLAIN);
 }
 

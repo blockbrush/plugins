@@ -422,6 +422,21 @@ add("bubble column soul_sand", [[0, 0, 0, "soul_sand"], [0, 1, -1, "glass"], [0,
 add("bubble column magma_block", [[0, 0, 0, "magma_block"], [0, 1, -1, "glass"], [0, 1, 1, "glass"], [0, 2, -1, "glass"], [0, 2, 1, "glass"], [0, 3, -1, "glass"], [0, 3, 1, "glass"], [0, 4, -1, "glass"], [0, 4, 1, "glass"], [0, 5, -1, "glass"], [0, 5, 1, "glass"], [0, 6, -1, "glass"], [0, 6, 1, "glass"], [0, 7, -1, "glass"], [0, 7, 1, "glass"], [-1, 1, 0, "glass"], [1, 1, 0, "glass"], [-1, 2, 0, "glass"], [1, 2, 0, "glass"], [-1, 3, 0, "glass"], [1, 3, 0, "glass"], [-1, 4, 0, "glass"], [1, 4, 0, "glass"], [-1, 5, 0, "glass"], [1, 5, 0, "glass"], [-1, 6, 0, "glass"], [1, 6, 0, "glass"], [-1, 7, 0, "glass"], [1, 7, 0, "glass"], [0, 1, 0, "water"], [0, 2, 0, "water"], [0, 3, 0, "water"], [0, 4, 0, "water"], [0, 5, 0, "water"], [0, 6, 0, "water"], [0, 7, 0, "water"]], [T(40), { put: [0, 12, 0, "sand"] }, T(60), { put: [0, 0, 0, "stone"] }, T(60)], "wake");
 add("geyser", [[0, -1, 0, "lava"], [0, 0, 0, "potent_sulfur"], [0, 1, -1, "glass"], [0, 1, 1, "glass"], [0, 2, -1, "glass"], [0, 2, 1, "glass"], [0, 3, -1, "glass"], [0, 3, 1, "glass"], [0, 4, -1, "glass"], [0, 4, 1, "glass"], [0, 5, -1, "glass"], [0, 5, 1, "glass"], [0, 6, -1, "glass"], [0, 6, 1, "glass"], [0, 7, -1, "glass"], [0, 7, 1, "glass"], [-1, 1, 0, "glass"], [1, 1, 0, "glass"], [-1, 2, 0, "glass"], [1, 2, 0, "glass"], [-1, 3, 0, "glass"], [1, 3, 0, "glass"], [-1, 4, 0, "glass"], [1, 4, 0, "glass"], [-1, 5, 0, "glass"], [1, 5, 0, "glass"], [-1, 6, 0, "glass"], [1, 6, 0, "glass"], [-1, 7, 0, "glass"], [1, 7, 0, "glass"], [0, 1, 0, "water"], [0, 2, 0, "water"]], [T(10), { put: [0, 8, 0, "sand"] }, T(200)], "wake");
 
+for (const up of [2, 3, 4, 6]) add(`sand onto powder snow from ${up} up`, [[0, Y, 0, "powder_snow"], [0, Y + up, 0, "sand"]], [T(40)], "wake");
+add("snow on scaffolding", [[0, Y, 0, "scaffolding[distance=0]"], [0, Y + 1, 0, "snow"]], [{ put: [1, Y + 1, 0, "stone"] }, T(10)], "wake");
+add("sand through a cobweb onto powder snow", [[0, Y, 0, "powder_snow"], [0, Y + 2, 0, "cobweb"], [0, Y + 5, 0, "sand"]], [T(160)], "wake");
+
+// blocks that look different beside others, and what hangs on them
+const EYES = [[1, Y + 1, 0, "observer[facing=down]"], [1, Y + 2, 0, "redstone_wire"]];
+add("stairs turn a corner", [...floor(5), [1, Y, 0, "oak_stairs[facing=east]"], ...EYES], [{ put: [2, Y, 0, "stone_stairs[facing=north]"] }, T(6), { put: [2, Y, 0, "air"] }, T(6), { put: [0, Y, 0, "oak_stairs[facing=south]"] }, T(6), { put: [0, Y, 0, "oak_stairs[facing=south,half=top]"] }, T(6)]);
+add("stairs in a row beside a corner", [...floor(5), [1, Y, 0, "oak_stairs[facing=east]"], [1, Y, 1, "oak_stairs[facing=east]"], [1, Y, -1, "oak_stairs[facing=east]"]], [{ put: [2, Y, 0, "oak_stairs[facing=north]"] }, T(4), { put: [1, Y, 1, "air"] }, T(4), { put: [1, Y, -1, "air"] }, T(4)]);
+add("mushroom blocks lose their skin", [...floor(5), LV, P(1), [2, Y, 0, "mushroom_stem"], [4, Y, 0, "mushroom_stem"], [4, Y + 1, 0, "observer[facing=down]"], [3, Y, 1, "red_mushroom_block"], [4, Y - 1, 0, "mushroom_stem"]], onOff(0, Y, 0, 10));
+add("grass under snow", [[0, Y, 0, "grass_block"], [1, Y, 0, "podzol"]], [{ put: [0, Y + 1, 0, "snow_block"] }, T(3), { put: [1, Y + 1, 0, "snow"] }, T(3), { put: [0, Y + 1, 0, "air"] }, T(3)]);
+add("campfire over hay", [[0, Y, 0, "stone"], [0, Y + 1, 0, "campfire"]], [{ put: [0, Y, 0, "hay_block"] }, T(3), { put: [0, Y, 0, "stone"] }, T(3)]);
+const HANGS = [["ladder[facing=east]", 1, 0], ["wall_torch[facing=east]", 1, 0], ["soul_wall_torch[facing=east]", 1, 0], ["oak_wall_sign[facing=east]", 1, 0], ["red_wall_banner[facing=east]", 1, 0], ["lantern", 0, 1], ["oak_sign", 0, 1], ["red_banner", 0, 1], ["white_candle", 0, 1], ["lantern[hanging=true]", 0, -1], ["oak_hanging_sign", 0, -1],
+  ["oak_wall_hanging_sign[facing=south]", 1, 0], ["amethyst_cluster[facing=up]", 0, 1], ["ladder[facing=east,waterlogged=true]", 1, 0]];
+for (const [what, dx, dy] of HANGS) add("its hold goes: " + what, [[0, Y, 0, "stone"], [dx, Y + dy, 0, what]], [T(2), { put: [0, Y, 0, "glass"] }, T(2), { put: [0, Y, 0, "oak_slab"] }, T(2), { put: [0, Y, 0, "air"] }, T(8)]);
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?
