@@ -2,12 +2,13 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|all]
+//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
 //   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
-//   makers: crafters, furnaces, brewing stands, composters, with items; all: everything
+//   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, leaves, scaffolding, with pistons; all: everything
 const F = require("./facts");
 
+const FLATS = ["north_south", "east_west", "north_south", "east_west", "ascending_east", "ascending_north", "ascending_west", "ascending_south"];
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const DIRS = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] }, H4 = Object.keys(DIRS);
 const H6 = [...H4, "up", "down"], DIRS6 = { ...DIRS, up: [0, 1, 0], down: [0, -1, 0] };
@@ -59,6 +60,12 @@ const KINDS = [
   { name: "furnace", w: 2, makers: true, state: r => `${r.pick(["furnace", "blast_furnace", "smoker"])}[facing=${r.pick(H4)}]` },
   { name: "brewing_stand", w: 2, makers: true, state: r => r.pick(["brewing_stand", "brewing_stand", "brewing_stand[has_bottle_0=true]"]) },
   { name: "composter", w: 2, makers: true, state: r => `composter[level=${r.int(0, 8)}]` },
+  { name: "powered_rail", w: 4, rails: true, state: r => `${r.pick(["powered_rail", "powered_rail", "activator_rail"])}[shape=${r.pick(FLATS)}${r.p(0.2) ? ",powered=true" : ""}]` },
+  { name: "rail", w: 2, rails: true, state: r => `rail[shape=${r.pick([...FLATS, "south_east", "north_west"])}]` },
+  { name: "detector_rail", w: 1, rails: true, state: r => `detector_rail[shape=${r.pick(FLATS)}]` },
+  { name: "joined", w: 3, rails: true, state: r => r.pick(["glass_pane", "iron_bars", "oak_fence", "spruce_fence", "nether_brick_fence", "white_stained_glass_pane"]) },
+  { name: "oak_leaves", w: 1, rails: true, state: r => r.pick(["oak_leaves", "spruce_leaves[distance=3]", "oak_log"]) },
+  { name: "scaffolding", w: 1, rails: true, state: r => r.pick(["scaffolding[distance=0]", "scaffolding[distance=1]"]) },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 const COPPER = ["copper_chest", "waxed_copper_chest", "weathered_copper_chest", "waxed_oxidized_copper_chest"];
@@ -125,7 +132,7 @@ function needs(s, x, y, z) {
   const { name, props: p } = F.parse(s), below = (m = "sturdy") => [[x, y - 1, z, BIT.up, m]];
   if (name === "redstone_wire") return below();
   if (name === "redstone_torch") return below("center");
-  if (name === "repeater" || name === "comparator") return below("rigid");
+  if (name === "repeater" || name === "comparator" || /rail$/.test(name)) return below("rigid");
   if (name === "redstone_wall_torch") { const d = DIRS[p.facing]; return [[x - d[0], y, z - d[2], BIT[p.facing], "sturdy"]]; }
   if (/(lever|_button)$/.test(name)) {
     if (p.face === "floor") return below();
@@ -139,7 +146,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -216,6 +223,10 @@ function circuit(seed, opts = {}) {
       const s = `${r.pick(["hopper", "hopper", "dropper"])}[facing=${OPP[from]}]`; if (set(...q, s)) given.set(key(...q), stuff(r, s, r.p(0.8) ? what() : DULL));
       if (r.p(0.6)) set(p[0], p[1] - 1, p[2], `hopper[facing=${r.pick([...H4, "down"])}]`); if (r.p(0.5)) { const l = step(p, r.pick(H4)); if (onTop(...l, r.pick(["lever[face=floor]", "stone_button[face=floor]", "redstone_wire"]))) want.push(l); } return p; };
     motifs.push(m, fed, fed); }
+  if (has("powered_rail")) { const line = () => { const d = r.pick(H4), n = r.pick(["powered_rail", "powered_rail", "activator_rail"]), w = /north|south/.test(d) ? "north_south" : "east_west"; let p = spot(); const from = p;   // a line of rails, now and then climbing, with power at one end
+      for (let i = r.int(2, 6); i--; p = step(p, d)) { const up = r.p(0.12); onTop(...p, `${r.p(0.93) ? n : r.pick(["rail", "detector_rail", "activator_rail"])}[shape=${up ? "ascending_" + d : w}]`); if (up) { set(...step(p, d), "stone"); p = [p[0], p[1] + 1, p[2]]; } }
+      const l = step(from, r.pick(H4)); if (onTop(...l, r.pick(["lever[face=floor]", "lever[face=floor]", "stone_button[face=floor]", "redstone_wire"]))) want.push(l); };
+    motifs.push(line, line, line); }
   if (has("shelf")) { const row = () => { const d = r.pick(["east", "south"]), f = r.pick(H4.filter(e => e !== d && e !== OPP[d])); let p = spot();                    // a row of shelves with dust or a comparator behind, now and then a lever or power on one
       const from = p, n = r.int(2, 7), dust = r.p(0.7), lit = r.p(0.4);
       for (let i = n; i--; p = step(p, d)) {
@@ -406,7 +417,7 @@ if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
   const names = f => KINDS.filter(f).map(x => x.name);
-  const kinds = k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers) : k === "things" ? names(x => !x.makers && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
+  const kinds = k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails) : k === "things" ? names(x => !x.makers && !x.rails && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails) : k === "rails" ? names(x => !x.items && !x.things && !x.makers) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }

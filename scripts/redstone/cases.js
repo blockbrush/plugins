@@ -213,6 +213,13 @@ add("piston pushes a lit lamp, a target and a note block", [...floor(8, 3), LV, 
   [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { use: [0, Y, 2] }, { tick: 6 }, { use: [0, Y, 0] }, { use: [0, Y, 1] }, { use: [0, Y, 2] }, { tick: 6 }]);
 add("dust on a piston, a repeater into one, a comparator beside a moved block", [...floor(8, 3), [0, Y, 0, "lever[face=floor]"], [1, Y, 0, "repeater[facing=west]"], [2, Y, 0, "sticky_piston[facing=east]"], [3, Y, 0, "redstone_block"], [4, Y, 1, "comparator[facing=north]"], [4, Y, 2, "redstone_lamp"], [2, Y + 1, 0, "redstone_wire"]],
   onOff(0, Y, 0, 8));
+// rails: power runs eight along, corners don't carry it, a climbing one needs something under its high end
+add("powered rails: eight along from the lever", [...floor(14), [0, Y, 0, "lever[face=floor]"], ...Array.from({ length: 12 }, (_, i) => [i + 1, Y, 0, "powered_rail[shape=east_west]"])], onOff(0, Y, 0, 4));
+add("activator rails and powered rails beside each other", [...floor(8), [0, Y, 0, "lever[face=floor]"], [1, Y, 0, "activator_rail[shape=east_west]"], [2, Y, 0, "activator_rail[shape=east_west]"], [3, Y, 0, "powered_rail[shape=east_west]"], [4, Y, 0, "powered_rail[shape=east_west]"]], onOff(0, Y, 0, 4));
+add("a rail that climbs loses what holds its high end", [...floor(5), [2, Y, 0, "stone"], [1, Y, 0, "rail[shape=ascending_east]"], [2, Y + 1, 0, "powered_rail[shape=east_west]"]], [{ tick: 2 }, { put: [2, Y, 0, "air"] }, { tick: 3 }]);
+add("a rail set down beside honey", [[0, Y + 2, 0, "lever[face=wall,facing=north]"], [-1, Y + 2, 0, "sticky_piston[facing=down]"], [-1, Y + 1, 0, "honey_block"], [-2, Y, 0, "stone"], [-2, Y + 1, 0, "rail[shape=ascending_east]"]], [{ use: [0, Y + 2, 0] }, { tick: 5 }]);
+add("a switch in a rail turns with power", [...floor(5, 5), [2, Y, 2, "rail[shape=south_east]"], [2, Y, 3, "rail[shape=north_south]"], [3, Y, 2, "rail[shape=east_west]"], [1, Y, 2, "rail[shape=east_west]"], [2, Y, 1, "lever[face=floor]"]], onOff(2, Y, 1, 3));
+add("fences, panes and leaves hear of a neighbour", [...floor(8, 3), [1, Y, 0, "oak_fence"], [4, Y, 0, "glass_pane"], [6, Y, 0, "oak_leaves"]], [{ put: [2, Y, 0, "oak_fence"] }, { put: [5, Y, 0, "stone"] }, { put: [7, Y, 0, "oak_log"] }, { tick: 5 }, { put: [2, Y, 0, "air"] }, { put: [5, Y, 0, "air"] }, { put: [7, Y, 0, "air"] }, { tick: 20 }]);
 // what leans on a piston's back stays while it goes out and comes in; what leans on its side falls off, and that can switch it off again
 add("a torch on the back of a piston", [[-1, Y, 0, "redstone_wall_torch[facing=west]"], [0, Y, 0, "piston[facing=east]"], [1, Y + 1, 0, "lever[face=floor,facing=north]"]],
   [{ use: [1, Y + 1, 0] }, { tick: 6 }, { use: [1, Y + 1, 0] }, { tick: 6 }]);

@@ -444,7 +444,7 @@ Each is shown as the client call, then the raw `call` name. Every call returns a
 
 ### `selection.read`
 
-`blockbrush.selection.read()` → `call: "selection.read"`, no args. Needs `read-selection`.
+`blockbrush.selection.read()` → `call: "selection.read"`. Needs `read-selection`. `allStates: true` works as in `build.read`.
 
 ```js
 {
@@ -472,6 +472,9 @@ corners included. A box that stays within `clickReach` (64) blocks of a block th
 
 `allLevels: true`, beside `box` or alone, also gives the blocks the levels slider hides: a farm cut open to look into still has
 its roof. Hidden objects and layers stay left out.
+
+`allStates: true` gives every property a block has. Without it, names leave out the ones that don't change how a block looks, such as a
+note block's `note`.
 
 ### `build.change`
 
@@ -523,6 +526,48 @@ bottom of that space; the default), `"cross"` (the same with a cross on it) and 
 Each plugin has one set: the next call replaces it. Marks are not blocks: they're never in a download, a photo or a video, they
 make no undo step, and they go when the plugin stops or another build opens. Answers `{ count }`. Use shapes as well as colours to
 tell marks apart: not everyone sees red and green as different.
+
+### `view.look`
+
+`blockbrush.view.look({ blocks, fresh })` → `call: "view.look"`. Needs no permission: it only changes what's drawn. Shows other blocks
+in place of the build's own for a while, such as a circuit while it runs.
+
+```js
+blockbrush.view.look({ blocks: {
+  palette: ["redstone_lamp[lit=true]", "air", { name: "piston_head[facing=up]", shift: [0, -0.5, 0] }, null],
+  xyz: Int32Array.of(4, 1, 2,  5, 1, 2,  6, 2, 2,  7, 1, 2),   // in the build's own coordinates
+  ids: Uint16Array.of(0, 1, 2, 3)
+} });
+```
+
+| Argument | |
+|---|---|
+| `blocks` | `{ palette, xyz, ids }`: what changes since the last call, and only that. Everything shown before stays. |
+| `fresh` | `true`: forget what was shown before, and start again from the build. Alone, without `blocks`: the build as it is. |
+
+An entry of the palette is:
+
+- **a block's name**: that block is shown there, whether the build has one there or not.
+- **`"air"`**: nothing is shown there.
+- **`{ name, shift: [x, y, z] }`**: the block, drawn that far from its place, each −2 to 2. A moving block is half-way at 0.5.
+- **`null`**: the build's own block again.
+
+Answers `{ count }`: how many places now show something else than the build has, at most `maxLook` (100,000). It has a limit of its own,
+`looksPerSecond` (60), and doesn't count as one of `callsPerSecond`. Only the blocks sent and the ones beside them are drawn again, so send
+changes and not the whole circuit.
+
+The build stays as it is. A look is never saved, undone, downloaded, counted or in a picture, and `build.read` reads the build itself. What
+else to know:
+
+- Corners of stairs, fence joins and redstone wire are shown as named. Nothing is worked out from the neighbours.
+- By Night and Daylight a light block that comes on is bright, but doesn't light what's round it.
+- The levels slider cuts it like the build. It's away in Photo and Video mode and while the player drags a big object, and comes back
+  after; calls in the meantime count.
+- When the player changes a block, the look at that place goes and the change shows. `build.changed` says that something changed.
+- With `pick.start`, a click lands on what's shown, and `pick.clicked` names the block shown.
+- It goes when the plugin stops or another build opens.
+
+It fails with `taken` while another plugin is showing something, with `bad-block` and with `too-big`. Then nothing has changed.
 
 ### `pick.start`
 
@@ -730,7 +775,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `too-big` | over a size limit, or the build would pass its block limit. |
 | `rate-limited` | too many calls too fast; nothing was done, try again a bit later. |
 | `no-room` | none of the blocks could go anywhere: all were `ifEmpty`, and something stood in every spot. |
-| `taken` | a key stands at that time already, or the lane is locked. |
+| `taken` | another plugin has it: a key stands at that time already, the lane is locked, or the view shows another plugin's blocks. |
 | `busy` | the player is in the middle of something, or a question to the player is already open. Try again later. |
 | `stopped` | the plugin is being stopped. |
 
@@ -754,6 +799,8 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxRows` | 500 | rows in a `list` field |
 | `maxOptions` | 100 | options in a `choice` field |
 | `maxMarks` | 50,000 | marks in one `view.mark` |
+| `maxLook` | 100,000 | places shown by `view.look`, in one call and in all |
+| `looksPerSecond` | 60 | calls of `view.look`, on average |
 | `maxKeys` | 60 | camera keys on a timeline, the player's included |
 | `maxMotions` | 200 | motions on a timeline, the player's included |
 | `maxLength` | 600 | seconds a timeline can be long |

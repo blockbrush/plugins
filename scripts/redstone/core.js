@@ -4,6 +4,8 @@
 //   sim.load([[x, y, z, "lever[face=floor]"], ...], "raw" | "wake");  sim.use(x, y, z);  sim.put(x, y, z, state);
 //   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...] }...], one per tick;  sim.all() → every block that isn't air
 //   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it
+//   sim.settle() after a raw load: a saved build has its signals written in it already, so only what goes by them without having
+// been told (a lamp, a hopper, a torch...) looks again; the build stays at rest where a "wake" would knock doors over.
 // The same calls as lab.js, which runs the real game, so compare.js can hold one against the other. A block may have a fifth
 // part, what a container holds; cells come back with it, "{slot:item:count,...}", a comparator's with its output, "=n", and a
 // moving piston's with the block it carries, "~state~XYn" (X e extending or r retracting, Y s the piston's own part or b a
@@ -17,6 +19,9 @@
 // beehives, respawn anchors, copper golem statues. Copper bulbs flip on each signal that comes.
 // Pistons and sticky pistons: block events, blocks on their way for two ticks, twelve at most, slime and honey taking their
 // neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
+// Rails: laying, corners turning, powered and activator rails eight along; detector rails lie there, as carts aren't run. Plates
+// go down and up again on a use, a target gives what an arrow in its middle would. Fences and panes join, walls don't, leaves
+// count their way to a log, scaffolding its way to the ground. Sand and what falls like it stays where it is (`w.unrun` keeps where).
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
 // block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
@@ -72,7 +77,7 @@ class States {
       name, p: props, v, key, others: null, kind: kindOf(name),
       conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, boxes: this.F.shape(f.shape), replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
       moving: name === "moving_piston", wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
-      door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
+      rail: name === "rail" || /_rail$/.test(name), door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
     };
     this.by.set(key, s);
@@ -128,6 +133,37 @@ class World {
     }
     return this.all();
   }
+  // For a circuit put together outside the game, where blocks don't look at each other as they're placed: dust joins up and takes
+  // its power, a lamp beside a lit torch comes on, a piston beside a redstone block goes out. Only what the game couldn't have
+  // left so is touched, so one built in the game stays as it is: pistons held by power from above, observers, doors half-way.
+  // The lab has no such call: it's a guess at what was meant, not a rule of the game.
+  settle() {
+    const cells = [...this.m.keys()].sort((a, b) => a - b).map(unK);
+    for (const [x, y, z] of cells) {
+      const s = this.raw(x, y, z);
+      if (!s.wire && s.name !== "repeater") continue;
+      const to = this.fitAll(s, x, y, z);
+      if (to !== s && to.name === s.name) this.store(x, y, z, to);
+    }
+    // how much a comparator gives out isn't in its state: the dust in front of it knows
+    for (const [x, y, z] of cells) {
+      const s = this.raw(x, y, z); if (s.name !== "comparator" || !s.v.powered) continue;
+      const d = OPP[s.dir], front = this.raw(x + DX[d], y, z + DZ[d]);
+      this.out.set(K(x, y, z), front.wire && front.v.power || compWants(this, s, x, y, z));
+    }
+    for (const [x, y, z] of cells) {
+      const s = this.get(x, y, z);
+      if (isBase(s)) { if (s.v.extended || !ALL.some(d => d !== s.dir && this.power(x + DX[d], y + DY[d], z + DZ[d], d) > 0)) continue; }
+      else if (s.name === "comparator") { if (s.v.powered && this.emptyBehind(s, x, y, z)) continue; }
+      else if (!s.wire && s.name !== "repeater" && !s.kind.settles) continue;
+      this.tell(x, y, z, "air");
+    }
+  }
+  // does this comparator read a container with nothing in it? Builds often come without what their chests hold
+  emptyBehind(s, x, y, z) {
+    for (const n of [1, 2]) { const e = this.be.get(K(x + n * DX[s.dir], y, z + n * DZ[s.dir])); if (e && e.items && e.items.every(t => !t || !(t.n > 0))) return true; }
+    return false;
+  }
   all() {
     this.seen = new Map(this.m); this.dirty.clear(); this.seenMore.clear(); this.seenFrames.clear();
     return [...this.m.keys()].sort((a, b) => a - b).map(k => {
@@ -173,6 +209,8 @@ class World {
   // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
   // (`w.unmade`: where crafting, cooking or brewing would have started, which isn't run either)
   lost() { return [...this.unrun].map(unK); }
+  unmadeAt() { return [...this.unmade].map(unK); }
+  moreAt(x, y, z) { return this.more(K(x, y, z)); }
   changed() {
     const out = [];
     for (const k of [...new Set([...this.dirty, ...this.extras])].sort((a, b) => a - b)) {
@@ -248,7 +286,7 @@ class World {
     const other = old.name !== s.name, moved = !!(flags & MOVED);
     if (other) this.out.delete(K(x, y, z));
     if (other && had && old.kind.leaves) old.kind.leaves(this, x, y, z, had);
-    if (other && (flags & TELLS || moved) && old.kind.gone) old.kind.gone(this, old, x, y, z, moved);
+    if ((other || s.rail) && (flags & TELLS || moved) && old.kind.gone) old.kind.gone(this, old, x, y, z, moved);
     if (this.get(x, y, z).name !== s.name) return false;
     if (!(flags & NO_PLACE) && s.kind.placed) s.kind.placed(this, s, x, y, z, old);
     if (this.raw(x, y, z) !== s) return true;
@@ -565,6 +603,7 @@ function hopperPull(w, f) {
   return false;
 }
 const hopper = {
+  settles: true,
   slots: 5, turn: hopperTick, entity: () => ({ hopper: true, cooldown: -1, ticked: -1 }),
   placed(w, s, x, y, z, old) { if (old.name !== s.name) hopperLock(w, s, x, y, z); },
   heard: (w, s, x, y, z) => hopperLock(w, s, x, y, z),
@@ -756,6 +795,7 @@ const pressedFor = name => name === "stone_button" || name === "polished_blackst
 
 // ----- lamps -----
 const lamp = {
+  settles: true,
   heard(w, s, x, y, z) {
     if (s.v.lit === w.powered(x, y, z)) return;
     if (s.v.lit) w.later(x, y, z, s.name, 4); else w.set(x, y, z, w.T.with(s, "lit", true), SHOWS);
@@ -789,7 +829,7 @@ function torchKind(input, away, stays) {
         if (tooOften(w, x, y, z, true)) w.later(x, y, z, w.get(x, y, z).name, 160);
       } else if (!on && !tooOften(w, x, y, z, false)) w.set(x, y, z, w.T.with(s, "lit", true), TELLS | SHOWS);
     },
-    shape: stays,
+    shape: stays, settles: true,
   };
 }
 const torch = torchKind(
@@ -1436,6 +1476,7 @@ const observer = {
 // ----- doors, trapdoors, fence gates -----
 const byHand = name => !/^iron_/.test(name);
 const door = {
+  settles: true,
   // a door doesn't listen to its own kind: its other half changing, or the same door beside it
   heard(w, s, x, y, z, by) {
     const on = w.powered(x, y, z) || w.powered(x, s.p.half === "lower" ? y + 1 : y - 1, z);
@@ -1452,6 +1493,7 @@ const door = {
   use(w, s, x, y, z) { if (!byHand(s.name)) throw new Error("can't use " + s.key); w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS | 8); },
 };
 const trapdoor = {
+  settles: true,
   heard(w, s, x, y, z) {
     const on = w.powered(x, y, z);
     if (on === s.v.powered) return;
@@ -1461,6 +1503,7 @@ const trapdoor = {
   use(w, s, x, y, z) { if (!byHand(s.name)) throw new Error("can't use " + s.key); w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS); },
 };
 const gate = {
+  settles: true,
   heard(w, s, x, y, z) {
     const on = w.powered(x, y, z);
     if (on === s.v.powered) return;
@@ -1622,13 +1665,17 @@ function pistonMove(w, sticky, x, y, z, facing, extending) {
 // What a moving piston can hold up depends on what it carries and how far that is: a piston drawing back still has its
 // body's sides, a block half-way has only the side it came from, one that has arrived all of its own. The state seen at
 // its place is the moving piston's with those sides.
+// What a block set down by a piston offers in that moment is what one can walk into, not what it offers standing still:
+// a honey block holds nothing up yet, soul sand and mud only from below.
+const LOW_MUD = { sturdy: bit(D), center: bit(D) | bit(N) | bit(S) | bit(W) | bit(E), rigid: bit(D) };
+const WALKED = { honey_block: { sturdy: 0, center: bit(D), rigid: 0 }, soul_sand: LOW_MUD, mud: LOW_MUD };
 function moverSeen(w, s, k) {
   const f = w.be.get(k);
   if (!f || !f.mover) return s;
   const back = f.source && !f.extending && isBase(f.moved), done = f.progress >= 1;
   let a = null, bitOnly = 0;
   if (back) a = done ? f.moved : w.T.with(f.moved, "extended", true);
-  else if (done) a = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]}]`) : f.moved;
+  else if (done) a = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]}]`) : WALKED[f.moved.name] || f.moved;
   else if (f.progress > 0 && !f.source && f.moved.sturdy === 63) bitOnly = bit(f.extending ? OPP[f.dir] : f.dir);
   const st = a ? a.sturdy : bitOnly, ce = a ? a.center : bitOnly, ri = a ? a.rigid : bitOnly;
   if (!st && !ce && !ri) return s;
@@ -1781,7 +1828,178 @@ const READS = {
   respawn_anchor: { reads: s => Math.floor(s.v.charges / 4 * 15) },
 };
 
+// ----- rails -----
+// Powered and activator rails take power from beside them or from a powered one up to 8 further along; rails turn to join
+// others as they're put down (or set down by a piston), and one that finds itself between three listens for power to choose.
+// Nothing rides them here: a detector rail is never pressed.
+const isRail = s => s.rail;
+// which two places a rail of each shape leads to
+const RAILS = { north_south: [[N, 0], [S, 0]], east_west: [[W, 0], [E, 0]], ascending_east: [[W, 0], [E, 1]], ascending_west: [[W, 1], [E, 0]],
+  ascending_north: [[N, 1], [S, 0]], ascending_south: [[N, 0], [S, 1]], south_east: [[E, 0], [S, 0]], south_west: [[W, 0], [S, 0]], north_west: [[W, 0], [N, 0]], north_east: [[E, 0], [N, 0]] };
+const railEnds = (shape, x, y, z) => RAILS[shape].map(([d, up]) => [x + DX[d], y + up, z + DZ[d]]);
+class Rail {
+  constructor(w, x, y, z, s) { this.w = w; this.x = x; this.y = y; this.z = z; this.s = s; this.straight = s.name !== "rail"; this.ends = railEnds(s.p.shape, x, y, z); }
+  static at(w, x, y, z) { for (const d of [0, 1, -1]) { const s = w.get(x, y + d, z); if (isRail(s)) return new Rail(w, x, y + d, z, s); } return null; }
+  leadsTo(x, z) { return this.ends.some(e => e[0] === x && e[2] === z); }
+  // ends that lead to a rail which doesn't lead back don't count
+  tidy() {
+    const out = [];
+    for (const e of this.ends) { const r = Rail.at(this.w, ...e); if (r && r.leadsTo(this.x, this.z)) out.push([r.x, r.y, r.z]); }
+    this.ends = out;
+  }
+  takes(r) { return this.leadsTo(r.x, r.z) || this.ends.length !== 2; }
+  climbs(shape) {
+    const { w, x, y, z } = this, up = d => isRail(w.get(x + DX[d], y + 1, z + DZ[d]));
+    if (shape === "north_south") { if (up(N)) shape = "ascending_north"; if (up(S)) shape = "ascending_south"; }
+    if (shape === "east_west") { if (up(E)) shape = "ascending_east"; if (up(W)) shape = "ascending_west"; }
+    return shape;
+  }
+  put(shape) { this.s = this.w.T.with(this.s, "shape", shape); }
+  join(r) {
+    this.ends.push([r.x, r.y, r.z]);
+    const [n, s, w, e] = [N, S, W, E].map(d => this.leadsTo(this.x + DX[d], this.z + DZ[d]));
+    let to = w || e ? "east_west" : n || s ? "north_south" : null;
+    if (!this.straight) {
+      if (s && e && !n && !w) to = "south_east";
+      if (s && w && !n && !e) to = "south_west";
+      if (n && w && !s && !e) to = "north_west";
+      if (n && e && !s && !w) to = "north_east";
+    }
+    this.put(this.climbs(to) || "north_south");
+    this.w.set(this.x, this.y, this.z, this.s, TELLS | SHOWS);
+  }
+  place(powered, always, shape) {
+    const { w: W0, x, y, z } = this;
+    const [n, s, w, e] = [N, S, W, E].map(d => { const r = Rail.at(W0, x + DX[d], y, z + DZ[d]); if (!r) return false; r.tidy(); return r.takes(this); });
+    const ns = n || s, we = w || e, se = s && e, sw = s && w, ne = n && e, nw = n && w;
+    let to = ns && !we ? "north_south" : we && !ns ? "east_west" : null;
+    if (!this.straight) {
+      if (se && !n && !w) to = "south_east";
+      if (sw && !n && !e) to = "south_west";
+      if (nw && !s && !e) to = "north_west";
+      if (ne && !s && !w) to = "north_east";
+    }
+    if (!to) {
+      to = ns && we ? shape : ns ? "north_south" : we ? "east_west" : null;
+      if (!this.straight) for (const [has, bend] of powered ? [[se, "south_east"], [sw, "south_west"], [ne, "north_east"], [nw, "north_west"]] : [[nw, "north_west"], [ne, "north_east"], [sw, "south_west"], [se, "south_east"]]) if (has) to = bend;
+    }
+    to = this.climbs(to) || shape;
+    this.ends = railEnds(to, x, y, z);
+    this.put(to);
+    if (always || W0.get(x, y, z) !== this.s) {
+      W0.set(x, y, z, this.s, TELLS | SHOWS);
+      for (let i = 0; i < this.ends.length; i++) { const r = Rail.at(W0, ...this.ends[i]); if (!r) continue; r.tidy(); if (r.takes(this)) r.join(this); }
+    }
+    return this.s;
+  }
+}
+const railWay = shape => /north|south/.test(shape) ? N : E;
+function railPower(w, s, x, y, z, on, far) {
+  if (far >= 8) return false;
+  const [d, up] = RAILS[s.p.shape].find(([e]) => e === (railWay(s.p.shape) === N ? (on ? S : N) : (on ? W : E)));
+  const nx = x + DX[d], ny = y + up, nz = z + DZ[d];
+  return railGives(w, s, nx, ny, nz, on, far) || !up && railGives(w, s, nx, ny - 1, nz, on, far);
+}
+function railGives(w, s, x, y, z, on, far) {
+  const r = w.get(x, y, z);
+  return r.name === s.name && railWay(r.p.shape) === railWay(s.p.shape) && r.v.powered && (w.powered(x, y, z) || railPower(w, r, x, y, z, on, far + 1));
+}
+const railKind = told => ({
+  heard(w, s, x, y, z, by) {
+    if (w.get(x, y, z).name !== s.name) return;
+    const holds = d => w.get(x + DX[d], y + (d === D ? -1 : 0), z + DZ[d]).rigid & bit(U), up = /^ascending_(.*)/.exec(s.p.shape);
+    if (!holds(D) || up && !holds(DIR[up[1]])) { w.breakAt(x, y, z, DEPTH, true); return; }
+    if (told) told(w, s, x, y, z, by);
+  },
+  placed(w, s, x, y, z, old) {
+    if (old.name === s.name) return;
+    s = new Rail(w, x, y, z, s).place(w.powered(x, y, z), true, s.p.shape);
+    if (s.name !== "rail") w.tellAs(s, x, y, z, s.name);
+    if (s.name === "detector_rail") w.outputs(x, y, z, s.name);
+  },
+  gone(w, s, x, y, z, moved) {
+    if (moved) return;
+    if (/^asc/.test(s.p.shape)) w.tellAround(x, y + 1, z, s.name);
+    if (s.name !== "rail") { w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name); }
+  },
+});
+const rail = railKind((w, s, x, y, z, by) => {
+  if (!w.T.of(by).source || FLAT.filter(d => Rail.at(w, x + DX[d], y, z + DZ[d])).length !== 3) return;
+  new Rail(w, x, y, z, s).place(w.powered(x, y, z), false, s.p.shape);
+});
+const poweredRail = {
+  ...railKind((w, s, x, y, z) => {
+    const on = w.powered(x, y, z) || railPower(w, s, x, y, z, true, 0) || railPower(w, s, x, y, z, false, 0);
+    if (on === s.v.powered) return;
+    w.set(x, y, z, w.T.with(s, "powered", on), TELLS | SHOWS);
+    w.tellAround(x, y - 1, z, s.name);
+    if (/^asc/.test(s.p.shape)) w.tellAround(x, y + 1, z, s.name);
+  }),
+  settles: true,
+};
+
+// ----- plates and targets -----
+// Nobody walks or shoots here, so `use` stands in for one: somebody stepping on a plate and off again, an arrow in the middle
+// of a target. The lab has no such thing to compare with.
+const plateGives = s => s.v.power === undefined ? (s.v.powered ? 15 : 0) : s.v.power;
+function plateSet(w, s, x, y, z, on) {
+  w.set(x, y, z, s.v.power === undefined ? w.T.with(s, "powered", on) : w.T.with(s, "power", on ? 1 : 0), SHOWS);
+  w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name);
+}
+const plate = {
+  power: (w, s) => plateGives(s),
+  strong: (w, s, x, y, z, d) => d === U ? plateGives(s) : 0,
+  use(w, s, x, y, z) { if (plateGives(s)) return; plateSet(w, s, x, y, z, true); w.later(x, y, z, s.name, s.v.power === undefined ? 20 : 10); },
+  tick(w, s, x, y, z) { if (plateGives(s)) plateSet(w, s, x, y, z, false); },
+  gone(w, s, x, y, z, moved) { if (!moved && plateGives(s)) { w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name); } },
+  shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !(ns.rigid & bit(U)) && !(ns.center & bit(U)) ? w.AIR : s,
+};
+const target = {
+  power: (w, s) => s.v.power,
+  use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "power", 15), TELLS | SHOWS); if (!w.isWaiting(x, y, z, s.name)) w.later(x, y, z, s.name, 20); },
+  tick(w, s, x, y, z) { if (s.v.power) w.set(x, y, z, w.T.with(s, "power", 0), TELLS | SHOWS); },
+  placed(w, s, x, y, z, old) { if (old.name !== s.name && s.v.power > 0 && !w.isWaiting(x, y, z, s.name)) w.set(x, y, z, w.T.with(s, "power", 0), SHOWS | KNOWN_SHAPE); },
+};
+
+// ----- what else changes when a neighbour does: fences and panes joining, leaves, scaffolding, sand -----
+const LONER = /(^|_)leaves$|^barrier$|^(carved_)?pumpkin$|^jack_o_lantern$|^melon$|shulker_box$/;   // nothing joins these
+const sideJoins = yes => ({ shape(w, s, x, y, z, d, nx, ny, nz, ns) { return d < 2 ? s : w.T.with(s, SIDE[d], !LONER.test(ns.name) && !!(ns.sturdy & bit(OPP[d])) || yes(s, ns, d)); } });
+const isPane = n => /_pane$|(^|_)bars$/.test(n), isFence = n => /_fence$/.test(n);
+const pane = sideJoins((s, ns) => isPane(ns.name) || ns.wall);
+const fence = sideJoins((s, ns, d) => isFence(ns.name) && (ns.name === "nether_brick_fence") === (s.name === "nether_brick_fence") || /_fence_gate$/.test(ns.name) && (ns.dir < W) !== (d < W));
+const isLog = n => /_(log|wood|hyphae)$|^(stripped_)?(crimson|warped)_stem$/.test(n);
+const leafFar = n => isLog(n.name) ? 0 : /leaves$/.test(n.name) ? n.v.distance : 7;
+const leaves = {
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) { const i = leafFar(ns) + 1; if (i !== 1 || s.v.distance !== i) w.later(x, y, z, s.name, 1); return s; },
+  tick(w, s, x, y, z) {
+    let i = 7;
+    for (const d of ALL) { i = Math.min(i, leafFar(w.get(x + DX[d], y + DY[d], z + DZ[d])) + 1); if (i === 1) break; }
+    w.set(x, y, z, w.T.with(s, "distance", i), TELLS | SHOWS);
+  },
+};
+const scaffolding = {
+  placed(w, s, x, y, z) { w.later(x, y, z, s.name, 1); },
+  shape(w, s, x, y, z) { w.later(x, y, z, s.name, 1); return s; },
+  tick(w, s, x, y, z) {
+    const b = w.get(x, y - 1, z);
+    let i = b.name === s.name ? b.v.distance : 7;
+    if (b.name !== s.name && b.sturdy & bit(U)) i = 0;
+    else for (const d of FLAT) { const n = w.get(x + DX[d], y, z + DZ[d]); if (n.name === s.name) { i = Math.min(i, n.v.distance + 1); if (i === 1) break; } }
+    if (i === 7) { if (s.v.distance === 7) w.unrun.add(K(x, y, z)); else w.breakAt(x, y, z, DEPTH, true); return; }
+    const to = w.T.with(w.T.with(s, "distance", i), "bottom", i > 0 && b.name !== s.name);
+    if (to !== s) w.set(x, y, z, to, TELLS | SHOWS);
+  },
+};
+// sand and its like would fall as an entity, which isn't run: `unrun` notes where, and it stays
+const falls = {
+  placed(w, s, x, y, z) { w.later(x, y, z, s.name, s.name === "dragon_egg" ? 5 : 2); },
+  shape(w, s, x, y, z) { w.later(x, y, z, s.name, s.name === "dragon_egg" ? 5 : 2); return s; },
+  tick(w, s, x, y, z) { const b = w.get(x, y - 1, z); if (b.air || b.replace || /fire$/.test(b.name) || b.name === "water" || b.name === "lava") w.unrun.add(K(x, y, z)); },
+};
+
 const KINDS = {
+  target, scaffolding,
+  rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
   ...READS,
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
@@ -1792,7 +2010,9 @@ const KINDS = {
 const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
-    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf : PLAIN);
+    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf :
+    /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /leaves$/.test(name) ? leaves :
+    /^(suspicious_)?(red_)?sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$/.test(name) ? falls : PLAIN);
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file
