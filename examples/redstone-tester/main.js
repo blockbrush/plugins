@@ -1,0 +1,2559 @@
+// The Redstone tester, put together by scripts/redstone/build.js: change the files in scripts/redstone, not this one.
+// First the plugin itself, then the simulator it runs (core.js), then what the game says about every block (facts.js and a table).
+// Runs the redstone in the build: reads the blocks, lets them go in the simulator below, and shows what changes with view.look.
+// The build itself is never touched.
+//   CORE   the simulator, scripts/redstone/core.js: the game's rules, blocks and clicks in, changed blocks out after every tick
+//   FACTS  scripts/redstone/facts.js: what the game says about each block
+// This part is written by hand in scripts/redstone/plugin.js. main.js is made from the three by scripts/redstone/build.js.
+function tester(CORE, FACTS) {
+  "use strict";
+  const DIRS = { down: [0, -1, 0], up: [0, 1, 0], north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
+  const SIX = Object.values(DIRS), BACK = { down: "up", up: "down", north: "south", south: "north", west: "east", east: "west" };
+  const SPEEDS = [["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"]];
+  const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
+  const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
+  const cellOf = k => { const xy = Math.floor(k / 524288); return [Math.floor(xy / 8192) - 262144, xy % 8192 - 4096, k % 524288 - 262144]; };
+  const NAMED = { redstone_wire: "Redstone dust", redstone_wall_torch: "Redstone torch" };
+  const words = name => { if (NAMED[name]) return NAMED[name]; const t = name.replace(/_/g, " "); return t[0].toUpperCase() + t.slice(1); };
+
+  let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
+  let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
+  let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", missing = new Map(), marks0 = "";
+
+  // ---------- reading the build ----------
+  // a block as Blockbrush names it, as the simulator does; null for what it hasn't got
+  function known(text) {
+    const m = /^(?:minecraft:)?([a-z0-9_]+)(?:\[(.*)\])?$/.exec(text);
+    if (!m || !FACTS.has(m[1])) return null;
+    const p = FACTS.props(m[1]), own = {};
+    for (const kv of (m[2] || "").split(",")) { const i = kv.indexOf("="), k = kv.slice(0, i), v = kv.slice(i + 1); if (p[k] && p[k].includes(v)) own[k] = v; }
+    const s = FACTS.str(m[1], own);
+    return FACTS.facts(m[1], own).air ? null : s;
+  }
+  // what a container holds, as the simulator writes it: "stick#2" is a stick with more to it, which stacks only with its like
+  function inside(name, c) {
+    const has = c.items.filter(([, id]) => FACTS.isItem(id.replace("minecraft:", ""))).map(([slot, id, n, more]) => [slot, id.replace("minecraft:", "") + (more ? "#" + more : ""), n]);
+    if (name === "lectern") return has.length ? [[c.page || 0, has[0][1], c.pages || 0]] : [];
+    if (name === "crafter") for (const i of c.shut || []) has.push([i, "shut", 1]);
+    return has;
+  }
+  function toMap({ blocks: b, contents }, keep) {
+    const names = b.palette.map(known), out = new Map(), items = out.items = new Map();   // (items: what each container holds)
+    for (let i = 0; i < b.ids.length; i++) {
+      const s = names[b.ids[i]]; if (!s) continue;
+      const k = keyOf(b.xyz[i * 3], b.xyz[i * 3 + 1], b.xyz[i * 3 + 2]);
+      if (keep(k)) out.set(k, s);
+    }
+    for (const c of contents || []) { const k = keyOf(...c.at), s = out.get(k); if (s) items.set(k, inside(s.split("[")[0], c)); }
+    return out;
+  }
+  async function read(first) {
+    if (first) {
+      outside = new Set(); box = null;
+      if (values.what === "picked") {
+        const got = await blockbrush.selection.read({ allStates: true, contents: true });
+        if (!got.count) return null;
+        const mine = toMap(got, () => true);
+        box = got.bounds;
+        const all = await blockbrush.build.read({ box, allLevels: true, allStates: true, contents: true });
+        for (const k of toMap(all, k => !mine.has(k)).keys()) outside.add(k);
+        return mine;
+      }
+    }
+    const all = await blockbrush.build.read({ ...(box ? { box } : null), allLevels: true, allStates: true, contents: true });
+    return toMap(all, k => !outside.has(k));
+  }
+  // Dust on the open ground, or a lever whose wall wasn't picked, has nothing to hold on to: ice nobody sees goes there. Brittle
+  // ice is the one block that holds things, carries no power and gives way to a piston.
+  const HOLD = FACTS.canon("brittle_ice");
+  function holds(s) {
+    const at = /facing=(\w+)/.exec(s), face = /face=(\w+)/.exec(s);
+    if (/^(lever|\w+_button)\b/.test(s)) return face[1] === "floor" ? DIRS.down : face[1] === "ceiling" ? DIRS.up : DIRS[BACK[at[1]]];
+    if (/wall_torch\b/.test(s)) return DIRS[BACK[at[1]]];
+    return /^(redstone_wire|repeater|comparator|redstone_torch|(\w+_)?rail|\w+_pressure_plate|\w+_door\[.*half=lower.*)(\[|$)/.test(s) ? DIRS.down : null;
+  }
+
+  // ---------- running ----------
+  async function begin() {
+    const got = await read(true);
+    stopWatch();
+    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false;
+    if (!got) { base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
+    base = got;
+    const blocks = [];
+    let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    for (const [k, s] of base) {
+      const c = cellOf(k), d = holds(s);
+      for (let i = 0; i < 3; i++) { if (c[i] < lo[i]) lo[i] = c[i]; if (c[i] > hi[i]) hi[i] = c[i]; }
+      blocks.push(base.items.has(k) ? [...c, s, base.items.get(k)] : [...c, s]);
+      if (d) { const h = keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]); if (!base.has(h)) held.add(h); }
+    }
+    for (const k of held) blocks.push([...cellOf(k), HOLD]);
+    begin.lo = lo; begin.hi = hi;
+    sim = CORE.open({ facts: FACTS });
+    absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
+    sim.settle();
+    absorb(sim.changed());
+    await clear();
+    if (!base.size) return say("There's nothing to run yet. Build a circuit, then press Start over.");
+    next = performance.now();
+    await flush(); await tell(true);
+    wind();
+  }
+  const clear = async () => { await blockbrush.view.look({ fresh: true }).catch(looksOff); marks0 = ""; await blockbrush.view.mark({}); };
+  // what the simulator says has changed
+  function absorb(list) {
+    for (const [x, y, z, text, more] of list) {
+      if (/^(glow_)?item_frame\b/.test(text)) continue;
+      const k = keyOf(x, y, z), was = moving.get(k);
+      dirty.add(k);
+      let now = null;
+      if (more && more[0] === "~") {
+        const [, carries, how] = more.split("~"), d = DIRS[/facing=(\w+)/.exec(text)[1]];
+        now = { carries, d, out: how[0] === "e", own: how[1] === "s", n: +how[2] };
+        moving.set(k, now);
+      } else if (was) moving.delete(k);
+      // a piston coming in draws its head in the places ahead of it
+      for (const f of [was, now]) if (f && f.own && !f.out) for (const n of [1, 2]) dirty.add(keyOf(x + n * f.d[0], y + n * f.d[1], z + n * f.d[2]));
+      for (let i = 0, c = [x, y, z]; i < 3; i++) if (c[i] < begin.lo[i] - FAR || c[i] > begin.hi[i] + FAR) tooFar = true;
+      if (sim && text === "air" && !base.has(k)) continue;
+      if (sim && was === undefined && !now) for (const d of SIX) if (/^(water|lava)\b/.test(sim.raw(x + d[0], y + d[1], z + d[2]).name)) { missed("fluid", "water", "Water and lava stay where they are", k); break; }
+    }
+  }
+  function step() {
+    absorb(sim.tick(1)[0].changed);
+    ticks++;
+    notRun();
+  }
+  // what the game would do from here and this doesn't: once for each place
+  const seenLost = () => (notRun.seen || (notRun.seen = new Set()));
+  function missed(why, block, text, k) {
+    let m = missing.get(why);
+    if (!m) missing.set(why, m = { block, text, at: new Set() });
+    m.at.add(k);
+  }
+  function notRun() {
+    if (sim.unmade.size + sim.unrun.size === seenLost().size) return;
+    for (const [set, made] of [[sim.lost(), false], [sim.unmadeAt(), true]]) for (const [x, y, z] of set) {
+      const k = keyOf(x, y, z), id = (made ? "m" : "l") + k;
+      if (seenLost().has(id)) continue;
+      seenLost().add(id);
+      if (held.has(k)) continue;
+      const name = sim.raw(x, y, z).name;
+      if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
+      else if (/^(dispenser|dropper|crafter)$/.test(name)) missed("throw", name, "What it throws out isn't followed", k);
+      else if (/sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$|^scaffolding$/.test(name)) missed("fall", name, "Falling blocks stay where they are", k);
+      else missed("drop", "air", "Items from broken blocks aren't followed", k);
+    }
+  }
+  // Ticks by the clock. A circuit too big for that runs as fast as it can, and the picture still comes along.
+  let timer = 0;
+  const stopWatch = () => { clearTimeout(timer); timer = 0; };
+  function wind() {
+    stopWatch();
+    if (playing && sim && !tooFar) timer = setTimeout(turn, Math.max(4, Math.min(60, next - performance.now())));
+  }
+  function turn() {
+    const t0 = performance.now(), every = TICK / speed;
+    if (t0 - next > 1000) next = t0;        // the tab was away
+    while (next <= t0 && !tooFar) {
+      step(); next += every;
+      if (performance.now() - t0 > 40) { slow = next < t0 - every; next = Math.max(next, t0); break; }
+    }
+    if (tooFar) playing = false;
+    flush(); tell();
+    if (tooFar) buttons();
+    wind();
+  }
+
+  // ---------- showing it ----------
+  // what stands at a place now, as view.look takes it; null for the build's own block
+  const moved = (name, d, by) => by ? { name: "minecraft:" + name, shift: d.map(v => v * by) } : "minecraft:" + name;
+  function seen(k) {
+    const [x, y, z] = cellOf(k), f = moving.get(k), s = sim.raw(x, y, z);
+    if (f && f.own && !f.out) return moved(f.n < 2 ? f.carries.replace("extended=false", "extended=true") : f.carries, f.d, 0);
+    if (f) return moved(f.carries, f.d, f.out ? f.n / 2 - 1 : 1 - f.n / 2);
+    if (s.air) {
+      const h = head(x, y, z);
+      if (h) return h;
+      return base.has(k) ? "air" : null;
+    }
+    return s.key === base.get(k) || held.has(k) && s.key === HOLD ? null : "minecraft:" + s.key;
+  }
+  // The head of a piston coming in: in the place ahead of it, or, when the block it pulls is on its way there, drawn from one further on
+  function head(x, y, z) {
+    for (const n of [1, 2]) for (const d of SIX) {
+      const f = moving.get(keyOf(x - n * d[0], y - n * d[1], z - n * d[2]));
+      if (!f || !f.own || f.out || f.n > 1 || f.d[0] !== d[0] || f.d[1] !== d[1] || f.d[2] !== d[2]) continue;
+      if (n === 2 && sim.raw(x - d[0], y - d[1], z - d[2]).air) continue;
+      const facing = /facing=(\w+)/.exec(f.carries)[1];
+      return moved(`piston_head[facing=${facing},short=false,type=${f.carries.startsWith("sticky") ? "sticky" : "normal"}]`, d, 1 - n - f.n / 2);
+    }
+    return null;
+  }
+  // only what differs from what's on screen is sent, one message at a time
+  let sending = null, broken = "";
+  function flush() {
+    if (sending || !sim || !dirty.size) return sending || Promise.resolve();
+    const at = new Map(), palette = [], xyz = [], ids = [], was = [];
+    for (const k of dirty) {
+      const v = seen(k), id = v && typeof v === "object" ? v.name + "|" + v.shift : v || "";
+      if ((shown.get(k) || "") === id) continue;
+      was.push([k, shown.get(k)]);
+      if (id) shown.set(k, id); else shown.delete(k);
+      let i = at.get(id); if (i === undefined) { at.set(id, i = palette.length); palette.push(v); }
+      xyz.push(...cellOf(k)); ids.push(i);
+    }
+    dirty = new Set();
+    if (!ids.length) return Promise.resolve();
+    const mine = sim;
+    return sending = blockbrush.view.look({ blocks: { palette, xyz: Int32Array.from(xyz), ids: Uint16Array.from(ids) } }).then(() => { sending = null; if (dirty.size && !playing) return flush(); }, e => {
+      sending = null;
+      if (mine === sim) for (const [k, id] of was) { dirty.add(k); if (id) shown.set(k, id); else shown.delete(k); }
+      if (e.code === "rate-limited" || e.code === "busy") { if (!playing) setTimeout(flush, 50); } else looksOff(e);
+    });
+  }
+  function looksOff(e) {
+    if (e.code === "stopped") return;
+    playing = false; stopWatch(); buttons();
+    broken = e.code === "taken" ? "Another plugin is showing blocks in the view. Stop it, then press Start over." : e.code === "too-big" ? "That's more changing blocks than can be shown at once." : "It can't be shown: " + e.message;
+    tell(true);
+  }
+
+  // ---------- the panel ----------
+  const isUsed = s => /^(lever|target)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
+  async function click(at) {
+    if (!sim) return;
+    const [x, y, z] = at, s = sim.raw(x, y, z);
+    if (isUsed(s.name)) { sim.use(x, y, z); spot = null; }
+    else if (s.name === "observer") { const d = DIRS[s.p.facing], n = [x + d[0], y + d[1], z + d[2]]; sim.fit(Object.keys(DIRS).indexOf(s.p.facing), x, y, z, ...n, sim.get(...n), 2, 512); spot = at; }
+    else spot = at;
+    absorb(sim.changed());
+    if (isUsed(s.name)) spot = at;
+    await flush(); await tell(true);
+  }
+  // the block clicked, in a few words
+  function about([x, y, z]) {
+    const k = keyOf(x, y, z), f = moving.get(k), s = sim.raw(x, y, z), name = f ? f.carries.split("[")[0] : s.name, rows = [];
+    const say = (value, more) => rows.unshift({ ...(FACTS.has(name) && !s.air ? { block: "minecraft:" + name } : null), text: words(name), value }, ...(more || []));
+    if (f) say("on its way");
+    else if (s.air) return [{ text: "Nothing here now" }];
+    else if (s.wire) say("signal " + s.p.power);
+    else if (name === "comparator") say("gives " + (+(sim.moreAt(x, y, z) || "=0").slice(1)));
+    else if (name === "repeater") say(s.v.locked ? "locked, " + (s.v.powered ? "on" : "off") : s.v.powered ? "on" : "off", [{ text: "Delay in game ticks", value: s.v.delay * 2 }]);
+    else if (/torch$/.test(name)) say(s.v.lit ? "on" : "off");
+    else if (s.v.powered !== undefined && s.source) say(s.v.powered ? "on" : "off");
+    else {
+      const p = sim.bestPower(x, y, z), what = sim.moreAt(x, y, z);
+      say(p ? "gets signal " + p : "gets no signal");
+      if (what && what[0] === "{") {
+        const items = what.slice(1, -1).split(",").filter(Boolean).map(t => t.split(":"));
+        for (const [, it, n] of items) { const [id, more] = it.split("#"); rows.push({ ...(FACTS.has(id) ? { block: "minecraft:" + id } : null), text: words(id) + (more ? ", named or changed" : ""), value: +n }); }
+        if (!items.length) rows.push({ text: "Nothing in it" });
+      }
+    }
+    return rows;
+  }
+  function say(text) { broken = text; return tell(true); }
+  function status() {
+    if (broken) return broken;
+    if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
+    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.`;
+    return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
+  }
+  // the panel's words, a few times a second at most, and only when they say something new
+  let told = 0, telling = false, again = false;
+  async function tell(now) {
+    const t = performance.now();
+    if (telling) { again = again || !!now; return; }
+    if (!now && t - told < 250) return;
+    told = t; telling = true;
+    try {
+      const text = status(), here = spot && sim ? about(spot) : [], off = [...missing.values()].map(m => ({ ...(m.block !== "air" ? { block: "minecraft:" + m.block } : null), text: m.text, value: m.at.size }));
+      const rows = JSON.stringify([here, off]), fields = [];
+      if (text !== words0) { words0 = text; fields.push({ id: "status", kind: "note", text }); }
+      if (rows !== rows0) { rows0 = rows; fields.push({ id: "here", kind: "list", rows: here, hidden: !here.length }, { id: "off", kind: "list", rows: off, hidden: !off.length }); }
+      if (fields.length) await blockbrush.panel.update({ fields });
+      await mark();
+    } catch (e) { if (e.code !== "stopped" && e.code !== "rate-limited") throw e; words0 = rows0 = ""; }
+    finally { telling = false; }
+    if (again) { again = false; return tell(true); }
+  }
+  // a frame round the block clicked, amber ones where something isn't run
+  async function mark() {
+    const at = [], ids = [];
+    if (spot && sim) { at.push(...spot); ids.push(0); }
+    for (const [why, m] of missing) if (why !== "empty") for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
+    const id = at.join() + "/" + ids.length;
+    if (id === marks0) return;
+    marks0 = id;
+    await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
+  }
+  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, { id: "one", label: "One tick" }, { id: "over", label: "Start over" }];
+  const buttons = () => blockbrush.panel.update({ buttons: three() }).catch(() => {});
+
+  // ---------- what the player does ----------
+  // one thing at a time, in the order it came
+  let line = Promise.resolve();
+  const then = fn => (line = line.then(fn).catch(e => { if (e.code !== "stopped") { playing = false; stopWatch(); buttons(); return say("Something went wrong: " + e.message); } }));
+  const over = () => { broken = ""; seenLost().clear(); return begin(); };
+  // The player changed the build: the same places change in the circuit, as if the block was put there by hand
+  async function follow() {
+    if (!sim) return;
+    const got = await read(false), change = [];
+    for (const [k, s] of got) if (base.get(k) !== s) change.push([k, s]);
+    for (const k of base.keys()) if (!got.has(k)) change.push([k, "air"]);
+    // what was put into a container or taken out by hand
+    const text = (m, k) => JSON.stringify(m.items.get(k) || []);
+    const filled = [...new Set([...got.items.keys(), ...base.items.keys()])].filter(k => got.has(k) && (got.items.has(k) || base.get(k) === got.get(k)) && ((base.get(k) || "").split("[")[0] !== got.get(k).split("[")[0] || text(base, k) !== text(got, k)));
+    if (!change.length && !filled.length) return;
+    if (change.length > 2000) return over();
+    base = got;
+    for (const [k, s] of change) {
+      const c = cellOf(k), d = s !== "air" && holds(s), h = d && keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]);
+      held.delete(k);
+      if (d && sim.raw(...cellOf(h)).air && !base.has(h)) { held.add(h); sim.put(...cellOf(h), HOLD); }
+      sim.put(...c, s);
+      shown.delete(k); dirty.add(k);
+    }
+    for (const k of filled) { const c = cellOf(k); if (sim.raw(...c).name === base.get(k).split("[")[0]) sim.refill(...c, base.items.get(k) || []); }
+    absorb(sim.changed());
+    await flush(); await tell(true);
+  }
+  blockbrush.on("pick.clicked", h => then(() => click(h.at)));
+  blockbrush.on("build.changed", () => then(follow));
+  blockbrush.on("panel.changed", e => then(() => {
+    values = e.values;
+    if (e.id === "what") return over();
+    speed = +values.speed; next = performance.now(); wind();
+  }));
+  blockbrush.on("panel.pressed", e => then(async () => {
+    if (e.id === "over") { playing = true; await over(); return buttons(); }
+    if (!sim || tooFar) return;
+    playing = e.id === "play" && !playing;
+    if (e.id === "one") { step(); await flush(); await tell(true); } else { next = performance.now(); tell(true); }
+    wind();
+    return buttons();
+  }));
+  then(async () => {
+    values = (await blockbrush.panel.show({
+      title: "Redstone tester",
+      fields: [
+        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it, or an observer to set it off. Any other block tells you its signal." },
+        { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
+        { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
+        { id: "status", kind: "note", text: "Reading the build." },
+        { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
+        { id: "off", kind: "list", label: "Not run here", rows: [], hidden: true }
+      ],
+      buttons: three()
+    })).values;
+    await begin();
+    await blockbrush.pick.start({ hint: "click a lever, button or door" });
+  });
+}
+
+// ==================== facts.js ====================
+const FACTS = (() => { const module = { exports: {} }, require = () => null;
+// What the real game says about every block state: written by make-facts.js from the running server, read here.
+//
+// facts.json:
+//   { version: "26.4.1",
+//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push", "shape"],
+//     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
+//     blocks: { name: { p, d, by, f } },           name without "minecraft:"
+//     stacks: { item: n } }                        every item, with how many of it one slot holds
+//     items: { songs: { disc: [signal, ticks] }, compost: { item: which chance }, makes: { furnace: { item: [made, how many, ticks, experience] }, ... },
+//              burns: { furnace: [[ticks, times faster, what's left of it or null, [items...]]...], ... }, lectern_books: [items...], jukebox_containers: [blocks...]... }
+//     shapes: [[[x0, y0, z0, x1, y1, z1]...]...] }  every different set of boxes, in sixteenths of a block
+//   p   { prop: [values...] }: the block's properties, names alphabetical, values in the game's order; left out when it has none
+//   d   [values...]: the default state's value of each property, in p's order
+//   f   a number: every state has kinds[f]; or, with by, a flat table of kind numbers
+//   by  the properties the facts depend on; f[i] for the state whose values are v, i counted in mixed radix over by in its
+//       order (the first property slowest, each value's place in its list in p as its digit)
+// The facts, as the game answers them for the state alone (an empty world, at 0 0 0):
+//   conductor  isRedstoneConductor, 0/1
+//   sturdy     isFaceSturdy with SupportType.FULL, a mask over the six sides: down 1, up 2, north 4, south 8, west 16, east 32
+//   center     the same for SupportType.CENTER
+//   rigid      the same for SupportType.RIGID
+//   source     isSignalSource, 0/1
+//   air        isAir, 0/1;  solid  isSolidRender, 0/1;  fluid  1 when its fluid state isn't empty
+//   analog     hasAnalogOutputSignal, 0/1: a comparator reads it
+//   instrument the note block instrument it gives, by the game's name ("harp", "basedrum", "zombie"...)
+//   firm       isSolid, 0/1: the game's older idea of solid (glass and slabs count); a cake stands only on one
+//   replace    canBeReplaced, 0/1: a block put there takes its place (air, short grass...)
+//   drops      how many stacks it drops when a change breaks it, -1 when that's left to chance or needs its block entity
+//   push       what a piston does with it: 0 moves it, 1 only pushes it, 2 breaks it, 3 can't move it, 4 as 0;
+//              plus 8 when nothing can break it, plus 16 when it has a block entity (neither moves)
+//   shape      what things bump into, as its place in shapes
+//
+// require("./facts") reads facts.json itself; elsewhere (a web worker) call use(json) first with the parsed file.
+let D = null;
+function use(json) { D = json; }
+function data() { if (!D) use(require("./facts.json")); return D; }
+function block(name) {
+  const b = data().blocks[name];
+  if (!b) throw new Error(`unknown block "${name}"`);
+  return b;
+}
+function props(name) { const p = block(name).p || {}; return Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.slice()])); }
+function defaults(name) { const b = block(name), p = b.p || {}; return Object.fromEntries(Object.keys(p).map((k, i) => [k, b.d[i]])); }
+// "minecraft:repeater[facing=west]" → { name: "repeater", props: { delay: "1", facing: "west", ... } }
+function parse(s) {
+  const m = /^\s*(?:minecraft:)?([a-z0-9_./-]+)\s*(?:\[([^\]]*)\])?\s*$/.exec(String(s));
+  if (!m) throw new Error(`can't read the block state "${s}"`);
+  const name = m[1], b = block(name), p = b.p || {}, out = defaults(name);
+  if (m[2] && m[2].trim()) for (const part of m[2].split(",")) {
+    const kv = /^\s*([a-z0-9_]+)\s*=\s*([a-z0-9_]+)\s*$/.exec(part);
+    if (!kv) throw new Error(`can't read "${part}" in "${s}"`);
+    if (!p[kv[1]]) throw new Error(`${name} has no property "${kv[1]}" (in "${s}")`);
+    if (!p[kv[1]].includes(kv[2])) throw new Error(`${name}'s ${kv[1]} can't be "${kv[2]}" (it can be ${p[kv[1]].join(", ")})`);
+    out[kv[1]] = kv[2];
+  }
+  return { name, props: out };
+}
+// the canonical string, as the lab's all() gives it
+function str(name, p = {}) {
+  if (typeof name === "object") ({ name, props: p } = name);
+  const full = { ...defaults(name), ...p }, keys = Object.keys(block(name).p || {});
+  return keys.length ? `${name}[${keys.map(k => k + "=" + full[k]).join(",")}]` : name;
+}
+function canon(s) { return str(parse(s)); }
+function facts(name, p = {}) {
+  if (typeof name === "object") ({ name, props: p } = name);
+  const d = data(), b = block(name);
+  let k = b.f;
+  if (b.by) {
+    const full = { ...defaults(name), ...p }; let i = 0;
+    for (const q of b.by) { const vs = b.p[q], at = vs.indexOf(full[q]); if (at < 0) throw new Error(`${name}'s ${q} can't be "${full[q]}"`); i = i * vs.length + at; }
+    k = b.f[i];
+  }
+  return Object.fromEntries(d.keys.map((key, i) => [key, d.kinds[k][i]]));
+}
+// what a dispenser does with an item: the game's list of behaviours for it, tried in turn
+function dispense(item) { const d = data(); return d.lists[d.dispense[item] || ""] || []; }
+function names() { return Object.keys(data().blocks); }
+// how many of an item one slot holds; throws for an item the game hasn't got
+function stack(item) {
+  const n = String(item).replace(/^minecraft:/, ""), s = data().stacks || {};
+  if (!Object.prototype.hasOwnProperty.call(s, n)) throw new Error(`unknown item "${item}"`);
+  return s[n];
+}
+const isItem = n => Object.prototype.hasOwnProperty.call(data().stacks, n);
+// is an item or block one of a kind ("bookshelf_books", "cooking_fuel"...); a disc's song, [signal, ticks]; an item's composting chance
+let sets = null;
+function is(what, name) { const d = data(); if (!sets || sets.d !== d) sets = { d, by: {} }; return (sets.by[what] || (sets.by[what] = new Set(d.items[what] || []))).has(name); }
+const song = item => data().items.songs[item] || null, compost = item => data().items.compost[item] || null;
+// what a furnace, blast furnace or smoker makes of an item: { id, n, time, xp }, null for nothing
+const cooks = (kind, item) => { const m = data().items.makes[kind]; if (!Object.prototype.hasOwnProperty.call(m, item)) return null; const [id, n, time, xp] = m[item]; return { id, n, time, xp }; };
+// how an item burns in it: { ticks, speed, left } (left: what stays behind of it, or null), null when it doesn't
+let fuels = null;
+function burns(kind, item) {
+  const d = data();
+  if (!fuels || fuels.d !== d) {
+    fuels = { d, by: {} };
+    for (const k in d.items.burns) { const m = fuels.by[k] = new Map(); for (const [ticks, speed, left, items] of d.items.burns[k]) for (const i of items) m.set(i, { ticks, speed, left }); }
+  }
+  return fuels.by[kind].get(item) || null;
+}
+// the boxes of a shape by its number, in blocks
+let boxes = null;
+function shape(i) { const d = data(); if (!boxes || boxes.d !== d) { boxes = d.shapes.map(l => l.map(b => b.map(v => v / 16))); boxes.d = d; } return boxes[i]; }
+module.exports = { use, shape, is, song, compost, cooks, burns, parse, str, canon, facts, props, defaults, names, isItem, stack, dispense, has: n => !!data().blocks[n] };
+return module.exports; })();
+
+// ==================== core.js ====================
+const CORE = (() => { const module = { exports: {} }, require = () => FACTS;
+// Redstone as Minecraft Java 26.4 runs it, as plain JavaScript: no page, no game. A circuit goes in as blocks, clicks and
+// ticks go in, and every block comes out as the game would have it after every tick, in the game's own order of updates.
+//   const sim = require("./core").open();
+//   sim.load([[x, y, z, "lever[face=floor]"], ...], "raw" | "wake");  sim.use(x, y, z);  sim.put(x, y, z, state);
+//   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...] }...], one per tick;  sim.all() → every block that isn't air
+//   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it ("stick#1" is a stick
+// that only stacks with others of the same number, named or enchanted say; [3, "shut", 1] a crafter's shut slot)
+//   sim.settle() after a raw load: a saved build has its signals written in it already, so only what goes by them without having
+// been told (a lamp, a hopper, a torch...) looks again; the build stays at rest where a "wake" would knock doors over.
+// The same calls as lab.js, which runs the real game, so compare.js can hold one against the other. A block may have a fifth
+// part, what a container holds; cells come back with it, "{slot:item:count,...}", a comparator's with its output, "=n", and a
+// moving piston's with the block it carries, "~state~XYn" (X e extending or r retracting, Y s the piston's own part or b a
+// block, n how many halves of the way it has gone).
+// An item frame is written like a block, "item_frame[facing=north,rotation=3]" with [[0, "stone", 1]] in it, and comes back so,
+// "gone" when it has fallen; use(x, y, z, "north") turns the one facing north, "north:stone" puts an item in.
+// Rules of 26.4.1 only. Run so far: full and see-through blocks, strong and weak power, dust, torches (burning out too),
+// repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power and containers), observers,
+// doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers,
+// and what comparators read off a block's state: cake, candle cakes, cauldrons, composters (7 turning 8), end portal frames,
+// beehives, respawn anchors, copper golem statues. Copper bulbs flip on each signal that comes.
+// Pistons and sticky pistons: block events, blocks on their way for two ticks, twelve at most, slime and honey taking their
+// neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
+// Rails: laying, corners turning, powered and activator rails eight along; detector rails lie there, as carts aren't run. Plates
+// go down and up again on a use, a target gives what an arrow in its middle would. Fences and panes join, walls don't, leaves
+// count their way to a log, scaffolding its way to the ground. Sand and what falls like it stays where it is (`w.unrun` keeps where).
+// Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
+// piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
+// block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
+// bookshelves, shelves (joined rows too), decorated pots, copper chests, crafters, furnaces, brewing stands and composters as
+// containers: filled, emptied, read; furnaces, blast furnaces and smokers cook. Not run: crafting and brewing themselves (`w.unmade`
+// keeps where one would have started: from there on the game goes another way), other entities a piston would push, dispensers making entities, fluids or
+// fire (`w.unrun` keeps where). A comparator reads 0 from what the core has nothing for: a detector rail (its carts aren't run),
+// command blocks, creaking hearts, sculk sensors. Anything else stands there and does nothing.
+// Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
+// every tick (the lab does the same to the game), and doors, trapdoors and fence gates draw one when they open or shut.
+"use strict";
+
+// directions, numbered as the game numbers them
+const D = 0, U = 1, N = 2, S = 3, W = 4, E = 5;
+const DX = [0, 0, 0, 0, -1, 1], DY = [-1, 1, 0, 0, 0, 0], DZ = [0, 0, -1, 1, 0, 0], OPP = [1, 0, 3, 2, 5, 4];
+const DIR = { down: D, up: U, north: N, south: S, west: W, east: E }, SIDE = ["down", "up", "north", "south", "west", "east"];
+const ALL = [D, U, N, S, W, E];
+const TELL = [W, E, D, U, N, S];      // the order a block's six neighbours hear of a change
+const SHAPES = [W, E, N, S, D, U];    // the order they're asked to fit their shape to it
+const FLAT = [N, E, S, W], UPDOWN = [U, D];
+const RIGHT = [0, 0, E, W, N, S], LEFT = [0, 0, W, E, S, N];   // a quarter turn clockwise and back, seen from above
+const bit = d => 1 << d;
+// flags of a block change
+const TELLS = 1, SHOWS = 2, KNOWN_SHAPE = 16, NO_DROPS = 32, MOVED = 64, NOT_WIRES = 128, NO_PLACE = 512;
+const DEPTH = 512, CHAIN_MAX = 1000000;
+// how early in a tick a waiting block gets its turn
+const FIRST = -3, SOONER = -2, SOON = -1, USUAL = 0;
+
+// positions as one number, which also sorts them bottom to top, north to south, west to east
+const HALF = 524288, WIDE = 1048576;
+const K = (x, y, z) => ((y + 2048) * WIDE + (z + HALF)) * WIDE + (x + HALF);
+const unK = k => [k % WIDE - HALF, Math.floor(k / (WIDE * WIDE)) - 2048, Math.floor(k / WIDE) % WIDE - HALF];
+
+// ---------- block states ----------
+// One object per state, so two states are the same state exactly when they're the same object.
+class States {
+  constructor(F) { this.F = F; this.by = new Map(); this.dusts = []; this.air = this.of("air"); }
+  of(text) {
+    let s = this.by.get(text);
+    if (s) return s;
+    const { name, props } = this.F.parse(text);
+    s = this.made(name, props);
+    this.by.set(text, s);
+    return s;
+  }
+  made(name, props) {
+    const key = this.F.str(name, props);
+    let s = this.by.get(key);
+    if (s) return s;
+    const f = this.F.facts(name, props), v = {};
+    for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
+    s = {
+      name, p: props, v, key, others: null, kind: kindOf(name),
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, boxes: this.F.shape(f.shape), replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
+      moving: name === "moving_piston", wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
+      rail: name === "rail" || /_rail$/.test(name), door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
+      dir: props.facing in DIR ? DIR[props.facing] : -1,
+    };
+    this.by.set(key, s);
+    return s;
+  }
+  // dust by its power and four sides, without making its name each time
+  dust(power, e, n, s, w) {
+    const i = (((power * 3 + ARM[e]) * 3 + ARM[n]) * 3 + ARM[s]) * 3 + ARM[w];
+    return this.dusts[i] || (this.dusts[i] = this.made("redstone_wire", { east: e, north: n, power: String(power), south: s, west: w }));
+  }
+  // the same state with one property changed
+  with(s, k, to) {
+    to = String(to);
+    if (s.p[k] === to) return s;
+    const id = k + "=" + to;
+    let t = s.others && s.others.get(id);
+    if (!t) { t = this.made(s.name, { ...s.p, [k]: to }); (s.others || (s.others = new Map())).set(id, t); }
+    return t;
+  }
+}
+const ARM = { none: 0, side: 1, up: 2 };
+const tables = new Map();
+
+// ---------- the world ----------
+class World {
+  constructor(F) {
+    if (!tables.has(F)) tables.set(F, new States(F));
+    this.T = tables.get(F); this.AIR = this.T.air;
+    this.clear();
+  }
+  clear() {
+    this.m = new Map(); this.seen = new Map(); this.dirty = new Set();
+    this.time = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
+    this.toggles = []; this.out = new Map();
+    this.stack = []; this.added = []; this.count = 0;
+    this.wireOn = true;
+    this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
+    this.rand = new JavaRandom(0); this.unrun = new Set(); this.unmade = new Set();
+    this.events = []; this.asked = new Set(); this.handling = false;
+    this.frames = []; this.seenFrames = new Map(); this.turning = false;
+  }
+
+  // ----- the same calls as the lab -----
+  load(blocks, mode = "raw") {
+    this.clear();
+    const real = blocks.filter(b => !isFrame(b[3]));
+    for (const [x, y, z, s] of real) this.store(x, y, z, this.T.of(s));
+    for (const [x, y, z, s, items] of blocks) if (isFrame(s)) this.hang(x, y, z, s, items);
+    for (const b of real) if (b[4]) this.fill(b[0], b[1], b[2], b[4]);
+    if (mode === "wake") for (const k of [...this.m.keys()].sort((a, b) => a - b)) {
+      const s = this.m.get(k);
+      if (s) { const [x, y, z] = unK(k); this.tellAround(x, y, z, s.name); }
+    }
+    return this.all();
+  }
+  // For a circuit put together outside the game, where blocks don't look at each other as they're placed: dust joins up and takes
+  // its power, a lamp beside a lit torch comes on, a piston beside a redstone block goes out. Only what the game couldn't have
+  // left so is touched, so one built in the game stays as it is: pistons held by power from above, observers, doors half-way.
+  // The lab has no such call: it's a guess at what was meant, not a rule of the game.
+  settle() {
+    const cells = [...this.m.keys()].sort((a, b) => a - b).map(unK);
+    for (const [x, y, z] of cells) {
+      const s = this.raw(x, y, z);
+      if (!s.wire && s.name !== "repeater") continue;
+      const to = this.fitAll(s, x, y, z);
+      if (to !== s && to.name === s.name) this.store(x, y, z, to);
+    }
+    // how much a comparator gives out isn't in its state: the dust in front of it knows
+    for (const [x, y, z] of cells) {
+      const s = this.raw(x, y, z); if (s.name !== "comparator" || !s.v.powered) continue;
+      const d = OPP[s.dir], front = this.raw(x + DX[d], y, z + DZ[d]);
+      this.out.set(K(x, y, z), front.wire && front.v.power || compWants(this, s, x, y, z));
+    }
+    for (const [x, y, z] of cells) {
+      const s = this.get(x, y, z);
+      if (isBase(s)) { if (s.v.extended || !ALL.some(d => d !== s.dir && this.power(x + DX[d], y + DY[d], z + DZ[d], d) > 0)) continue; }
+      else if (s.name === "comparator") { if (s.v.powered && this.emptyBehind(s, x, y, z)) continue; }
+      else if (!s.wire && s.name !== "repeater" && !s.kind.settles) continue;
+      this.tell(x, y, z, "air");
+    }
+  }
+  // does this comparator read a container with nothing in it? Builds often come without what their chests hold
+  emptyBehind(s, x, y, z) {
+    for (const n of [1, 2]) { const e = this.be.get(K(x + n * DX[s.dir], y, z + n * DZ[s.dir])); if (e && e.items && e.items.every(t => !t || !(t.n > 0))) return true; }
+    return false;
+  }
+  all() {
+    this.seen = new Map(this.m); this.dirty.clear(); this.seenMore.clear(); this.seenFrames.clear();
+    return [...this.m.keys()].sort((a, b) => a - b).map(k => {
+      const c = [...unK(k), this.m.get(k).key], more = this.more(k);
+      if (more !== undefined) { c.push(more); this.seenMore.set(k, more); }
+      return c;
+    }).concat(this.framesChanged());
+  }
+  fill(x, y, z, items) {
+    const e = this.be.get(K(x, y, z));
+    if (!e || !e.items) throw new Error(`no container at ${x} ${y} ${z}`);
+    if (e.kind.fill) { e.kind.fill(this, e, items); return; }
+    e.items.fill(null);
+    for (const [slot, id, n] of items) {
+      const name = String(id).replace(/^minecraft:/, "");
+      if (!(slot >= 0 && slot < e.items.length)) throw new Error("no slot " + slot);
+      stackOf(this.T.F, name);
+      e.items[slot] = { id: name, n: +n };
+    }
+    if (e.kind.filled) e.kind.filled(this, e);
+  }
+  // the same by hand: the comparators round it hear of it
+  refill(x, y, z, items) { this.fill(x, y, z, items); this.outputs(x, y, z, this.raw(x, y, z).name); }
+  // a container's contents, a comparator's output or what a moving piston carries, as the lab writes them; undefined for other blocks
+  more(k) {
+    const e = this.be.get(k);
+    if (e && e.mover) return `~${e.moved.key}~${e.extending ? "e" : "r"}${e.source ? "s" : "b"}${Math.round(e.progress * 2)}`;
+    if (e && e.kind.more) return e.kind.more(e);
+    if (e) return "{" + e.items.map((t, i) => t && t.n > 0 ? `${i}:${t.id}:${t.n}` : "").filter(Boolean).join(",") + "}";
+    const s = this.m.get(k);
+    return s && s.name === "comparator" ? "=" + (this.out.get(k) || 0) : undefined;
+  }
+  put(x, y, z, s, items) { if (isFrame(s)) this.hang(x, y, z, s, items); else this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
+  // how: only for what has more than one use, as text (see each block's `use`); "north" or "north:stone" is the frame facing north
+  use(x, y, z, how) {
+    if (how !== undefined && String(how).split(":")[0] in DIR) { frameUse(this, x, y, z, ...String(how).split(":")); return; }
+    const s = this.get(x, y, z);
+    if (!s.kind.use) throw new Error("can't use " + s.key);
+    s.kind.use(this, s, x, y, z, how);
+  }
+  tick(n = 1) {
+    const out = [];
+    for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed() }); }
+    return out;
+  }
+  // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
+  // (`w.unmade`: where crafting or brewing would have started, which isn't run either)
+  lost() { return [...this.unrun].map(unK); }
+  unmadeAt() { return [...this.unmade].map(unK); }
+  moreAt(x, y, z) { return this.more(K(x, y, z)); }
+  changed() {
+    const out = [];
+    for (const k of [...new Set([...this.dirty, ...this.extras])].sort((a, b) => a - b)) {
+      const now = this.m.get(k), was = this.seen.get(k), more = this.more(k);
+      if (now === was && more === this.seenMore.get(k)) continue;
+      const c = [...unK(k), (now || this.AIR).key];
+      if (more !== undefined) c.push(more);
+      out.push(c);
+      if (now) this.seen.set(k, now); else this.seen.delete(k);
+      if (more !== undefined) this.seenMore.set(k, more); else this.seenMore.delete(k);
+    }
+    this.dirty.clear();
+    return out.concat(this.framesChanged());
+  }
+  hang(x, y, z, text, items) {
+    const m = /^(?:minecraft:)?((?:glow_)?item_frame)(?:\[([^\]]*)\])?$/.exec(text);
+    if (!m) throw new Error("can't read the frame " + text);
+    const p = Object.fromEntries((m[2] || "").split(",").filter(Boolean).map(kv => kv.split("="))), facing = p.facing || "north";
+    if (!(facing in DIR)) throw new Error("unknown direction " + facing);
+    const t = items && items.length ? bare(items[0][1]) : null;
+    if (t) stackOf(this.T.F, t);
+    this.frames.push({ x, y, z, name: m[1], dir: DIR[facing], turn: +(p.rotation || 0) % 8, item: t, since: 0, dead: false });
+  }
+  // the frames that aren't as they were last shown, and those that went
+  framesChanged() {
+    if (!this.frames.length && !this.seenFrames.size) return [];
+    const out = [], now = new Map();
+    for (const f of this.frames) if (!f.dead) now.set(`${f.x} ${f.y} ${f.z} ${f.name}[facing=${SIDE[f.dir]}`, [f, `,rotation=${f.turn}] {${f.item ? `0:${f.item}:1` : ""}}`]);
+    for (const [id, [f, text]] of now) if (this.seenFrames.get(id) !== text) out.push([f.x, f.y, f.z, ...(id.split(" ")[3] + text).split(" ")]);
+    for (const id of this.seenFrames.keys()) if (!now.has(id)) { const a = id.split(" "); out.push([+a[0], +a[1], +a[2], a[3] + "]", "gone"]); }
+    this.seenFrames = new Map([...now].map(([id, v]) => [id, v[1]]));
+    return out;
+  }
+
+  // ----- blocks -----
+  get(x, y, z) { const k = K(x, y, z), s = this.m.get(k); return !s ? this.AIR : s.moving ? moverSeen(this, s, k) : s; }
+  // the state as stored: a moving piston's own, whatever it carries
+  raw(x, y, z) { return this.m.get(K(x, y, z)) || this.AIR; }
+  store(x, y, z, s) {
+    const k = K(x, y, z), old = this.m.get(k) || this.AIR;
+    if (s.air) this.m.delete(k); else this.m.set(k, s);
+    this.dirty.add(k);
+    // a block entity goes with its block, and a new one comes with a new block: the same block in another state keeps it
+    const e = this.be.get(k);
+    if (e && old.kind.keeps && old.kind.keeps(s)) { e.name = s.name; return; }
+    if (old.name === s.name) { if (e && s.kind.turns) this.taking(e, s.kind.turns(s)); return; }
+    if (e) { e.dead = true; this.be.delete(k); }
+    if (old.name === "comparator" || old.name === "moving_piston") this.extras.delete(k);
+    if (s.name === "moving_piston") {
+      // it carries nothing till it's told what (see mover)
+      const f = { x, y, z, k, mover: true, moved: this.AIR, dir: D, extending: false, source: false, progress: 0, progressO: 0, lastTicked: -1, dead: false };
+      this.be.set(k, f); this.extras.add(k); this.taking(f, true);
+    } else if (s.kind.slots || s.kind.entity) {
+      const f = { x, y, z, k, name: s.name, kind: s.kind, items: new Array(s.kind.slots || 0).fill(null), dead: false, ...(s.kind.entity ? s.kind.entity() : null) };
+      if (s.kind.slots) f.c = (s.kind.box || boxOf)(this, f);
+      this.be.set(k, f); this.extras.add(k);
+      if (s.kind.turn) this.taking(f, !s.kind.turns || s.kind.turns(s));
+    } else if (s.name === "comparator") this.extras.add(k);
+    else if (e) this.extras.delete(k);
+  }
+  // Does a block entity get a turn every tick? One that starts to is last in the row, from the next tick when it starts during
+  // the block entities' turns; one that stops and starts again loses its place.
+  taking(f, on) {
+    if (!on) { if (f.turn) { f.turn.over = true; f.turn = null; } return; }
+    if (!f.turn) (this.turning ? this.pending : this.tickers).push(f.turn = { f, over: false });
+  }
+  // A block changes. What hears of it, and when, is most of what makes redstone behave as it does.
+  set(x, y, z, s, flags, depth = DEPTH) {
+    const old = this.raw(x, y, z);
+    if (old === s) return false;
+    const had = this.be.get(K(x, y, z));
+    this.store(x, y, z, s);
+    const other = old.name !== s.name, moved = !!(flags & MOVED);
+    if (other) this.out.delete(K(x, y, z));
+    if (other && had && old.kind.leaves) old.kind.leaves(this, x, y, z, had);
+    if ((other || s.rail) && (flags & TELLS || moved) && old.kind.gone) old.kind.gone(this, old, x, y, z, moved);
+    if (this.get(x, y, z).name !== s.name) return false;
+    if (!(flags & NO_PLACE) && s.kind.placed) s.kind.placed(this, s, x, y, z, old);
+    if (this.raw(x, y, z) !== s) return true;
+    if (flags & TELLS) { this.tellAround(x, y, z, old.name); if (s.analog) this.outputs(x, y, z, s.name); }
+    if (!(flags & KNOWN_SHAPE) && depth > 0) {
+      const f = flags & ~(TELLS | NO_DROPS);
+      if (old.kind.farShapes) old.kind.farShapes(this, old, x, y, z, f, depth - 1);
+      for (const d of SHAPES) this.fit(OPP[d], x + DX[d], y + DY[d], z + DZ[d], x, y, z, s, f, depth - 1);
+      if (s.kind.farShapes) s.kind.farShapes(this, s, x, y, z, f, depth - 1);
+    }
+    return true;
+  }
+  remove(x, y, z) { return this.set(x, y, z, this.AIR, TELLS | SHOWS); }
+  // what a block becomes when it looks at its six neighbours in turn, without being put there
+  fitAll(s, x, y, z) {
+    for (const d of SHAPES) {
+      if (!s.kind.shape) break;
+      const nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+      s = s.kind.shape(this, s, x, y, z, d, nx, ny, nz, this.get(nx, ny, nz));
+    }
+    return s;
+  }
+  // what the moving piston at a place carries; one already moving there keeps its turn among the block entities
+  mover(x, y, z, o) {
+    const f = this.be.get(K(x, y, z));
+    if (f && f.mover) Object.assign(f, { progress: 0, progressO: 0, lastTicked: -1 }, o);
+  }
+  dropEntity(f) { f.dead = true; if (this.be.get(f.k) === f) this.be.delete(f.k); }
+  // A block broken by a shape change drops what it holds first, unless told not to: each stack thrown takes three of the
+  // level's random numbers. The item itself isn't run (a hopper under it could take it), so `unrun` notes where.
+  breakAt(x, y, z, depth, drop) {
+    const s = this.get(x, y, z); if (s.air) return false;
+    if (drop && s.drops) { this.unrun.add(K(x, y, z)); for (let k = 0; k < 3 * Math.max(0, s.drops); k++) this.rand.nextDouble(); }
+    return this.set(x, y, z, this.AIR, TELLS | SHOWS, depth);
+  }
+
+  // ----- telling neighbours -----
+  // Told while nothing else is being told, a neighbour hears at once. Told from inside another telling, it waits: what one
+  // block starts is finished, newest first, before the block that was told beside it gets its turn.
+  tellAround(x, y, z, by, skip = -1) { this.say({ how: 0, x, y, z, by, skip, i: TELL[0] === skip ? 1 : 0 }); }
+  tell(x, y, z, by) { this.say({ how: 1, x, y, z, by }); }
+  // told as the block it was when told, whatever it is when its turn comes
+  tellAs(s, x, y, z, by) { this.say({ how: 3, s, x, y, z, by }); }
+  fit(dir, x, y, z, nx, ny, nz, ns, flags, depth) { this.say({ how: 2, dir, x, y, z, nx, ny, nz, ns, flags, depth }); }
+  say(u) {
+    const busy = this.count > 0, full = this.count >= CHAIN_MAX;
+    this.count++;
+    if (!full) (busy ? this.added : this.stack).push(u);
+    if (busy) return;
+    try {
+      const { stack, added } = this;
+      while (stack.length || added.length) {
+        for (let i = added.length - 1; i >= 0; i--) stack.push(added[i]);
+        added.length = 0;
+        const top = stack[stack.length - 1];
+        while (!added.length) if (!this.next(top)) { stack.pop(); break; }
+      }
+    } finally { this.stack.length = 0; this.added.length = 0; this.count = 0; }
+  }
+  // one step of one telling; true while it has more to do
+  next(u) {
+    if (u.how === 0) {
+      const d = TELL[u.i++], x = u.x + DX[d], y = u.y + DY[d], z = u.z + DZ[d];
+      this.hear(this.get(x, y, z), x, y, z, u.by);
+      if (u.i < 6 && TELL[u.i] === u.skip) u.i++;
+      return u.i < 6;
+    }
+    if (u.how === 1) { this.hear(this.get(u.x, u.y, u.z), u.x, u.y, u.z, u.by); return false; }
+    if (u.how === 3) { this.hear(u.s, u.x, u.y, u.z, u.by); return false; }
+    const s = this.get(u.x, u.y, u.z);
+    if (u.flags & NOT_WIRES && s.wire) return false;
+    const to = s.kind.shape ? s.kind.shape(this, s, u.x, u.y, u.z, u.dir, u.nx, u.ny, u.nz, u.ns) : s;
+    if (to !== s) { if (to.air) this.breakAt(u.x, u.y, u.z, u.depth, !(u.flags & NO_DROPS)); else this.set(u.x, u.y, u.z, to, u.flags & ~NO_DROPS, u.depth); }
+    return false;
+  }
+  hear(s, x, y, z, by) { if (s.kind.heard) s.kind.heard(this, s, x, y, z, by); }
+
+  // ----- waiting for a later tick -----
+  // One wait per block and place at a time. The ones whose tick has come stop counting as waiting the moment that tick starts.
+  later(x, y, z, block, delay, rank = USUAL) {
+    const id = K(x, y, z) + block, turn = this.turn++;
+    if (this.booked.has(id)) return;
+    this.booked.add(id);
+    this.waiting.push({ x, y, z, block, at: this.time + delay, rank, turn, id });
+  }
+  dueThisTick(x, y, z, block) { return this.dueNow.has(K(x, y, z) + block); }
+  isWaiting(x, y, z, block) { return this.booked.has(K(x, y, z) + block); }
+  // A block event: asked for now, run after this tick's waiting blocks (the next tick's, when asked for after them). The same
+  // one asked for twice runs once. Pistons move by these.
+  event(x, y, z, block, a, b) {
+    const id = K(x, y, z) + block + ":" + a + ":" + b;
+    if (this.asked.has(id)) return;
+    this.asked.add(id); this.events.push({ x, y, z, block, a, b, id });
+  }
+  step() {
+    this.time++; this.handling = true;
+    this.rand.setSeed(this.seed + this.time - 1);
+    const due = [], rest = [];
+    for (const t of this.waiting) (t.at <= this.time ? due : rest).push(t);
+    this.waiting = rest;
+    due.sort((a, b) => a.rank - b.rank || a.turn - b.turn);
+    for (const t of due) { this.booked.delete(t.id); this.dueNow.add(t.id); }
+    for (const t of due) {
+      this.dueNow.delete(t.id);
+      const s = this.get(t.x, t.y, t.z);
+      if (s.name === t.block && s.kind.tick) s.kind.tick(this, s, t.x, t.y, t.z);
+    }
+    // then the block events, those asked for while they run too
+    for (let n = 0; this.events.length && n < CHAIN_MAX; n++) {
+      const e = this.events.shift(); this.asked.delete(e.id);
+      const s = this.get(e.x, e.y, e.z);
+      if (s.name === e.block && s.kind.event) s.kind.event(this, s, e.x, e.y, e.z, e.a, e.b);
+    }
+    this.handling = false;
+    // then the entities: only item frames are run
+    if (this.frames.length) { for (const f of [...this.frames]) if (!f.dead) frameTick(this, f); this.frames = this.frames.filter(f => !f.dead); }
+    // then the block entities, in the order they were made: hoppers and moving pistons
+    this.turning = true;
+    this.tickers.push(...this.pending); this.pending = [];
+    this.tickers = this.tickers.filter(e => !e.over && !e.f.dead);
+    for (const e of this.tickers) {
+      const f = e.f;
+      if (e.over || f.dead) continue;
+      const s = this.get(f.x, f.y, f.z);
+      if (f.mover) { if (s.name === "moving_piston") moverTick(this, f); }
+      else if (s.name === f.name) f.kind.turn(this, f, s);
+    }
+    this.turning = false;
+  }
+
+  // ----- what's in containers -----
+  // A comparator beside a container, or behind a block beside it, hears of every change to what it holds.
+  outputs(x, y, z, name) {
+    for (const d of FLAT) {
+      let bx = x + DX[d], bz = z + DZ[d], b = this.get(bx, y, bz);
+      if (b.name !== "comparator") {
+        if (!b.conductor) continue;
+        bx += DX[d]; bz += DZ[d]; b = this.get(bx, y, bz);
+        if (b.name !== "comparator") continue;
+      }
+      this.tellAs(b, bx, y, bz, name);
+    }
+  }
+  // what a hopper or dropper reaches at a place: a container block's own, both halves of a double chest
+  containerAt(x, y, z) {
+    const s = this.get(x, y, z);
+    if (s.kind.container) return s.kind.container(this, s, x, y, z);
+    if (!s.kind.slots) return null;
+    return s.kind.chest ? chestBox(this, s, x, y, z, true) : this.be.get(K(x, y, z)).c;
+  }
+  // what a comparator reads from a block; d points from the comparator to it
+  analog(x, y, z, s, d) {
+    if (s.kind.reads) return s.kind.reads(s, this, x, y, z, d);
+    if (!s.kind.slots) return 0;
+    return signalOf(this.T.F, s.kind.chest ? chestBox(this, s, x, y, z, false) : this.be.get(K(x, y, z)).c);
+  }
+
+  // ----- power -----
+  // what the block at a place gives the block next to it; d points from the one asking to the one asked
+  power(x, y, z, d) {
+    const s = this.get(x, y, z), own = s.kind.power ? s.kind.power(this, s, x, y, z, d) : 0;
+    return s.conductor ? Math.max(own, this.strongInto(x, y, z)) : own;
+  }
+  strong(x, y, z, d) { const s = this.get(x, y, z); return s.kind.strong ? s.kind.strong(this, s, x, y, z, d) : 0; }
+  // the strong power a full block is given, which it passes on
+  strongInto(x, y, z) {
+    let best = 0;
+    for (const d of ALL) { best = Math.max(best, this.strong(x + DX[d], y + DY[d], z + DZ[d], d)); if (best >= 15) break; }
+    return best;
+  }
+  powered(x, y, z) { for (const d of ALL) if (this.power(x + DX[d], y + DY[d], z + DZ[d], d) > 0) return true; return false; }
+  bestPower(x, y, z) {
+    let best = 0;
+    for (const d of ALL) { best = Math.max(best, this.power(x + DX[d], y + DY[d], z + DZ[d], d)); if (best >= 15) return 15; }
+    return best;
+  }
+}
+
+// ---------- random numbers, as java.util.Random and the game's LegacyRandomSource make them ----------
+class JavaRandom {
+  constructor(seed) { this.setSeed(seed); }
+  setSeed(seed) { this.s = (BigInt(seed) ^ 0x5DEECE66Dn) & 0xFFFFFFFFFFFFn; }
+  next(bits) { this.s = (this.s * 0x5DEECE66Dn + 0xBn) & 0xFFFFFFFFFFFFn; return Number(BigInt.asIntN(32, this.s >> BigInt(48 - bits))); }
+  nextInt(bound) {
+    if ((bound & -bound) === bound) return Number((BigInt(bound) * BigInt(this.next(31))) >> 31n);
+    let r, v;
+    do { r = this.next(31); v = r % bound; } while (r - v + (bound - 1) > 0x7FFFFFFF);
+    return v;
+  }
+  nextFloat() { return this.next(24) / 16777216; }
+  nextDouble() { return (this.next(26) * 134217728 + this.next(27)) / 9007199254740992; }
+}
+
+// ---------- containers ----------
+// A stack is { id, n }; a slot is null or a stack, and a stack whose n has fallen to 0 counts as nothing, as in the game.
+const empty = t => !t || t.n <= 0;
+const stackOf = (F, id) => F.stack(bare(id));
+// An item with more to it than its kind (a name, enchantments...) is written "stick#2": what follows the # says which, and only
+// equal ones stack. bare: the kind alone; plain: with the #.
+const bare = id => String(id).replace(/^minecraft:|#.*$/g, ""), plain = id => String(id).replace(/^minecraft:/, "");
+// One container's slots as the game's code sees them. Hoppers change their slots quietly; every other container tells the
+// comparators round it of each change, taking out included. Where a container is choosy: canPut(i, t) may this stack go in slot i,
+// canGive(to, i, t, face) may it be taken out into `to`, slotsFor(face) the slots reached from that side (-1: from none).
+function boxOf(w, f) {
+  const told = () => { if (w.be.get(f.k) === f) w.outputs(f.x, f.y, f.z, f.name); };
+  return {
+    size: f.items.length, hopper: f.hopper ? f : null, canPut: /shulker_box$/.test(f.name) ? (i, t) => !/shulker_box$/.test(bare(t.id)) : null,
+    get: i => f.items[i],
+    set(i, t) { f.items[i] = t; if (!f.hopper) told(); },
+    remove(i, n) {
+      const t = f.items[i];
+      if (empty(t)) return null;
+      const k = Math.min(n, t.n); t.n -= k;
+      if (!f.hopper) told();
+      return { id: t.id, n: k };
+    },
+    changed: told,
+    isEmpty: () => f.items.every(empty),
+  };
+}
+function pair(a, b) {
+  const at = i => i >= a.size ? [b, i - a.size] : [a, i];
+  return {
+    size: a.size + b.size, hopper: null,
+    get(i) { const [c, j] = at(i); return c.get(j); },
+    set(i, t) { const [c, j] = at(i); c.set(j, t); },
+    remove(i, n) { const [c, j] = at(i); return c.remove(j, n); },
+    changed() { a.changed(); b.changed(); },
+    isEmpty: () => a.isEmpty() && b.isEmpty(),
+  };
+}
+// a chest's container: with its other half when there is one; none when a block that carries power is on either half, unless
+// whoever asks doesn't care (hoppers and droppers don't)
+function chestBox(w, s, x, y, z, anyway) {
+  const e = w.be.get(K(x, y, z));
+  if (!e) return null;
+  const shut = (x, y, z) => w.get(x, y + 1, z).conductor;
+  if (!anyway && shut(x, y, z)) return null;
+  if (s.p.type === "single") return e.c;
+  const d = s.p.type === "left" ? RIGHT[s.dir] : LEFT[s.dir], nx = x + DX[d], nz = z + DZ[d], n = w.get(nx, y, nz), ne = w.be.get(K(nx, y, nz));
+  if (n.name !== s.name || n.p.type === "single" || n.p.type === s.p.type || n.p.facing !== s.p.facing || !ne) return e.c;
+  if (!anyway && shut(nx, y, nz)) return null;
+  return s.p.type === "right" ? pair(e.c, ne.c) : pair(ne.c, e.c);
+}
+// how full it is, 0 to 15, worked out in floats as the game does
+function signalOf(F, c) {
+  if (!c) return 0;
+  const f32 = Math.fround;
+  let f = 0;
+  for (let i = 0; i < c.size; i++) { const t = c.get(i); if (!empty(t)) f = f32(f + f32(t.n / stackOf(F, t.id))); }
+  f = f32(f / c.size);
+  return Math.floor(f32(f * 14)) + (f > 0 ? 1 : 0);
+}
+// a stack moved into a container, slot by slot; what's left of it (null when all of it went)
+function addItem(F, from, to, t, face) {
+  for (const i of slotsOf(to, face)) if (!empty(t)) t = moveIn(F, from, to, t, i, face);
+  return empty(t) ? null : t;
+}
+function moveIn(F, from, to, t, i, face) {
+  if (to.canPut && !to.canPut(i, t)) return t;
+  const here = to.get(i), wasEmpty = to.isEmpty();
+  let moved = false;
+  if (empty(here)) { to.set(i, t); t = null; moved = true; }
+  else if (here.n <= stackOf(F, here.id) && here.id === t.id) {
+    const k = Math.min(t.n, stackOf(F, t.id) - here.n);
+    t.n -= k; here.n += k; moved = k > 0;
+  }
+  if (moved) {
+    const h = to.hopper;
+    // a hopper that was empty waits before passing it on: one tick less when the hopper it came from has already had its turn
+    if (wasEmpty && h && !(h.cooldown > 8)) h.cooldown = 8 - (from.hopper && h.ticked >= from.hopper.ticked ? 1 : 0);
+    to.changed();
+  }
+  return t;
+}
+const full = (F, c, slots) => slots.every(i => { const t = c.get(i); return !empty(t) && t.n >= stackOf(F, t.id); });
+const slotsOf = (c, face) => c.slotsFor && face >= 0 ? c.slotsFor(face) : [...Array(c.size).keys()];
+
+// ----- hoppers -----
+// Every tick a hopper counts its wait down; when it's over and nothing powers it, it passes one item on to what it faces,
+// then takes one from the container above, and waits 8 ticks if either worked.
+function hopperTick(w, f, s) {
+  const F = w.T.F;
+  f.cooldown--; f.ticked = w.time;
+  if (f.cooldown > 0) return;
+  f.cooldown = 0;
+  if (!s.v.enabled) return;
+  let moved = false;
+  if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
+  if (!f.items.every(t => !empty(t) && t.n === stackOf(F, t.id))) moved = hopperPull(w, f) || moved;
+  if (moved) { f.cooldown = 8; f.c.changed(); }
+}
+function hopperPush(w, f, s) {
+  const F = w.T.F, d = DIR[s.p.facing], to = w.containerAt(f.x + DX[d], f.y + DY[d], f.z + DZ[d]);
+  if (!to || full(F, to, slotsOf(to, OPP[d]))) return false;
+  for (let i = 0; i < f.items.length; i++) {
+    const t = f.items[i];
+    if (empty(t)) continue;
+    const had = t.n, left = addItem(F, f.c, to, f.c.remove(i, 1), OPP[d]);
+    if (!left) { to.changed(); return true; }
+    t.n = had;
+    if (had === 1) f.c.set(i, t);
+  }
+  return false;
+}
+function hopperPull(w, f) {
+  const F = w.T.F, from = w.containerAt(f.x, f.y + 1, f.z);
+  if (!from) return false;
+  for (const i of slotsOf(from, D)) {
+    const t = from.get(i);
+    if (empty(t) || from.canGive && !from.canGive(f.c, i, t, D)) continue;
+    const had = t.n, left = addItem(F, from, f.c, from.remove(i, 1), -1);
+    if (!left) { from.changed(); return true; }
+    t.n = had;
+    if (had === 1) from.set(i, t);
+  }
+  return false;
+}
+const hopper = {
+  settles: true,
+  slots: 5, turn: hopperTick, entity: () => ({ hopper: true, cooldown: -1, ticked: -1 }),
+  placed(w, s, x, y, z, old) { if (old.name !== s.name) hopperLock(w, s, x, y, z); },
+  heard: (w, s, x, y, z) => hopperLock(w, s, x, y, z),
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+};
+function hopperLock(w, s, x, y, z) {
+  const on = !w.powered(x, y, z);
+  if (on !== s.v.enabled) w.set(x, y, z, w.T.with(s, "enabled", on), SHOWS);
+}
+
+// ----- droppers and dispensers -----
+// Powered, from beside or from the block above, they wait 4 ticks, then use one item from a slot picked at random. A dropper
+// passes it into the container it faces. A dispenser tries the game's list of behaviours for the item in turn (facts.json:
+// dispense): one that stops the list takes the item (success) or keeps it (a stopping failure); when none stops, nothing
+// happens. Run: throwing it into the open (the item is gone, not followed), charging a respawn anchor, a bottle filled at a full
+// beehive, placing a shulker box, honeycomb waxing copper, lighting a candle or candle cake. Anything that would meet an entity
+// finds none. What makes an entity, a fluid or fire, or uses shears, isn't run: `unrun` notes where, and nothing changes.
+function randomSlot(w, f) {
+  let at = -1, n = 1;
+  for (let i = 0; i < f.items.length; i++) if (!empty(f.items[i]) && w.rand.nextInt(n++) === 0) at = i;
+  return at;
+}
+// a throw: its item leaves and isn't followed, but takes seven doubles from the level's random numbers
+const thrown = (w, x, y, z) => { w.unrun.add(K(x, y, z)); for (let k = 0; k < 7; k++) w.rand.nextDouble(); };
+// the dispenser's own slots take what a used item leaves (a filled bottle), first the same item, then an empty slot
+function insertBack(w, f, t, x, y, z) {
+  const max = stackOf(w.T.F, t.id);
+  for (let i = 0; i < f.items.length && t.n > 0; i++) {
+    const h = f.items[i];
+    if (!empty(h) && plain(h.id) !== plain(t.id)) continue;
+    const k = Math.min(t.n, max - (empty(h) ? 0 : h.n));
+    if (k <= 0) continue;
+    if (empty(h)) f.c.set(i, { id: t.id, n: k }); else h.n += k;
+    t = { id: t.id, n: t.n - k };
+  }
+  if (t.n > 0) thrown(w, x, y, z);
+}
+// one item used up, leaving another in its place: the slot takes it when emptied, else the slots or a throw
+function useUp(w, f, t, left, x, y, z) {
+  t.n--;
+  if (t.n <= 0) return left;
+  insertBack(w, f, left, x, y, z);
+  return t;
+}
+const OK = r => ({ stop: true, keep: r }), FAIL = { stop: false }, STOP = { stop: true, keep: null };
+// each behaviour: (w, dispenser's place, its facing, the place in front, the stack) → FAIL, STOP, or OK(the slot's stack after)
+const DISPENSE = {
+  equip_sulfur_cube: () => FAIL, equip: () => FAIL, equip_chest: () => FAIL,
+  drop_item(w, f, d, x, y, z, t) { t.n--; thrown(w, x, y, z); return OK(t); },
+  charge_respawn_anchor(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az);
+    if (a.name !== "respawn_anchor") return FAIL;
+    if (a.v.charges === 4) return STOP;
+    w.set(ax, ay, az, w.T.with(a, "charges", a.v.charges + 1), TELLS | SHOWS); t.n--; return OK(t);
+  },
+  fill_bottle(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az);
+    if ((a.name === "beehive" || a.name === "bee_nest") && a.v.honey_level >= 5) {
+      w.set(ax, ay, az, w.T.with(a, "honey_level", 0), TELLS | SHOWS);
+      return OK(useUp(w, f, t, { id: "honey_bottle", n: 1 }, x, y, z));
+    }
+    if (a.fluid) { w.unrun.add(K(x, y, z)); return STOP; }
+    return FAIL;
+  },
+  // a block item put in front, facing the dispenser's way, or up when nothing is under that place
+  place_block(w, f, d, x, y, z, t, ax, ay, az) {
+    if (!w.T.F.has(bare(t.id)) || !w.get(ax, ay, az).replace) return FAIL;
+    const s = w.T.of(bare(t.id)), face = w.get(ax, ay - 1, az).air ? d : U;
+    w.set(ax, ay, az, s.p.facing ? w.T.with(s, "facing", SIDE[face]) : s, TELLS | SHOWS | 8);
+    if (/#/.test(t.id)) w.unrun.add(K(x, y, z));   // (what's in a box isn't known, only that there's more to it)
+    t.n--; return OK(t);
+  },
+  transform_block(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az), to = "waxed_" + a.name;
+    if (/^waxed_/.test(a.name) || !/copper/.test(a.name) || !w.T.F.has(to)) return FAIL;
+    w.set(ax, ay, az, w.T.of(w.T.F.str(to, a.p)), TELLS | SHOWS | 8);
+    t.n--; return OK(t);
+  },
+  ignite(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az);
+    if (a.air || a.name === "tnt") { w.unrun.add(K(x, y, z)); return STOP; }
+    if ((/candle$/.test(a.name) && a.v.lit === false && !a.v.waterlogged) || (/candle_cake$/.test(a.name) && a.v.lit === false)) {
+      w.set(ax, ay, az, w.T.with(a, "lit", true), TELLS | SHOWS);
+      w.rand.nextFloat(); // the striking sound's pitch
+      return OK(t);
+    }
+    if (/campfire$/.test(a.name)) { w.unrun.add(K(x, y, z)); return STOP; }
+    return FAIL;
+  },
+};
+const dispenserKind = drops => ({
+  slots: 9,
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z) || w.powered(x, y + 1, z);
+    if (on && !s.v.triggered) { w.later(x, y, z, s.name, 4); w.set(x, y, z, w.T.with(s, "triggered", true), SHOWS); }
+    else if (!on && s.v.triggered) w.set(x, y, z, w.T.with(s, "triggered", false), SHOWS);
+  },
+  tick(w, s, x, y, z) {
+    const f = w.be.get(K(x, y, z)), i = f ? randomSlot(w, f) : -1;
+    if (i < 0) return;
+    const t = f.items[i], d = s.dir, ax = x + DX[d], ay = y + DY[d], az = z + DZ[d];
+    if (drops) {
+      const to = w.containerAt(ax, ay, az);
+      if (!to) { f.c.set(i, { id: t.id, n: t.n - 1 }); thrown(w, x, y, z); return; }
+      const left = addItem(w.T.F, f.c, to, { id: t.id, n: 1 }, OPP[d]);
+      f.c.set(i, left ? t : { id: t.id, n: t.n - 1 });
+      return;
+    }
+    // the behaviours change the slot's stack where it lies, as the game's do, and the slot is set to what's left at the end
+    for (const b of w.T.F.dispense(bare(t.id))) {
+      const run = DISPENSE[b];
+      if (!run) { w.unrun.add(K(x, y, z)); return; }
+      const r = run(w, f, d, x, y, z, t, ax, ay, az);
+      if (!r.stop) continue;
+      const left = r.keep || t;
+      f.c.set(i, left.n > 0 ? left : null);
+      return;
+    }
+    f.c.set(i, t);   // nothing came of it: the slot is set all the same, and comparators hear
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+});
+
+// ----- chests, barrels, shulker boxes -----
+const store = (slots, more) => ({ slots, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name), ...more });
+// a chest joins the chest beside it that points back at it, and is single again when that one goes
+const chest = store(27, {
+  chest: true,
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if (d < 2) return s;
+    if (joins(s, ns)) {
+      if (s.p.type === "single" && ns.p.type !== "single" && ns.p.facing === s.p.facing && halfAt(ns) === OPP[d])
+        return w.T.with(s, "type", ns.p.type === "left" ? "right" : "left");
+    } else if (s.p.type !== "single" && halfAt(s) === d) return w.T.with(s, "type", "single");
+    return s;
+  },
+});
+// a copper chest joins copper chests of any age, and takes the kind of the one beside it, its things staying where they are
+const isCopperChest = s => s.kind === copperChest;
+const joins = (s, ns) => ns.name === s.name || isCopperChest(s) && isCopperChest(ns);
+const halfAt = s => s.p.type === "left" ? RIGHT[s.dir] : LEFT[s.dir];
+const copperChest = {
+  ...chest, keeps: s => isCopperChest(s),
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    const to = chest.shape(w, s, x, y, z, d, nx, ny, nz, ns);
+    return isCopperChest(ns) && to.p.type !== "single" && halfAt(to) === d ? w.T.made(ns.name, to.p) : to;
+  },
+};
+
+// ---------- the blocks ----------
+const PLAIN = {};
+
+const redstoneBlock = { power: () => 15 };
+
+// ----- levers and buttons -----
+// the side of the block they sit on that they stand out from
+const outOf = s => s.p.face === "ceiling" ? D : s.p.face === "floor" ? U : s.dir;
+const held = (w, s, x, y, z) => { const d = OPP[outOf(s)]; return !!(w.get(x + DX[d], y + DY[d], z + DZ[d]).sturdy & bit(outOf(s))); };
+function switched(w, s, x, y, z) {
+  const d = OPP[outOf(s)];
+  w.tellAround(x, y, z, s.name);
+  w.tellAround(x + DX[d], y + DY[d], z + DZ[d], s.name);
+}
+const onASide = {
+  power: (w, s) => s.v.powered ? 15 : 0,
+  strong: (w, s, x, y, z, d) => s.v.powered && outOf(s) === d ? 15 : 0,
+  gone(w, s, x, y, z, moved) { if (!moved && s.v.powered) switched(w, s, x, y, z); },
+  shape: (w, s, x, y, z, d) => d === OPP[outOf(s)] && !held(w, s, x, y, z) ? w.AIR : s,
+};
+const lever = {
+  ...onASide,
+  use(w, s, x, y, z) { const to = w.T.with(s, "powered", !s.v.powered); w.set(x, y, z, to, TELLS | SHOWS); switched(w, to, x, y, z); },
+};
+const button = {
+  ...onASide,
+  use(w, s, x, y, z) {
+    if (s.v.powered) return;
+    w.set(x, y, z, w.T.with(s, "powered", true), TELLS | SHOWS);
+    switched(w, s, x, y, z);
+    w.later(x, y, z, s.name, pressedFor(s.name));
+  },
+  tick(w, s, x, y, z) {
+    if (!s.v.powered) return;
+    w.set(x, y, z, w.T.with(s, "powered", false), TELLS | SHOWS);
+    switched(w, s, x, y, z);
+  },
+};
+const pressedFor = name => name === "stone_button" || name === "polished_blackstone_button" ? 20 : 30;
+
+// ----- lamps -----
+const lamp = {
+  settles: true,
+  heard(w, s, x, y, z) {
+    if (s.v.lit === w.powered(x, y, z)) return;
+    if (s.v.lit) w.later(x, y, z, s.name, 4); else w.set(x, y, z, w.T.with(s, "lit", true), SHOWS);
+  },
+  tick(w, s, x, y, z) { if (s.v.lit && !w.powered(x, y, z)) w.set(x, y, z, w.T.with(s, "lit", false), SHOWS); },
+};
+
+// ----- torches -----
+// A torch that was put out 8 times within 60 ticks stays out, and tries again 160 ticks later or when something beside it changes.
+function torchKind(input, away, stays) {
+  const around = (w, s, x, y, z) => { for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], s.name); };
+  const tooOften = (w, x, y, z, note) => {
+    const k = K(x, y, z);
+    if (note) w.toggles.push({ k, when: w.time });
+    let n = 0;
+    for (const t of w.toggles) if (t.k === k && ++n >= 8) return true;
+    return false;
+  };
+  return {
+    power: (w, s, x, y, z, d) => s.v.lit && d !== away(s) ? 15 : 0,
+    strong: (w, s, x, y, z, d) => d === D && s.v.lit && d !== away(s) ? 15 : 0,
+    placed: around,
+    gone(w, s, x, y, z, moved) { if (!moved) around(w, s, x, y, z); },
+    heard(w, s, x, y, z) { if (s.v.lit === input(w, s, x, y, z) && !w.dueThisTick(x, y, z, s.name)) w.later(x, y, z, s.name, 2); },
+    tick(w, s, x, y, z) {
+      const on = input(w, s, x, y, z);
+      while (w.toggles.length && w.time - w.toggles[0].when > 60) w.toggles.shift();
+      if (s.v.lit) {
+        if (!on) return;
+        w.set(x, y, z, w.T.with(s, "lit", false), TELLS | SHOWS);
+        if (tooOften(w, x, y, z, true)) w.later(x, y, z, w.get(x, y, z).name, 160);
+      } else if (!on && !tooOften(w, x, y, z, false)) w.set(x, y, z, w.T.with(s, "lit", true), TELLS | SHOWS);
+    },
+    shape: stays, settles: true,
+  };
+}
+const torch = torchKind(
+  (w, s, x, y, z) => w.power(x, y - 1, z, D) > 0, () => U,
+  (w, s, x, y, z, d) => d === D && !(w.get(x, y - 1, z).center & bit(U)) ? w.AIR : s);
+const wallTorch = torchKind(
+  (w, s, x, y, z) => { const d = OPP[s.dir]; return w.power(x + DX[d], y + DY[d], z + DZ[d], d) > 0; }, s => s.dir,
+  (w, s, x, y, z, d) => { const b = OPP[s.dir]; return d === b && !(w.get(x + DX[b], y + DY[b], z + DZ[b]).sturdy & bit(s.dir)) ? w.AIR : s; });
+
+// ----- repeaters -----
+// `facing` is the side its input is on; it gives power out of the other end.
+const diodeStays = (w, x, y, z) => !!(w.get(x, y - 1, z).rigid & bit(U));
+function diodeIn(w, s, x, y, z) {
+  const d = s.dir, bx = x + DX[d], by = y + DY[d], bz = z + DZ[d], p = w.power(bx, by, bz, d);
+  if (p >= 15) return p;
+  const b = w.get(bx, by, bz);
+  return Math.max(p, b.wire ? b.v.power : 0);
+}
+// what comes in from its two sides: only other repeaters and comparators count
+function fromSides(w, s, x, y, z) {
+  let best = 0;
+  for (const d of [RIGHT[s.dir], LEFT[s.dir]]) {
+    const b = w.get(x + DX[d], y + DY[d], z + DZ[d]);
+    if (b.diode) best = Math.max(best, w.strong(x + DX[d], y + DY[d], z + DZ[d], d));
+  }
+  return best;
+}
+function tellFront(w, s, x, y, z) {
+  const d = OPP[s.dir], fx = x + DX[d], fy = y + DY[d], fz = z + DZ[d];
+  w.tell(fx, fy, fz, s.name);
+  w.tellAround(fx, fy, fz, s.name, s.dir);
+}
+const repeater = {
+  delay: s => s.v.delay * 2,
+  locked: (w, s, x, y, z) => fromSides(w, s, x, y, z) > 0,
+  power: (w, s, x, y, z, d) => s.v.powered && s.dir === d ? 15 : 0,
+  strong: (w, s, x, y, z, d) => s.v.powered && s.dir === d ? 15 : 0,
+  placed: tellFront,
+  gone(w, s, x, y, z, moved) { if (!moved) tellFront(w, s, x, y, z); },
+  heard(w, s, x, y, z) {
+    if (w.get(x, y, z).name !== s.name) return;
+    if (!diodeStays(w, x, y, z)) {
+      w.remove(x, y, z);
+      for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], s.name);
+      return;
+    }
+    const k = s.kind;
+    if (k.locked(w, s, x, y, z)) return;
+    const on = s.v.powered, want = diodeIn(w, s, x, y, z) > 0;
+    if (on === want || w.dueThisTick(x, y, z, s.name)) return;
+    // one that feeds another repeater or comparator not in line with it goes first, then those turning off
+    const d = OPP[s.dir], front = w.get(x + DX[d], y + DY[d], z + DZ[d]);
+    w.later(x, y, z, s.name, k.delay(s), front.diode && front.dir !== d ? FIRST : on ? SOONER : SOON);
+  },
+  tick(w, s, x, y, z) {
+    const k = s.kind;
+    if (k.locked(w, s, x, y, z)) return;
+    const on = s.v.powered, want = diodeIn(w, s, x, y, z) > 0;
+    if (on && !want) w.set(x, y, z, w.T.with(s, "powered", false), SHOWS);
+    else if (!on) {
+      w.set(x, y, z, w.T.with(s, "powered", true), SHOWS);
+      if (!want) w.later(x, y, z, s.name, k.delay(s), SOONER);
+    }
+  },
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if (d === D && !(ns.rigid & bit(U))) return w.AIR;
+    if ((d >> 1) === (s.dir >> 1)) return s;
+    return w.T.with(s, "locked", s.kind.locked(w, s, x, y, z));
+  },
+  use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "delay", s.v.delay % 4 + 1), TELLS | SHOWS); },
+};
+
+// ----- dust -----
+const joined = side => side !== "none";
+const dustStays = b => !!(b.sturdy & bit(U)) || b.name === "hopper";
+// does dust reach out to this block? d points from the dust to it, −1 when it's a block up or down a step
+function dustJoins(b, d) {
+  if (b.wire) return true;
+  if (b.name === "repeater") return d >= 0 && (b.dir === d || b.dir === OPP[d]);
+  if (b.name === "observer") return d >= 0 && d === b.dir;
+  return b.source && d >= 0;
+}
+function dustSide(w, x, y, z, d, openAbove) {
+  const bx = x + DX[d], bz = z + DZ[d], b = w.get(bx, y, bz);
+  if (openAbove && (b.trapdoor || dustStays(b)) && dustJoins(w.get(bx, y + 1, bz), -1)) return b.sturdy & bit(OPP[d]) ? "up" : "side";
+  return !dustJoins(b, d) && (b.conductor || !dustJoins(w.get(bx, y - 1, bz), -1)) ? "none" : "side";
+}
+// the shape dust takes where it lies: a dot stays a dot, a single arm becomes a line
+function dustShape(w, s, x, y, z, wasDot) {
+  const open = !w.get(x, y + 1, z).conductor, side = [];
+  for (const d of FLAT) side[d] = dustSide(w, x, y, z, d, open);
+  const n = joined(side[N]), so = joined(side[S]), e = joined(side[E]), we = joined(side[W]);
+  if (!(wasDot && !n && !so && !e && !we)) {
+    const ns = !n && !so, ew = !e && !we;
+    if (!we && ns) side[W] = "side";
+    if (!e && ns) side[E] = "side";
+    if (!n && ew) side[N] = "side";
+    if (!so && ew) side[S] = "side";
+  }
+  return w.T.dust(s.v.power, side[E], side[N], side[S], side[W]);
+}
+const isDot = s => !joined(s.p.north) && !joined(s.p.south) && !joined(s.p.east) && !joined(s.p.west);
+const isCross = s => joined(s.p.north) && joined(s.p.south) && joined(s.p.east) && joined(s.p.west);
+const dustPower = b => b.wire ? b.v.power : 0;
+function dustWants(w, x, y, z) {
+  w.wireOn = false;
+  const fromBlocks = w.bestPower(x, y, z);
+  w.wireOn = true;
+  if (fromBlocks === 15) return 15;
+  let best = 0;
+  const open = !w.get(x, y + 1, z).conductor;
+  for (const d of FLAT) {
+    const bx = x + DX[d], bz = z + DZ[d], b = w.get(bx, y, bz);
+    best = Math.max(best, dustPower(b));
+    if (b.conductor) { if (open) best = Math.max(best, dustPower(w.get(bx, y + 1, bz))); }
+    else best = Math.max(best, dustPower(w.get(bx, y - 1, bz)));
+  }
+  return Math.max(fromBlocks, best - 1, 0);
+}
+// The game keeps the seven places to tell in a hash set, so their order goes by a hash of their coordinates:
+// the same circuit somewhere else can update in another order.
+function hashOrder(x, y, z) {
+  const at = [[x, y, z, 0]];
+  for (const d of ALL) at.push([x + DX[d], y + DY[d], z + DZ[d], 0]);
+  for (const p of at) { const h = (Math.imul((Math.imul(p[2], 31) + p[1]) | 0, 31) + p[0]) | 0; p[3] = (h ^ (h >>> 16)) & 15; }
+  return at.map((p, i) => [p, i]).sort((a, b) => a[0][3] - b[0][3] || a[1] - b[1]).map(a => a[0]);
+}
+function dustUpdate(w, s, x, y, z) {
+  const want = dustWants(w, x, y, z);
+  if (s.v.power === want) return;
+  if (w.get(x, y, z) === s) w.set(x, y, z, w.T.with(s, "power", want), SHOWS);
+  for (const p of hashOrder(x, y, z)) w.tellAround(p[0], p[1], p[2], "redstone_wire");
+}
+function dustCorner(w, x, y, z) {
+  if (!w.get(x, y, z).wire) return;
+  w.tellAround(x, y, z, "redstone_wire");
+  for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], "redstone_wire");
+}
+function dustCorners(w, x, y, z) {
+  for (const d of FLAT) dustCorner(w, x + DX[d], y, z + DZ[d]);
+  for (const d of FLAT) { const bx = x + DX[d], bz = z + DZ[d]; dustCorner(w, bx, w.get(bx, y, bz).conductor ? y + 1 : y - 1, bz); }
+}
+const dust = {
+  power(w, s, x, y, z, d) {
+    if (!w.wireOn || d === D || !s.v.power) return 0;
+    return d === U || joined(dustShape(w, s, x, y, z, isDot(s)).p[SIDE[OPP[d]]]) ? s.v.power : 0;
+  },
+  strong(w, s, x, y, z, d) { return dust.power(w, s, x, y, z, d); },
+  placed(w, s, x, y, z, old) {
+    if (old.wire) return;
+    dustUpdate(w, s, x, y, z);
+    for (const d of UPDOWN) w.tellAround(x, y + DY[d], z, "redstone_wire");
+    dustCorners(w, x, y, z);
+  },
+  gone(w, s, x, y, z, moved) {
+    if (moved) return;
+    for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], "redstone_wire");
+    dustUpdate(w, s, x, y, z);
+    dustCorners(w, x, y, z);
+  },
+  heard(w, s, x, y, z) { if (dustStays(w.get(x, y - 1, z))) dustUpdate(w, s, x, y, z); else w.remove(x, y, z); },
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if (d === D) return dustStays(ns) ? s : w.AIR;
+    if (d === U) return dustShape(w, s, x, y, z, isDot(s));
+    const side = dustSide(w, x, y, z, d, !w.get(x, y + 1, z).conductor);
+    if (joined(side) === joined(s.p[SIDE[d]]) && !isCross(s)) return w.T.with(s, SIDE[d], side);
+    return dustShape(w, s, x, y, z, false);
+  },
+  // dust a step up or down from the end of an arm isn't a neighbour, so it's asked on its own
+  farShapes(w, s, x, y, z, flags, depth) {
+    for (const d of FLAT) {
+      if (!joined(s.p[SIDE[d]]) || w.get(x + DX[d], y, z + DZ[d]).wire) continue;
+      for (const dy of [-1, 1]) {
+        const bx = x + DX[d], by = y + dy, bz = z + DZ[d];
+        if (w.get(bx, by, bz).wire) w.fit(OPP[d], bx, by, bz, x, by, z, w.get(x, by, z), flags, depth);
+      }
+    }
+  },
+};
+
+// ----- comparators -----
+// How strong its output is isn't in its state: the game keeps the number beside the block, and so does `w.out`.
+// a container behind it, or behind a block behind it, gives how full it is in place of any power
+function compIn(w, s, x, y, z) {
+  let p = diodeIn(w, s, x, y, z);
+  const d = s.dir, bx = x + DX[d], by = y + DY[d], bz = z + DZ[d], b = w.get(bx, by, bz);
+  if (b.analog) return w.analog(bx, by, bz, b, d);
+  if (p < 15 && b.conductor) {
+    const cx = bx + DX[d], cz = bz + DZ[d], b2 = w.get(cx, by, cz), f = frameRead(w, cx, by, cz, d);
+    if (b2.analog || f !== null) p = Math.max(b2.analog ? w.analog(cx, by, cz, b2, d) : 0, f || 0);
+  }
+  return p;
+}
+function compSides(w, s, x, y, z) {
+  let best = 0;
+  for (const d of [RIGHT[s.dir], LEFT[s.dir]]) {
+    const bx = x + DX[d], by = y + DY[d], bz = z + DZ[d], b = w.get(bx, by, bz);
+    best = Math.max(best, b.name === "redstone_block" ? 15 : b.wire ? b.v.power : b.source ? w.strong(bx, by, bz, d) : 0);
+  }
+  return best;
+}
+function compWants(w, s, x, y, z) {
+  const back = compIn(w, s, x, y, z);
+  if (!back) return 0;
+  const side = compSides(w, s, x, y, z);
+  return side > back ? 0 : s.p.mode === "subtract" ? back - side : back;
+}
+function compOn(w, s, x, y, z) {
+  const back = compIn(w, s, x, y, z);
+  if (!back) return false;
+  const side = compSides(w, s, x, y, z);
+  return back > side || (back === side && s.p.mode === "compare");
+}
+function compRefresh(w, s, x, y, z) {
+  const k = K(x, y, z), want = compWants(w, s, x, y, z), had = w.out.get(k) || 0;
+  w.out.set(k, want);
+  if (had === want && s.p.mode !== "compare") return;
+  const on = compOn(w, s, x, y, z);
+  if (s.v.powered && !on) w.set(x, y, z, w.T.with(s, "powered", false), SHOWS);
+  else if (!s.v.powered && on) w.set(x, y, z, w.T.with(s, "powered", true), SHOWS);
+  tellFront(w, s, x, y, z);
+}
+const compOut = (w, s, x, y, z, d) => s.v.powered && s.dir === d ? w.out.get(K(x, y, z)) || 0 : 0;
+const comparator = {
+  power: compOut, strong: compOut,
+  placed: tellFront,
+  gone(w, s, x, y, z, moved) { if (!moved) tellFront(w, s, x, y, z); },
+  heard(w, s, x, y, z) {
+    if (w.get(x, y, z).name !== s.name) return;
+    if (!diodeStays(w, x, y, z)) {
+      w.remove(x, y, z);
+      for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], s.name);
+      return;
+    }
+    if (w.dueThisTick(x, y, z, s.name)) return;
+    if (compWants(w, s, x, y, z) === (w.out.get(K(x, y, z)) || 0) && s.v.powered === compOn(w, s, x, y, z)) return;
+    const d = OPP[s.dir], front = w.get(x + DX[d], y + DY[d], z + DZ[d]);
+    w.later(x, y, z, s.name, 2, front.diode && front.dir !== d ? SOON : USUAL);
+  },
+  tick: compRefresh,
+  shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !(ns.rigid & bit(U)) ? w.AIR : s,
+  use(w, s, x, y, z) {
+    const to = w.T.with(s, "mode", s.p.mode === "compare" ? "subtract" : "compare");
+    w.set(x, y, z, to, SHOWS);
+    if (w.get(x, y, z).name === s.name) compRefresh(w, to, x, y, z);
+  },
+};
+
+// ----- lecterns -----
+// A comparator reads how far the book is open, 1 to 15. Turning to another page powers it for 2 ticks, on all sides and through
+// the block under it. use: the page to turn to (left out, the next), "take", or a book to put in and its pages, "written_book:15".
+// It's filled with [[page, "written_book", pages]].
+const lecternAt = (w, x, y, z) => w.be.get(K(x, y, z));
+function lecternSet(w, s, x, y, z, ...to) {
+  for (const [k, v] of to) s = w.T.with(s, k, v);
+  w.set(x, y, z, s, TELLS | SHOWS);
+  w.tellAround(x, y - 1, z, s.name);
+}
+const lectern = {
+  entity: () => ({ book: null, page: 0, pages: 0 }),
+  more: e => `{${e.book ? `${e.page}:${e.book}:${e.pages}` : ""}}`,
+  fill(w, e, items) { const [page, id, pages] = items[0] || [0, null, 0]; if (id) stackOf(w.T.F, bare(id)); Object.assign(e, { book: id && bare(id), page, pages: +pages }); },
+  reads(s, w, x, y, z) {
+    const e = lecternAt(w, x, y, z);
+    if (!s.v.has_book || !e) return 0;
+    return Math.floor(Math.fround(Math.fround(e.pages > 1 ? e.page / (e.pages - 1) : 1) * 14)) + (e.book ? 1 : 0);
+  },
+  power: (w, s) => s.v.powered ? 15 : 0,
+  strong: (w, s, x, y, z, d) => s.v.powered && d === U ? 15 : 0,
+  gone(w, s, x, y, z) { if (s.v.powered) w.tellAround(x, y - 1, z, s.name); },
+  tick(w, s, x, y, z) { lecternSet(w, s, x, y, z, ["powered", false]); },
+  use(w, s, x, y, z, how) {
+    const e = lecternAt(w, x, y, z), has = s.v.has_book;
+    how = how === undefined ? undefined : String(how);
+    if (how && how.includes(":")) {
+      if (has) return;
+      const [id, pages] = how.split(":"); stackOf(w.T.F, id);
+      Object.assign(e, { book: id, page: 0, pages: +pages });
+      w.outputs(x, y, z, s.name);
+      lecternSet(w, s, x, y, z, ["powered", false], ["has_book", true]);
+    } else if (!has) return;
+    else if (how === "take") {
+      Object.assign(e, { book: null, page: 0, pages: 0 });
+      lecternSet(w, s, x, y, z, ["powered", false], ["has_book", false]);
+      w.outputs(x, y, z, s.name);
+    } else {
+      const page = Math.min(Math.max(how === undefined ? e.page + 1 : +how, 0), e.pages - 1);
+      if (page === e.page) return;
+      e.page = page;
+      w.outputs(x, y, z, s.name);
+      lecternSet(w, s, x, y, z, ["powered", true]);
+      w.later(x, y, z, s.name, 2);
+    }
+  },
+};
+
+// ----- jukeboxes -----
+// It powers all its sides while a song plays, and a comparator reads which disc it holds. Hoppers put discs in and take them out
+// (only into a hopper with an empty slot), and each starts or stops the song. Under a single chest it goes through the
+// discs in it: when a song ends, its disc changes places with the next one in the chest.
+const isDisc = (w, t) => !empty(t) && !!w.T.F.song(bare(t.id));
+function discsAbove(w, x, y, z) {
+  const s = w.get(x, y + 1, z);
+  return w.T.F.is("jukebox_containers", s.name) && s.p.type === "single" && !!s.kind.slots;
+}
+function jukeSet(w, f, t) {
+  f.items[0] = t;
+  const { x, y, z } = f, s = w.get(x, y, z), has = !empty(t);
+  if (s.name === f.name) w.set(x, y, z, w.T.with(s, "has_record", has), SHOWS);
+  if (has && isDisc(w, t)) { f.song = bare(t.id); f.played = 0; } else if (f.song) { f.song = null; f.played = 0; } else return;
+  jukeHeard(w, f);
+}
+function jukeHeard(w, f) {
+  const { x, y, z } = f;
+  if (!f.song && isDisc(w, f.items[0]) && discsAbove(w, x, y, z)) jukeNext(w, f, true);
+  w.tellAround(x, y, z, f.name);
+  w.outputs(x, y, z, f.name);
+}
+function jukeNext(w, f, again) {
+  const e = w.be.get(K(f.x, f.y + 1, f.z)), c = e && e.c;
+  if (!c) return;
+  const from = Math.min(Math.max(f.at, -1), c.size - 1);
+  f.at = -1;
+  for (let k = 1; k <= c.size; k++) if (isDisc(w, c.get((from + k) % c.size))) { f.at = (from + k) % c.size; break; }
+  if (f.at < 0) { if (again) jukeSet(w, f, f.items[0]); return; }
+  const t = c.get(f.at);
+  c.set(f.at, f.items[0]);
+  jukeSet(w, f, t);
+}
+const jukeMode = (w, s, x, y, z) => w.T.with(s, "playlist_mode", discsAbove(w, x, y, z));
+const jukebox = {
+  slots: 1, entity: () => ({ song: null, played: 0, at: -1 }),
+  box: (w, f) => ({
+    ...boxOf(w, f), hopper: null,
+    set: (i, t) => jukeSet(w, f, t),
+    remove() { const t = f.items[0]; jukeSet(w, f, null); return empty(t) ? null : t; },
+    canPut: (i, t) => isDisc(w, t) && empty(f.items[0]),
+    canGive: to => [...Array(to.size).keys()].some(i => empty(to.get(i))),
+  }),
+  more: e => `{${empty(e.items[0]) ? "" : `0:${plain(e.items[0].id)}:1`}}` + (e.song ? "*" : ""),
+  reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)), t = e && e.items[0]; return isDisc(w, t) ? w.T.F.song(bare(t.id))[0] : 0; },
+  power(w, s, x, y, z) { const e = w.be.get(K(x, y, z)); return e && e.song ? 15 : 0; },
+  heard(w, s, x, y, z) { w.set(x, y, z, jukeMode(w, s, x, y, z), SHOWS); },
+  shape: jukeMode,
+  // the disc comes out before the block entity goes: its neighbours hear twice more
+  leaves(w, x, y, z, f) {
+    if (empty(f.items[0])) return;
+    const played = f.song; f.items[0] = null; f.song = null;
+    for (let i = played ? 2 : 1; i--;) { w.tellAround(x, y, z, f.name); w.outputs(x, y, z, f.name); }
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  turns: s => s.v.has_record || s.v.playlist_mode,
+  turn(w, f, s) {
+    if (!s.v.has_record) { jukeNext(w, f, false); return; }
+    if (!f.song) { if (isDisc(w, f.items[0]) && discsAbove(w, f.x, f.y, f.z)) jukeNext(w, f, true); return; }
+    if (f.played >= w.T.F.song(f.song)[1] + 20) { f.song = null; f.played = 0; jukeHeard(w, f); return; }
+    if (f.played % 20 === 0) w.rand.nextInt(4);
+    f.played++;
+  },
+  use(w, s, x, y, z, how) {
+    const f = w.be.get(K(x, y, z));
+    if (how !== undefined) { stackOf(w.T.F, how); if (!s.v.has_record && w.T.F.song(how)) jukeSet(w, f, { id: how, n: 1 }); return; }
+    if (!s.v.has_record || empty(f.items[0])) return;
+    jukeSet(w, f, null);
+    jukeHeard(w, f);
+  },
+};
+
+// ----- chiseled bookshelves -----
+// Six slots of one book each. A comparator reads which slot was changed last, by hand or hopper, from 1.
+const shelfSlot = i => `slot_${i}_occupied`;
+function booksChanged(w, f, i) {
+  f.last = i;
+  let s = w.get(f.x, f.y, f.z);
+  for (let k = 0; k < 6; k++) s = w.T.with(s, shelfSlot(k), !empty(f.items[k]));
+  w.set(f.x, f.y, f.z, s, TELLS | SHOWS);
+}
+const roomFor = (w, to, t) => [...Array(to.size).keys()].some(i => { const h = to.get(i); return empty(h) || h.id === t.id && h.n + t.n <= stackOf(w.T.F, h.id); });
+const bookshelf = {
+  slots: 6, entity: () => ({ last: -1 }),
+  box: (w, f) => ({
+    ...boxOf(w, f),
+    set(i, t) { if (empty(t)) this.remove(i); else if (w.T.F.is("bookshelf_books", bare(t.id))) { f.items[i] = t; booksChanged(w, f, i); } },
+    remove(i) { const t = f.items[i]; f.items[i] = null; if (empty(t)) return null; booksChanged(w, f, i); return t; },
+    canPut: (i, t) => w.T.F.is("bookshelf_books", bare(t.id)) && empty(f.items[i]),
+    canGive: (to, i, t) => roomFor(w, to, t),
+  }),
+  reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)); return e ? e.last + 1 : 0; },
+  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${plain(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.last >= 0 ? "last" + e.last : ""),
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  leaves: spill,
+  use(w, s, x, y, z, how) {
+    const [i, id] = String(how).split(":"), f = w.be.get(K(x, y, z));
+    if (!(shelfSlot(i) in s.v)) throw new Error("no slot " + i);
+    if (id) { stackOf(w.T.F, id); if (!s.v[shelfSlot(i)] && w.T.F.is("bookshelf_books", id)) f.c.set(+i, { id, n: 1 }); } else if (s.v[shelfSlot(i)]) f.c.remove(+i, 1);
+  },
+};
+// what a block held is thrown out as it goes: where it falls isn't run, but it takes the level's random numbers
+function spill(w, x, y, z, f) {
+  for (const t of f.items) {
+    if (empty(t)) continue;
+    w.unrun.add(f.k);
+    for (let k = 0; k < 3; k++) w.rand.nextDouble();
+    for (let n = t.n; n > 0;) { n -= w.rand.nextInt(21) + 10; for (let k = 0; k < 6; k++) w.rand.nextDouble(); }
+  }
+}
+
+// ----- shelves -----
+// Three slots, read only from behind, each a bit of the signal. Powered, up to three side by side facing the same way join up, and a
+// click changes all of them with the hotbar. `side_chain` says where in the row one is: left has only a neighbour on its right.
+const TO_RIGHT = { unconnected: "left", right: "center", center: "center", left: "left" }, TO_LEFT = { unconnected: "right", right: "right", center: "center", left: "center" };
+const OFF_RIGHT = { unconnected: "unconnected", right: "right", center: "right", left: "unconnected" }, OFF_LEFT = { unconnected: "unconnected", right: "unconnected", center: "left", left: "left" };
+const isShelf = s => s.kind === shelf && s.v.powered;
+// the shelf n places to the left (n < 0) or right of one facing `dir`, with its part as it is now; null when it can't join
+function shelfAt(w, dir, x, y, z, n) {
+  const d = n < 0 ? RIGHT[dir] : LEFT[dir], k = Math.abs(n), nx = x + DX[d] * k, nz = z + DZ[d] * k, s = w.get(nx, y, nz);
+  return isShelf(s) && s.dir === dir ? { x: nx, y, z: nz, part: s.p.side_chain } : null;
+}
+// all the shelves joined to one, itself too, left to right
+function shelfRow(w, x, y, z) {
+  const s = w.get(x, y, z);
+  if (!isShelf(s)) return [];
+  const row = [{ x, y, z }];
+  for (const [side, end] of [[-1, "left"], [1, "right"]]) for (let i = 1; i < 3; i++) {
+    const n = shelfAt(w, s.dir, x, y, z, side * i);
+    if (n && (n.part === "center" || n.part === end)) side < 0 ? row.unshift(n) : row.push(n);
+    if (!n || n.part !== "center") break;
+  }
+  return row;
+}
+function shelfPart(w, x, y, z, part) { const s = w.get(x, y, z); if (s.p.side_chain !== part) w.set(x, y, z, w.T.with(s, "side_chain", part), TELLS | SHOWS); }
+function shelfJoin(w, s, x, y, z, old) {
+  if (s.p.side_chain !== "unconnected" || isShelf(old) && old.p.side_chain !== "unconnected") return;
+  const l = shelfAt(w, s.dir, x, y, z, -1), r = shelfAt(w, s.dir, x, y, z, 1);
+  const nl = l ? shelfRow(w, l.x, l.y, l.z).length : 0, nr = r ? shelfRow(w, r.x, r.y, r.z).length : 0;
+  let part = "unconnected", n = 1;
+  if (nl && n + nl <= 3) { part = TO_LEFT[part]; shelfPart(w, l.x, l.y, l.z, TO_RIGHT[l.part]); n += nl; }
+  if (nr && n + nr <= 3) { part = TO_RIGHT[part]; shelfPart(w, r.x, r.y, r.z, TO_LEFT[r.part]); }
+  shelfPart(w, x, y, z, part);
+}
+function shelfLeave(w, s, x, y, z) {
+  const l = shelfAt(w, s.dir, x, y, z, -1); if (l) shelfPart(w, l.x, l.y, l.z, OFF_RIGHT[l.part]);
+  const r = shelfAt(w, s.dir, x, y, z, 1); if (r) shelfPart(w, r.x, r.y, r.z, OFF_LEFT[r.part]);
+}
+const shelf = {
+  slots: 3, leaves: spill,
+  reads(s, w, x, y, z, d) { const e = w.be.get(K(x, y, z)); return e && d === s.dir ? e.items.reduce((n, t, i) => n + (empty(t) ? 0 : 1 << i), 0) : 0; },
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z);
+    if (on === s.v.powered) return;
+    s = w.T.with(s, "powered", on);
+    w.set(x, y, z, on ? s : w.T.with(s, "side_chain", "unconnected"), TELLS | SHOWS);
+  },
+  placed(w, s, x, y, z, old) { if (s.v.powered) shelfJoin(w, s, x, y, z, old); else shelfLeave(w, s, x, y, z); },
+  gone(w, s, x, y, z) { w.outputs(x, y, z, s.name); shelfLeave(w, s, x, y, z); },
+  // "1:stone" changes what's in slot 1 for a stone, "1" for nothing; powered, the row's things go to a hotbar holding only the
+  // item, in its last place
+  use(w, s, x, y, z, how) {
+    const [i, id] = String(how).split(":"), t = id ? { id, n: 1 } : null, f = w.be.get(K(x, y, z));
+    if (id) stackOf(w.T.F, id);
+    if (!(i >= 0 && i < 3)) throw new Error("no slot " + i);
+    if (!s.v.powered) { f.items[i] = t; f.c.changed(); return; }
+    const row = shelfRow(w, x, y, z);
+    row.forEach((p, k) => { const e = w.be.get(K(p.x, p.y, p.z)); e.items = [null, null, k === row.length - 1 ? t : null]; e.c.changed(); });
+  },
+};
+
+// ----- decorated pots -----
+// One slot, a hopper's to fill and empty; a click puts one more of the same in.
+const pot = {
+  slots: 1, leaves: spill,
+  box(w, f) {
+    const told = boxOf(w, f).changed;
+    return { ...boxOf(w, f), set(i, t) { f.items[i] = t; }, remove(i, n) { const t = f.items[i]; if (empty(t)) return null; const k = Math.min(n, t.n); t.n -= k; return { id: t.id, n: k }; }, changed: told };
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  use(w, s, x, y, z, how) {
+    const f = w.be.get(K(x, y, z)), t = f.items[0];
+    if (how === undefined) return;
+    const max = stackOf(w.T.F, how);
+    if (empty(t)) f.items[0] = { id: how, n: 1 }; else if (plain(t.id) === how && t.n < max) t.n++; else return;
+    f.c.changed();
+  },
+};
+
+// ----- crafters -----
+// Nine slots, and a comparator counts those that hold something or are shut. A signal asks for one crafting four ticks later.
+// Crafting itself isn't run (`w.unmade` keeps where one with things in it was asked to): with a recipe in it, the game goes on
+// differently from there.
+const crafter = {
+  slots: 9, leaves: spill, entity: () => ({ off: new Array(9).fill(false) }),
+  box(w, f) {
+    const c = boxOf(w, f);
+    return {
+      ...c,
+      set(i, t) { if (f.off[i] && empty(f.items[i])) { f.off[i] = false; c.changed(); } c.set(i, t); },
+      // spread evenly: not where a later slot has fewer, or nothing
+      canPut(i) {
+        const h = f.items[i];
+        if (f.off[i] || !empty(h) && h.n >= stackOf(w.T.F, h.id)) return false;
+        return empty(h) || !f.items.some((o, k) => k > i && !f.off[k] && (empty(o) || o.n < h.n && o.id === h.id));
+      },
+    };
+  },
+  // [3, "shut", 1] among its items: slot 3 is shut
+  fill(w, e, items) {
+    e.items.fill(null); e.off.fill(false);
+    for (const [i, id, n] of items) { if (!(i >= 0 && i < 9)) throw new Error("no slot " + i); if (id === "shut") e.off[i] = true; else { stackOf(w.T.F, id); e.items[i] = { id: plain(id), n: +n }; } }
+  },
+  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${plain(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.off.some(Boolean) ? "shut" + e.off.map((o, i) => o ? i : "").join("") : ""),
+  reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)); return e ? e.items.filter((t, i) => !empty(t) || e.off[i]).length : 0; },
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z);
+    if (on === s.v.triggered) return;
+    if (on) w.later(x, y, z, s.name, 4);
+    s = w.T.with(s, "triggered", on);
+    w.set(x, y, z, on ? s : w.T.with(s, "crafting", false), SHOWS);
+  },
+  tick(w, s, x, y, z) { const e = w.be.get(K(x, y, z)); if (e && !e.c.isEmpty()) w.unmade.add(e.k); },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  // "3" shuts slot 3 or opens it again, when it's empty
+  use(w, s, x, y, z, how) {
+    const e = w.be.get(K(x, y, z));
+    if (!(how >= 0 && how < 9)) throw new Error("no slot " + how);
+    if (!empty(e.items[how])) return;
+    e.off[how] = !e.off[how]; e.c.changed();
+  },
+};
+
+// ----- furnaces, blast furnaces, smokers -----
+// What cooks in the first slot, fuel in the second, what's made in the third. A piece of fuel is used up as cooking starts and burns
+// for its time whether or not there's still something to cook; without fire what was begun goes back two ticks at a time. What
+// each kind makes of an item, how long that takes, how long each fuel burns in it and how much faster it cooks: facts.json.
+// What goes in is told to comparators when it's a different thing in the first slot, or when a hopper is done with it; it's then
+// that cooking starts afresh.
+const cookTime = (w, f) => { const t = f.items[0], r = empty(t) ? null : w.T.F.cooks(f.name, bare(t.id)); return !r ? 200 : f.speed > 0 ? Math.ceil(Math.fround(r.time / f.speed)) : r.time; };
+const furnace = {
+  slots: 3,
+  // burns: ticks the fire has left; done of total: how far the cooking is; used: what it has cooked, for the experience in it
+  entity: () => ({ burns: 0, done: 0, total: 0, speed: 1, used: new Map() }),
+  // filled as if by hand
+  filled(w, f) { f.total = cookTime(w, f); f.done = 0; },
+  box(w, f) {
+    const c = boxOf(w, f), is = (what, t) => w.T.F.is(what, bare(t.id));
+    return {
+      ...c,
+      set(i, t) { const h = f.items[i], same = !empty(t) && !empty(h) && h.id === t.id; f.items[i] = t; if (i === 0 && !same) { f.total = cookTime(w, f); f.done = 0; c.changed(); } },
+      slotsFor: d => d === D ? [2, 1] : d === U ? [0] : [1],
+      canPut: (i, t) => i === 0 || i === 1 && (is("cooking_fuel", t) || bare(t.id) === "bucket" && (empty(f.items[1]) || bare(f.items[1].id) !== "bucket")),
+      canGive: (to, i, t, face) => face !== D || i !== 1 || is("furnace_fuel_bottom_takeable", t),
+    };
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  // Its experience falls out with what it holds. The orbs aren't run, but they take the level's random numbers: one for the part
+  // of a point left over, one for each orb.
+  leaves(w, x, y, z, f) {
+    spill(w, x, y, z, f);
+    for (const [n, xp] of f.used.values()) {
+      const all = Math.fround(n * Math.fround(xp)), part = Math.fround(all - Math.floor(all));
+      let left = Math.floor(all);
+      if (part !== 0 && w.rand.nextFloat() < part) left++;
+      while (left > 0) { left -= ORBS.find(v => left >= v); w.rand.nextInt(40); }
+    }
+  },
+  turn(w, f, s) {
+    const F = w.T.F, it = f.items, [a, b] = it, was = f.burns > 0;
+    let lit = was && --f.burns > 0, told = false;
+    if (!empty(a) && (lit || !empty(b))) {
+      const r = F.cooks(s.name, bare(a.id)), h = it[2];
+      if (r && (empty(h) || plain(h.id) === r.id && h.n + r.n <= stackOf(F, r.id))) {
+        if (!lit) {
+          const fuel = F.burns(s.name, bare(b.id));
+          f.burns = fuel ? fuel.ticks : 0; f.speed = fuel ? fuel.speed : 1;
+          if (f.total > 0 && f.done < f.total) { const part = Math.fround(f.done / f.total); f.total = cookTime(w, f); f.done = Math.ceil(Math.fround(part * f.total)); }
+          if (f.burns > 0) { b.n--; if (fuel.left && empty(b)) it[1] = { id: fuel.left, n: 1 }; lit = told = true; }
+        }
+        if (!lit) f.done = 0;
+        else if (++f.done >= f.total) {
+          f.done = 0; f.total = cookTime(w, f); told = true;
+          if (empty(h)) it[2] = { id: r.id, n: r.n }; else h.n += r.n;
+          if (bare(a.id) === "wet_sponge" && !empty(it[1]) && bare(it[1].id) === "bucket") it[1] = { id: "water_bucket", n: 1 };
+          const u = f.used.get(bare(a.id)); if (u) u[0]++; else f.used.set(bare(a.id), [1, r.xp]);
+          a.n--;
+        }
+      } else if (r) f.done = 0;
+    } else if (lit) f.done = 0;
+    else if (f.done > 0) f.done = Math.min(Math.max(f.done - 2, 0), Math.max(f.total, 0));
+    if (was !== lit) { told = true; w.set(f.x, f.y, f.z, w.T.with(s, "lit", lit), TELLS | SHOWS); }
+    if (told) f.c.changed();
+  },
+};
+const ORBS = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
+
+// ----- brewing stands -----
+// Bottles in the first three slots (its state shows which), what's brewed in the fourth, blaze powder in the fifth: one is burnt for
+// twenty brews as soon as there's none left. Brewing isn't run (`w.unmade` keeps where it may start).
+const brewer = {
+  slots: 5, leaves: spill, entity: () => ({ fuel: 0, bottles: null }),
+  box(w, f) {
+    const c = boxOf(w, f), is = (what, t) => w.T.F.is(what, bare(t.id));
+    return {
+      ...c,
+      slotsFor: d => d === U ? [3] : d === D ? [0, 1, 2, 3] : [0, 1, 2, 4],
+      canPut: (i, t) => i === 4 ? is("brewing_fuel", t) : i === 3 ? is("brewing_reagents", t) : is("potion_inputs", t) && empty(f.items[i]),
+      canGive: (to, i, t) => i !== 3 || bare(t.id) === "glass_bottle",
+    };
+  },
+  gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
+  turn(w, f, s) {
+    const t = f.items[4];
+    if (f.fuel <= 0 && !empty(t) && w.T.F.is("brewing_fuel", bare(t.id))) { f.fuel = 20; t.n--; f.c.changed(); }
+    const bits = [0, 1, 2].map(i => !empty(f.items[i])), what = f.items[3];
+    if (f.fuel > 0 && !empty(what) && bits.some(Boolean) && w.T.F.is("brewing_reagents", bare(what.id))) w.unmade.add(f.k);
+    if (f.bottles && f.bottles.every((b, i) => b === bits[i])) return;
+    f.bottles = bits;
+    bits.forEach((b, i) => { s = w.T.with(s, "has_bottle_" + i, b); });
+    w.set(f.x, f.y, f.z, s, SHOWS);
+  },
+};
+
+// ----- item frames -----
+// Not blocks: they hang in a place that may hold a block too, and `w.frames` keeps them. A comparator reads one through the
+// block it hangs on, 1 to 8 by how far its item is turned; only when it's the only one there facing that way. Nothing tells a
+// frame that its block has gone: each looks for itself at every 101st tick of its life, and falls when it can't stay. What a
+// piston moves knocks down at once any frame in its way. What falls isn't followed.
+const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
+const frameAt = (w, x, y, z, d) => w.frames.filter(f => !f.dead && f.x === x && f.y === y && f.z === z && f.dir === d);
+function frameRead(w, x, y, z, d) {
+  if (!w.frames.length) return null;
+  const f = frameAt(w, x, y, z, d);
+  return f.length !== 1 ? null : f[0].item ? f[0].turn + 1 : 0;
+}
+function frameUse(w, x, y, z, side, item) {
+  const f = frameAt(w, x, y, z, DIR[side]).pop();
+  if (!f) throw new Error(`can't use: no frame facing ${side} at ${x} ${y} ${z}`);
+  if (f.item) f.turn = (f.turn + 1) % 8; else if (item) { stackOf(w.T.F, item); f.item = item; } else return;
+  w.outputs(x, y, z, "air");
+}
+function frameFalls(w, f) {
+  f.dead = true;
+  w.unrun.add(K(f.x, f.y, f.z));
+  w.outputs(f.x, f.y, f.z, "air");
+}
+// the space it takes: a sixteenth deep on the block it hangs on, twelve sixteenths across
+function frameBox(f) {
+  const o = [f.x, f.y, f.z], n = [DX[f.dir], DY[f.dir], DZ[f.dir]], b = [];
+  for (let i = 0; i < 3; i++) { const c = o[i] + 0.5 - 0.46875 * n[i], h = n[i] ? 0.03125 : 0.375; b[i] = c - h; b[i + 3] = c + h; }
+  return b;
+}
+const meet = (a, b) => a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2];
+const shifted = (b, x, y, z) => [b[0] + x, b[1] + y, b[2] + z, b[3] + x, b[4] + y, b[5] + z];
+function frameTick(w, f) {
+  if (f.since++ < 100) return;
+  f.since = 0;
+  if (!frameStays(w, f)) frameFalls(w, f);
+}
+function frameStays(w, f) {
+  const box = frameBox(f), lo = box.slice(0, 3).map(v => Math.floor(v - 1e-7) - 1), hi = box.slice(3).map(v => Math.floor(v + 1e-7) + 1);
+  for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+    // blocks further off count when they reach out of their own place: a fence is one and a half high
+    const s = w.raw(x, y, z), out = (x === lo[0] || x === hi[0]) + (y === lo[1] || y === hi[1]) + (z === lo[2] || z === hi[2]);
+    if (s.air || out > 2 || out === 2 && !s.moving) continue;
+    if ((s.moving ? moverBoxes(w, x, y, z) : s.boxes).some(b => meet(shifted(b, x, y, z), box))) return false;
+  }
+  const s = w.raw(f.x - DX[f.dir], f.y - DY[f.dir], f.z - DZ[f.dir]);
+  if (!s.firm && !(f.dir > 1 && s.diode)) return false;
+  return !w.frames.some(o => o !== f && !o.dead && o.dir === f.dir && meet(frameBox(o), box));
+}
+
+// ----- observers -----
+// `facing` is the side it watches; the pulse comes out of its back.
+const seesFrom = (w, s, x, y, z, d) => s.v.powered && s.dir === d ? 15 : 0;
+const observer = {
+  power: seesFrom, strong: seesFrom,
+  shape(w, s, x, y, z, d) {
+    if (s.dir === d && !s.v.powered && !w.isWaiting(x, y, z, s.name)) w.later(x, y, z, s.name, 2);
+    return s;
+  },
+  tick(w, s, x, y, z) {
+    if (s.v.powered) w.set(x, y, z, w.T.with(s, "powered", false), SHOWS);
+    else { w.set(x, y, z, w.T.with(s, "powered", true), SHOWS); w.later(x, y, z, s.name, 2); }
+    tellFront(w, s, x, y, z);
+  },
+  // one put down already on, with nothing to turn it off, is turned off
+  placed(w, s, x, y, z, old) {
+    if (old.name === s.name || !s.v.powered || w.isWaiting(x, y, z, s.name)) return;
+    const off = w.T.with(s, "powered", false);
+    w.set(x, y, z, off, SHOWS | KNOWN_SHAPE);
+    tellFront(w, off, x, y, z);
+  },
+  gone(w, s, x, y, z) { if (s.v.powered && w.isWaiting(x, y, z, s.name)) tellFront(w, w.T.with(s, "powered", false), x, y, z); },
+};
+
+// ----- doors, trapdoors, fence gates -----
+const byHand = name => !/^iron_/.test(name);
+const door = {
+  settles: true,
+  // a door doesn't listen to its own kind: its other half changing, or the same door beside it
+  heard(w, s, x, y, z, by) {
+    const on = w.powered(x, y, z) || w.powered(x, s.p.half === "lower" ? y + 1 : y - 1, z);
+    if (by === s.name || on === s.v.powered) return;
+    if (on !== s.v.open) w.rand.nextFloat(); // its sound's pitch
+    w.set(x, y, z, w.T.with(w.T.with(s, "powered", on), "open", on), SHOWS);
+  },
+  // each half copies the other, and goes when the other does
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    const lower = s.p.half === "lower";
+    if (d < 2 && lower === (d === U)) return ns.door && ns.p.half !== s.p.half ? w.T.with(ns, "half", s.p.half) : w.AIR;
+    return lower && d === D && !(ns.sturdy & bit(U)) ? w.AIR : s;
+  },
+  use(w, s, x, y, z) { if (!byHand(s.name)) throw new Error("can't use " + s.key); w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS | 8); },
+};
+const trapdoor = {
+  settles: true,
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z);
+    if (on === s.v.powered) return;
+    if (on !== s.v.open) w.rand.nextFloat();
+    w.set(x, y, z, w.T.with(w.T.with(s, "open", on), "powered", on), SHOWS);
+  },
+  use(w, s, x, y, z) { if (!byHand(s.name)) throw new Error("can't use " + s.key); w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS); },
+};
+const gate = {
+  settles: true,
+  heard(w, s, x, y, z) {
+    const on = w.powered(x, y, z);
+    if (on === s.v.powered) return;
+    w.set(x, y, z, w.T.with(w.T.with(s, "powered", on), "open", on), SHOWS);
+    if (on !== s.v.open) w.rand.nextFloat();
+  },
+  // lower between walls
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) {
+    if ((d >> 1) !== (RIGHT[s.dir] >> 1)) return s;
+    const o = OPP[d];
+    return w.T.with(s, "in_wall", ns.wall || w.get(x + DX[o], y + DY[o], z + DZ[o]).wall);
+  },
+  // used from the side it faces, so it keeps its facing (the lab's player stands there)
+  use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS | 8); },
+};
+
+// ----- note blocks -----
+const HEADS = new Set(["zombie", "skeleton", "creeper", "dragon", "wither_skeleton", "piglin", "custom_head"]);
+// a note sounds as a block event, with a number of its own from the level's random ones: two steps of them
+const playNote = (w, s, x, y, z) => { if (HEADS.has(s.p.instrument) || w.get(x, y + 1, z).air) w.event(x, y, z, s.name, 0, 0); };
+const noteBlock = {
+  event(w, s) { if (s.p.instrument !== "custom_head") { w.rand.nextFloat(); w.rand.nextFloat(); } },
+  heard(w, s, x, y, z) { const on = w.powered(x, y, z); if (on === s.v.powered) return; if (on) playNote(w, s, x, y, z); w.set(x, y, z, w.T.with(s, "powered", on), TELLS | SHOWS); },
+  // its sound is the block under it, or the head on top
+  shape(w, s, x, y, z, d) {
+    if (d > 1) return s;
+    const above = w.get(x, y + 1, z).instrument, below = w.get(x, y - 1, z).instrument;
+    return w.T.with(s, "instrument", HEADS.has(above) ? above : HEADS.has(below) ? "harp" : below);
+  },
+  use(w, s, x, y, z) { s = w.T.with(s, "note", (s.v.note + 1) % 25); w.set(x, y, z, s, TELLS | SHOWS); playNote(w, s, x, y, z); },
+};
+
+// ----- pistons -----
+// A piston doesn't move when it's powered: it asks for a block event, which runs after the tick's waiting blocks. The blocks
+// it moves are moving pistons for two ticks, each carrying the block it will be, and are that block again at the third.
+// It's powered by what powers the block above it too, but only looks when something tells it to.
+const MAX_PUSH = 12, POPPED = 2;
+const isBase = s => s.name === "piston" || s.name === "sticky_piston";
+const sticks = s => s.name === "slime_block" || s.name === "honey_block";
+const stickTogether = (a, b) => !(a.name === "honey_block" && b.name === "slime_block") && !(a.name === "slime_block" && b.name === "honey_block") && (sticks(a) || sticks(b));
+// can a block be moved the way md by a piston facing `facing`; pop: one that breaks counts as movable
+function pushable(s, md, pop, facing) {
+  if (s.air) return true;
+  if (isBase(s)) { if (s.v.extended) return false; }
+  else {
+    if (s.push & 8) return false;
+    const r = s.push & 7;
+    if (r === 3) return false;
+    if (r === POPPED) return pop;
+    if (r === 1 && md !== facing) return false;
+  }
+  return !(s.push & 16);
+}
+function pistonPowered(w, x, y, z, facing) {
+  for (const d of ALL) if (d !== facing && w.power(x + DX[d], y + DY[d], z + DZ[d], d) > 0) return true;
+  for (const d of ALL) if (d !== D && w.power(x + DX[d], y + 1 + DY[d], z + DZ[d], d) > 0) return true;
+  return false;
+}
+// What a piston at p would move: { push: the blocks that move, in the game's order, pop: the ones that break, md: which way },
+// or null when something is in the way. Slime and honey take their neighbours along, each a line of its own.
+function pistonPlan(w, px, py, pz, facing, extending) {
+  const md = extending ? facing : OPP[facing], n = extending ? 1 : 2, pk = K(px, py, pz);
+  const push = [], pop = [], P = (x, y, z) => [x, y, z, K(x, y, z)], at = k => push.findIndex(p => p[3] === k);
+  function line(ox, oy, oz, dir) {
+    let s = w.get(ox, oy, oz);
+    if (s.air || !pushable(s, md, false, dir)) return true;
+    const ok = K(ox, oy, oz);
+    if (ok === pk || at(ok) >= 0) return true;
+    let i = 1;
+    if (i + push.length > MAX_PUSH) return false;
+    while (sticks(s)) {
+      const x = ox - DX[md] * i, y = oy - DY[md] * i, z = oz - DZ[md] * i, before = s;
+      s = w.get(x, y, z);
+      if (s.air || !stickTogether(before, s) || !pushable(s, md, false, OPP[md]) || K(x, y, z) === pk) break;
+      if (++i + push.length > MAX_PUSH) return false;
+    }
+    let j = 0;
+    for (let k = i - 1; k >= 0; k--, j++) push.push(P(ox - DX[md] * k, oy - DY[md] * k, oz - DZ[md] * k));
+    for (let k = 1; ; k++) {
+      const x = ox + DX[md] * k, y = oy + DY[md] * k, z = oz + DZ[md] * k, l = at(K(x, y, z));
+      if (l >= 0) {
+        // it ran into blocks already listed: this line's go in before them
+        push.splice(l, 0, ...push.splice(push.length - j, j));
+        for (let m = 0; m <= l + j; m++) { const q = push[m]; if (sticks(w.get(q[0], q[1], q[2])) && !branch(q)) return false; }
+        return true;
+      }
+      s = w.get(x, y, z);
+      if (s.air) return true;
+      if (!pushable(s, md, true, md) || K(x, y, z) === pk) return false;
+      if ((s.push & 7) === POPPED) { pop.push(P(x, y, z)); return true; }
+      if (push.length >= MAX_PUSH) return false;
+      push.push(P(x, y, z)); j++;
+    }
+  }
+  function branch(q) {
+    const s = w.get(q[0], q[1], q[2]);
+    for (const d of ALL) if (d >> 1 !== md >> 1) {
+      const x = q[0] + DX[d], y = q[1] + DY[d], z = q[2] + DZ[d];
+      if (stickTogether(w.get(x, y, z), s) && !line(x, y, z, d)) return false;
+    }
+    return true;
+  }
+  const sx = px + DX[facing] * n, sy = py + DY[facing] * n, sz = pz + DZ[facing] * n, first = w.get(sx, sy, sz);
+  if (!pushable(first, md, false, facing)) {
+    if (!extending || (first.push & 7) !== POPPED) return null;
+    pop.push(P(sx, sy, sz));
+    return { push, pop, md };
+  }
+  if (!line(sx, sy, sz, md)) return null;
+  for (let i = 0; i < push.length; i++) { const q = push[i]; if (sticks(w.get(q[0], q[1], q[2])) && !branch(q)) return null; }
+  return { push, pop, md };
+}
+// the game keeps the places left empty in a hash map, and walks that
+const bucket = p => { const h = (Math.imul((Math.imul(p[2], 31) + p[1]) | 0, 31) + p[0]) | 0; return (h ^ (h >>> 16)) & 15; };
+function pistonMove(w, sticky, x, y, z, facing, extending) {
+  const hx = x + DX[facing], hy = y + DY[facing], hz = z + DZ[facing], side = SIDE[facing];
+  if (!extending && w.get(hx, hy, hz).name === "piston_head") w.set(hx, hy, hz, w.AIR, KNOWN_SHAPE);
+  const plan = pistonPlan(w, x, y, z, facing, extending);
+  if (!plan) return false;
+  const { push, pop, md } = plan, states = push.map(p => w.get(p[0], p[1], p[2])), was = [];
+  const left = new Map(push.map((p, i) => [p[3], [p, states[i], i]]));
+  const moving = w.T.of(`moving_piston[facing=${side}]`);
+  // from the far end back: what breaks, then each block into the place ahead of it
+  for (let j = pop.length - 1; j >= 0; j--) {
+    const p = pop[j], s = w.get(p[0], p[1], p[2]);
+    if (s.drops) w.unrun.add(p[3]);
+    w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE); was.push(s);
+  }
+  for (let j = push.length - 1; j >= 0; j--) {
+    const p = push[j], s = w.get(p[0], p[1], p[2]), qx = p[0] + DX[md], qy = p[1] + DY[md], qz = p[2] + DZ[md];
+    left.delete(K(qx, qy, qz));
+    w.set(qx, qy, qz, moving, MOVED);
+    w.mover(qx, qy, qz, { moved: states[j], dir: facing, extending, source: false });
+    was.push(s);
+  }
+  if (extending) {
+    const type = sticky ? "sticky" : "normal";
+    left.delete(K(hx, hy, hz));
+    w.set(hx, hy, hz, w.T.of(`moving_piston[facing=${side},type=${type}]`), MOVED);
+    w.mover(hx, hy, hz, { moved: w.T.of(`piston_head[facing=${side},type=${type}]`), dir: facing, extending: true, source: true });
+  }
+  const empty = [...left.values()].sort((a, b) => bucket(a[0]) - bucket(b[0]) || a[2] - b[2]);
+  for (const [p] of empty) w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE | MOVED);
+  for (const [p, s] of empty) {
+    if (s.kind.farShapes) s.kind.farShapes(w, s, p[0], p[1], p[2], SHOWS, DEPTH);
+    for (const d of SHAPES) w.fit(OPP[d], p[0] + DX[d], p[1] + DY[d], p[2] + DZ[d], p[0], p[1], p[2], w.AIR, SHOWS, DEPTH);
+  }
+  let i = 0;
+  for (let j = pop.length - 1; j >= 0; j--) {
+    const s = was[i++], p = pop[j];
+    if (s.kind.gone) s.kind.gone(w, s, p[0], p[1], p[2], false);
+    if (s.kind.farShapes) s.kind.farShapes(w, s, p[0], p[1], p[2], SHOWS, DEPTH);
+    w.tellAround(p[0], p[1], p[2], s.name);
+  }
+  for (let j = push.length - 1; j >= 0; j--) { const p = push[j]; w.tellAround(p[0], p[1], p[2], was[i++].name); }
+  if (extending) w.tellAround(hx, hy, hz, "piston_head");
+  return true;
+}
+// What a moving piston can hold up depends on what it carries and how far that is: a piston drawing back still has its
+// body's sides, a block half-way has only the side it came from, one that has arrived all of its own. The state seen at
+// its place is the moving piston's with those sides.
+// What a block set down by a piston offers in that moment is what one can walk into, not what it offers standing still:
+// a honey block holds nothing up yet, soul sand and mud only from below.
+const LOW_MUD = { sturdy: bit(D), center: bit(D) | bit(N) | bit(S) | bit(W) | bit(E), rigid: bit(D) };
+const WALKED = { honey_block: { sturdy: 0, center: bit(D), rigid: 0 }, soul_sand: LOW_MUD, mud: LOW_MUD };
+function moverSeen(w, s, k) {
+  const f = w.be.get(k);
+  if (!f || !f.mover) return s;
+  const back = f.source && !f.extending && isBase(f.moved), done = f.progress >= 1;
+  let a = null, bitOnly = 0;
+  if (back) a = done ? f.moved : w.T.with(f.moved, "extended", true);
+  else if (done) a = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]}]`) : WALKED[f.moved.name] || f.moved;
+  else if (f.progress > 0 && !f.source && f.moved.sturdy === 63) bitOnly = bit(f.extending ? OPP[f.dir] : f.dir);
+  const st = a ? a.sturdy : bitOnly, ce = a ? a.center : bitOnly, ri = a ? a.rigid : bitOnly;
+  if (!st && !ce && !ri) return s;
+  const id = st + "," + ce + "," + ri, all = s.seen || (s.seen = new Map());
+  let v = all.get(id);
+  if (!v) all.set(id, v = Object.assign(Object.create(s), { sturdy: st, center: ce, rigid: ri, others: null }));
+  return v;
+}
+// what a moving piston's block bumps into things with, where it has got to, within its own place
+function moverBoxes(w, x, y, z) {
+  const f = w.be.get(K(x, y, z));
+  if (!f || !f.mover) return [];
+  const back = !f.extending && f.source && isBase(f.moved), short = f.extending !== (1 - f.progress < 0.25), at = f.extending ? f.progress - 1 : 1 - f.progress;
+  const s = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]},short=${short}]`) : f.moved;
+  return (back ? w.T.with(f.moved, "extended", true).boxes : []).concat(s.boxes.map(b => shifted(b, DX[f.dir] * at, DY[f.dir] * at, DZ[f.dir] * at)));
+}
+// the half block it goes next, ahead of each of its boxes: a frame there falls
+function moverKnocks(w, f) {
+  const md = f.extending ? f.dir : OPP[f.dir], at = f.extending ? f.progress - 1 : 1 - f.progress, step = Math.min(1, f.progress + 0.5) - f.progress;
+  const s = !f.extending && f.source && isBase(f.moved) ? w.T.of(`piston_head[facing=${f.moved.p.facing},short=${f.progress > 0.25}]`) : f.moved;
+  const n = [DX[md], DY[md], DZ[md]];
+  const ahead = s.boxes.map(b => {
+    b = shifted(b, f.x + DX[f.dir] * at, f.y + DY[f.dir] * at, f.z + DZ[f.dir] * at);
+    for (let i = 0; i < 3; i++) if (n[i] > 0) { b[i] = b[i + 3]; b[i + 3] += step; } else if (n[i] < 0) { b[i + 3] = b[i]; b[i] -= step; }
+    return b;
+  });
+  for (const o of [...w.frames]) if (!o.dead && ahead.some(b => meet(b, frameBox(o)))) frameFalls(w, o);
+}
+// a moving piston's turn among the block entities: half a block a tick, and at the third tick the block it carried
+function moverTick(w, f) {
+  f.lastTicked = w.time; f.progressO = f.progress;
+  if (f.progressO < 1) { if (w.frames.length) moverKnocks(w, f); f.progress = Math.min(1, f.progress + 0.5); return; }
+  const { x, y, z } = f;
+  w.dropEntity(f);
+  if (w.get(x, y, z).name !== "moving_piston") return;
+  let to = w.fitAll(f.moved, x, y, z);
+  if (to.air) { w.set(x, y, z, f.moved, KNOWN_SHAPE | MOVED); w.breakAt(x, y, z, DEPTH, true); return; }
+  if (to.p.waterlogged === "true") to = w.T.with(to, "waterlogged", false);
+  w.set(x, y, z, to, TELLS | SHOWS | MOVED);
+  w.tell(x, y, z, to.name);
+}
+// stopped short: the block is there at once (a piston's own part just goes)
+function moverEnd(w, f) {
+  if (f.dead || f.progressO >= 1) return;
+  f.progress = f.progressO = 1;
+  const { x, y, z } = f;
+  w.dropEntity(f);
+  if (w.get(x, y, z).name !== "moving_piston") return;
+  const to = f.source ? w.AIR : w.fitAll(f.moved, x, y, z);
+  w.set(x, y, z, to, TELLS | SHOWS);
+  w.tell(x, y, z, to.name);
+}
+function pistonCheck(w, s, x, y, z) {
+  const d = s.dir, on = pistonPowered(w, x, y, z, d);
+  if (on && !s.v.extended) { if (pistonPlan(w, x, y, z, d, true)) w.event(x, y, z, s.name, 0, d); }
+  else if (!on && s.v.extended) {
+    // let go while the block ahead is still on its way out: a sticky piston leaves it there (event 2)
+    const ax = x + 2 * DX[d], ay = y + 2 * DY[d], az = z + 2 * DZ[d], a = w.get(ax, ay, az), f = w.be.get(K(ax, ay, az));
+    const early = a.name === "moving_piston" && a.dir === d && f && f.mover && f.extending && (f.progressO < 0.5 || w.time === f.lastTicked || w.handling);
+    w.event(x, y, z, s.name, early ? 2 : 1, d);
+  }
+}
+const pistonKind = sticky => ({
+  heard(w, s, x, y, z) { pistonCheck(w, s, x, y, z); },
+  placed(w, s, x, y, z, old) { if (old.name !== s.name) pistonCheck(w, s, x, y, z); },
+  event(w, s, x, y, z, type, param) {
+    const d = s.dir, out = w.T.with(s, "extended", true), on = pistonPowered(w, x, y, z, d);
+    if (on && type) { w.set(x, y, z, out, SHOWS); return; }
+    if (!on && !type) return;
+    if (!type) { if (pistonMove(w, sticky, x, y, z, d, true)) { w.set(x, y, z, out, TELLS | SHOWS | MOVED); w.rand.nextFloat(); } return; }   // its sound's pitch
+    const hx = x + DX[d], hy = y + DY[d], hz = z + DZ[d], h = w.be.get(K(hx, hy, hz));
+    if (h && h.mover) moverEnd(w, h);
+    const moving = w.T.of(`moving_piston[facing=${SIDE[d]},type=${sticky ? "sticky" : "normal"}]`);
+    w.set(x, y, z, moving, KNOWN_SHAPE);
+    w.mover(x, y, z, { moved: w.T.of(`${s.name}[facing=${SIDE[param & 7]}]`), dir: d, extending: false, source: true });
+    w.tellAround(x, y, z, "moving_piston");
+    // its neighbours see it as it stands now, the piston's body still there
+    for (const e of SHAPES) w.fit(OPP[e], x + DX[e], y + DY[e], z + DZ[e], x, y, z, w.get(x, y, z), SHOWS, DEPTH);
+    pistonBack(w, sticky, type, x, y, z, d);
+    w.rand.nextFloat();
+  },
+});
+// what a retracting piston does in front of it: a sticky one pulls, any takes its head away
+function pistonBack(w, sticky, type, x, y, z, d) {
+  if (sticky) {
+    const ax = x + 2 * DX[d], ay = y + 2 * DY[d], az = z + 2 * DZ[d], a = w.get(ax, ay, az), f = w.be.get(K(ax, ay, az));
+    if (a.name === "moving_piston" && f && f.mover && f.dir === d && f.extending) { moverEnd(w, f); return; }
+    if (type === 1 && !a.air && pushable(a, OPP[d], false, d) && (!(a.push & 7) || isBase(a))) { pistonMove(w, sticky, x, y, z, d, false); return; }
+  }
+  w.set(x + DX[d], y + DY[d], z + DZ[d], w.AIR, TELLS | SHOWS);
+}
+// a piston's head goes with its piston, and the piston with its head; what the head hears, the piston hears
+const headFits = (s, b) => b.name === (s.p.type === "sticky" ? "sticky_piston" : "piston") && b.v.extended && b.dir === s.dir;
+const headBase = (w, s, x, y, z) => w.get(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir]);
+const headStays = (w, s, x, y, z) => { const b = headBase(w, s, x, y, z); return headFits(s, b) || b.name === "moving_piston" && b.dir === s.dir; };
+const pistonHead = {
+  gone(w, s, x, y, z) { if (headFits(s, headBase(w, s, x, y, z))) w.breakAt(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir], DEPTH, true); },
+  shape(w, s, x, y, z, d) { return d === OPP[s.dir] && !headStays(w, s, x, y, z) ? w.AIR : s; },
+  heard(w, s, x, y, z, by) { if (headStays(w, s, x, y, z)) w.tell(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir], by); },
+};
+
+// ----- blocks a comparator reads by their state alone -----
+// cake stands only on a solid block
+const onSolid = (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !ns.firm ? w.AIR : s;
+const cake = { reads: s => (7 - s.v.bites) * 2, shape: onSolid }, candleCake = { reads: () => 14, shape: onSolid };
+const layered = { reads: s => s.v.level };
+// a composter filled to 7 is ready a second later
+const composter = {
+  reads: s => s.v.level,
+  placed(w, s, x, y, z) { if (s.v.level === 7) w.later(x, y, z, s.name, 20); },
+  tick(w, s, x, y, z) { if (s.v.level === 7) w.set(x, y, z, w.T.with(s, "level", 8), TELLS | SHOWS); },
+  // Hoppers and droppers put things in from above, one at a time, till it's full; bone meal comes out below when it's ready.
+  // What they put in is gone whether it adds a layer or not, and the bone meal too when the hopper has no place for it.
+  container(w, s, x, y, z) {
+    const level = s.v.level, side = level === 8 ? D : U; let held = level === 8 ? { id: "bone_meal", n: 1 } : null, done = false;
+    const to = n => w.set(x, y, z, w.T.with(s, "level", n), TELLS | SHOWS);
+    const changed = () => {
+      if (level === 8) { to(0); done = true; return; }
+      const how = !empty(held) && w.T.F.compost(bare(held.id));
+      if (!how) return;
+      done = true; held = null;
+      if (level > 0 && how !== "always_add_one" && w.rand.nextInt(100) >= ROTS[how]) return;
+      to(level + 1);
+      if (level === 6) w.later(x, y, z, s.name, 20);
+    };
+    return {
+      size: level === 7 ? 0 : 1, hopper: null, changed, isEmpty: () => empty(held), get: () => held,
+      set(i, t) { held = t; changed(); },
+      remove(i, n) { if (empty(held)) return null; const t = held; held = null; changed(); return { id: t.id, n: 1 }; },
+      slotsFor: d => level !== 7 && d === side ? [0] : [],
+      canPut: (i, t) => level < 7 && !done && !!w.T.F.compost(bare(t.id)),
+      canGive: () => level === 8 && !done,
+    };
+  },
+};
+const ROTS = { low: 30, low_medium: 50, medium: 65, medium_high: 85 };
+const hive = { reads: s => s.v.honey_level };
+const STATUE_POSES = ["standing", "sitting", "running", "star"];
+const statue = { reads: s => STATUE_POSES.indexOf(s.p.copper_golem_pose) + 1, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name) };
+// a copper bulb flips when a signal comes, not when it goes
+function bulbFlip(w, s, x, y, z) {
+  const on = w.powered(x, y, z);
+  if (on === s.v.powered) return;
+  w.set(x, y, z, w.T.with(on ? w.T.with(s, "lit", !s.v.lit) : s, "powered", on), TELLS | SHOWS);
+}
+const bulb = { reads: s => s.v.lit ? 15 : 0, heard: bulbFlip, placed(w, s, x, y, z, old) { if (old.name !== s.name) bulbFlip(w, s, x, y, z); } };
+const READS = {
+  cake, water_cauldron: layered, powder_snow_cauldron: layered, lava_cauldron: { reads: () => 3 }, cauldron: { reads: () => 0 },
+  end_portal_frame: { reads: s => s.v.eye ? 15 : 0 }, composter, beehive: hive, bee_nest: hive,
+  respawn_anchor: { reads: s => Math.floor(s.v.charges / 4 * 15) },
+};
+
+// ----- rails -----
+// Powered and activator rails take power from beside them or from a powered one up to 8 further along; rails turn to join
+// others as they're put down (or set down by a piston), and one that finds itself between three listens for power to choose.
+// Nothing rides them here: a detector rail is never pressed.
+const isRail = s => s.rail;
+// which two places a rail of each shape leads to
+const RAILS = { north_south: [[N, 0], [S, 0]], east_west: [[W, 0], [E, 0]], ascending_east: [[W, 0], [E, 1]], ascending_west: [[W, 1], [E, 0]],
+  ascending_north: [[N, 1], [S, 0]], ascending_south: [[N, 0], [S, 1]], south_east: [[E, 0], [S, 0]], south_west: [[W, 0], [S, 0]], north_west: [[W, 0], [N, 0]], north_east: [[E, 0], [N, 0]] };
+const railEnds = (shape, x, y, z) => RAILS[shape].map(([d, up]) => [x + DX[d], y + up, z + DZ[d]]);
+class Rail {
+  constructor(w, x, y, z, s) { this.w = w; this.x = x; this.y = y; this.z = z; this.s = s; this.straight = s.name !== "rail"; this.ends = railEnds(s.p.shape, x, y, z); }
+  static at(w, x, y, z) { for (const d of [0, 1, -1]) { const s = w.get(x, y + d, z); if (isRail(s)) return new Rail(w, x, y + d, z, s); } return null; }
+  leadsTo(x, z) { return this.ends.some(e => e[0] === x && e[2] === z); }
+  // ends that lead to a rail which doesn't lead back don't count
+  tidy() {
+    const out = [];
+    for (const e of this.ends) { const r = Rail.at(this.w, ...e); if (r && r.leadsTo(this.x, this.z)) out.push([r.x, r.y, r.z]); }
+    this.ends = out;
+  }
+  takes(r) { return this.leadsTo(r.x, r.z) || this.ends.length !== 2; }
+  climbs(shape) {
+    const { w, x, y, z } = this, up = d => isRail(w.get(x + DX[d], y + 1, z + DZ[d]));
+    if (shape === "north_south") { if (up(N)) shape = "ascending_north"; if (up(S)) shape = "ascending_south"; }
+    if (shape === "east_west") { if (up(E)) shape = "ascending_east"; if (up(W)) shape = "ascending_west"; }
+    return shape;
+  }
+  put(shape) { this.s = this.w.T.with(this.s, "shape", shape); }
+  join(r) {
+    this.ends.push([r.x, r.y, r.z]);
+    const [n, s, w, e] = [N, S, W, E].map(d => this.leadsTo(this.x + DX[d], this.z + DZ[d]));
+    let to = w || e ? "east_west" : n || s ? "north_south" : null;
+    if (!this.straight) {
+      if (s && e && !n && !w) to = "south_east";
+      if (s && w && !n && !e) to = "south_west";
+      if (n && w && !s && !e) to = "north_west";
+      if (n && e && !s && !w) to = "north_east";
+    }
+    this.put(this.climbs(to) || "north_south");
+    this.w.set(this.x, this.y, this.z, this.s, TELLS | SHOWS);
+  }
+  place(powered, always, shape) {
+    const { w: W0, x, y, z } = this;
+    const [n, s, w, e] = [N, S, W, E].map(d => { const r = Rail.at(W0, x + DX[d], y, z + DZ[d]); if (!r) return false; r.tidy(); return r.takes(this); });
+    const ns = n || s, we = w || e, se = s && e, sw = s && w, ne = n && e, nw = n && w;
+    let to = ns && !we ? "north_south" : we && !ns ? "east_west" : null;
+    if (!this.straight) {
+      if (se && !n && !w) to = "south_east";
+      if (sw && !n && !e) to = "south_west";
+      if (nw && !s && !e) to = "north_west";
+      if (ne && !s && !w) to = "north_east";
+    }
+    if (!to) {
+      to = ns && we ? shape : ns ? "north_south" : we ? "east_west" : null;
+      if (!this.straight) for (const [has, bend] of powered ? [[se, "south_east"], [sw, "south_west"], [ne, "north_east"], [nw, "north_west"]] : [[nw, "north_west"], [ne, "north_east"], [sw, "south_west"], [se, "south_east"]]) if (has) to = bend;
+    }
+    to = this.climbs(to) || shape;
+    this.ends = railEnds(to, x, y, z);
+    this.put(to);
+    if (always || W0.get(x, y, z) !== this.s) {
+      W0.set(x, y, z, this.s, TELLS | SHOWS);
+      for (let i = 0; i < this.ends.length; i++) { const r = Rail.at(W0, ...this.ends[i]); if (!r) continue; r.tidy(); if (r.takes(this)) r.join(this); }
+    }
+    return this.s;
+  }
+}
+const railWay = shape => /north|south/.test(shape) ? N : E;
+function railPower(w, s, x, y, z, on, far) {
+  if (far >= 8) return false;
+  const [d, up] = RAILS[s.p.shape].find(([e]) => e === (railWay(s.p.shape) === N ? (on ? S : N) : (on ? W : E)));
+  const nx = x + DX[d], ny = y + up, nz = z + DZ[d];
+  return railGives(w, s, nx, ny, nz, on, far) || !up && railGives(w, s, nx, ny - 1, nz, on, far);
+}
+function railGives(w, s, x, y, z, on, far) {
+  const r = w.get(x, y, z);
+  return r.name === s.name && railWay(r.p.shape) === railWay(s.p.shape) && r.v.powered && (w.powered(x, y, z) || railPower(w, r, x, y, z, on, far + 1));
+}
+const railKind = told => ({
+  heard(w, s, x, y, z, by) {
+    if (w.get(x, y, z).name !== s.name) return;
+    const holds = d => w.get(x + DX[d], y + (d === D ? -1 : 0), z + DZ[d]).rigid & bit(U), up = /^ascending_(.*)/.exec(s.p.shape);
+    if (!holds(D) || up && !holds(DIR[up[1]])) { w.breakAt(x, y, z, DEPTH, true); return; }
+    if (told) told(w, s, x, y, z, by);
+  },
+  placed(w, s, x, y, z, old) {
+    if (old.name === s.name) return;
+    s = new Rail(w, x, y, z, s).place(w.powered(x, y, z), true, s.p.shape);
+    if (s.name !== "rail") w.tellAs(s, x, y, z, s.name);
+    if (s.name === "detector_rail") w.outputs(x, y, z, s.name);
+  },
+  gone(w, s, x, y, z, moved) {
+    if (moved) return;
+    if (/^asc/.test(s.p.shape)) w.tellAround(x, y + 1, z, s.name);
+    if (s.name !== "rail") { w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name); }
+  },
+});
+const rail = railKind((w, s, x, y, z, by) => {
+  if (!w.T.of(by).source || FLAT.filter(d => Rail.at(w, x + DX[d], y, z + DZ[d])).length !== 3) return;
+  new Rail(w, x, y, z, s).place(w.powered(x, y, z), false, s.p.shape);
+});
+const poweredRail = {
+  ...railKind((w, s, x, y, z) => {
+    const on = w.powered(x, y, z) || railPower(w, s, x, y, z, true, 0) || railPower(w, s, x, y, z, false, 0);
+    if (on === s.v.powered) return;
+    w.set(x, y, z, w.T.with(s, "powered", on), TELLS | SHOWS);
+    w.tellAround(x, y - 1, z, s.name);
+    if (/^asc/.test(s.p.shape)) w.tellAround(x, y + 1, z, s.name);
+  }),
+  settles: true,
+};
+
+// ----- plates and targets -----
+// Nobody walks or shoots here, so `use` stands in for one: somebody stepping on a plate and off again, an arrow in the middle
+// of a target. The lab has no such thing to compare with.
+const plateGives = s => s.v.power === undefined ? (s.v.powered ? 15 : 0) : s.v.power;
+function plateSet(w, s, x, y, z, on) {
+  w.set(x, y, z, s.v.power === undefined ? w.T.with(s, "powered", on) : w.T.with(s, "power", on ? 1 : 0), SHOWS);
+  w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name);
+}
+const plate = {
+  power: (w, s) => plateGives(s),
+  strong: (w, s, x, y, z, d) => d === U ? plateGives(s) : 0,
+  use(w, s, x, y, z) { if (plateGives(s)) return; plateSet(w, s, x, y, z, true); w.later(x, y, z, s.name, s.v.power === undefined ? 20 : 10); },
+  tick(w, s, x, y, z) { if (plateGives(s)) plateSet(w, s, x, y, z, false); },
+  gone(w, s, x, y, z, moved) { if (!moved && plateGives(s)) { w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name); } },
+  shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !(ns.rigid & bit(U)) && !(ns.center & bit(U)) ? w.AIR : s,
+};
+const target = {
+  power: (w, s) => s.v.power,
+  use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "power", 15), TELLS | SHOWS); if (!w.isWaiting(x, y, z, s.name)) w.later(x, y, z, s.name, 20); },
+  tick(w, s, x, y, z) { if (s.v.power) w.set(x, y, z, w.T.with(s, "power", 0), TELLS | SHOWS); },
+  placed(w, s, x, y, z, old) { if (old.name !== s.name && s.v.power > 0 && !w.isWaiting(x, y, z, s.name)) w.set(x, y, z, w.T.with(s, "power", 0), SHOWS | KNOWN_SHAPE); },
+};
+
+// ----- what else changes when a neighbour does: fences and panes joining, leaves, scaffolding, sand -----
+const LONER = /(^|_)leaves$|^barrier$|^(carved_)?pumpkin$|^jack_o_lantern$|^melon$|shulker_box$/;   // nothing joins these
+const sideJoins = yes => ({ shape(w, s, x, y, z, d, nx, ny, nz, ns) { return d < 2 ? s : w.T.with(s, SIDE[d], !LONER.test(ns.name) && !!(ns.sturdy & bit(OPP[d])) || yes(s, ns, d)); } });
+const isPane = n => /_pane$|(^|_)bars$/.test(n), isFence = n => /_fence$/.test(n);
+const pane = sideJoins((s, ns) => isPane(ns.name) || ns.wall);
+const fence = sideJoins((s, ns, d) => isFence(ns.name) && (ns.name === "nether_brick_fence") === (s.name === "nether_brick_fence") || /_fence_gate$/.test(ns.name) && (ns.dir < W) !== (d < W));
+const isLog = n => /_(log|wood|hyphae)$|^(stripped_)?(crimson|warped)_stem$/.test(n);
+const leafFar = n => isLog(n.name) ? 0 : /leaves$/.test(n.name) ? n.v.distance : 7;
+const leaves = {
+  shape(w, s, x, y, z, d, nx, ny, nz, ns) { const i = leafFar(ns) + 1; if (i !== 1 || s.v.distance !== i) w.later(x, y, z, s.name, 1); return s; },
+  tick(w, s, x, y, z) {
+    let i = 7;
+    for (const d of ALL) { i = Math.min(i, leafFar(w.get(x + DX[d], y + DY[d], z + DZ[d])) + 1); if (i === 1) break; }
+    w.set(x, y, z, w.T.with(s, "distance", i), TELLS | SHOWS);
+  },
+};
+const scaffolding = {
+  placed(w, s, x, y, z) { w.later(x, y, z, s.name, 1); },
+  shape(w, s, x, y, z) { w.later(x, y, z, s.name, 1); return s; },
+  tick(w, s, x, y, z) {
+    const b = w.get(x, y - 1, z);
+    let i = b.name === s.name ? b.v.distance : 7;
+    if (b.name !== s.name && b.sturdy & bit(U)) i = 0;
+    else for (const d of FLAT) { const n = w.get(x + DX[d], y, z + DZ[d]); if (n.name === s.name) { i = Math.min(i, n.v.distance + 1); if (i === 1) break; } }
+    if (i === 7) { if (s.v.distance === 7) w.unrun.add(K(x, y, z)); else w.breakAt(x, y, z, DEPTH, true); return; }
+    const to = w.T.with(w.T.with(s, "distance", i), "bottom", i > 0 && b.name !== s.name);
+    if (to !== s) w.set(x, y, z, to, TELLS | SHOWS);
+  },
+};
+// sand and its like would fall as an entity, which isn't run: `unrun` notes where, and it stays
+const falls = {
+  placed(w, s, x, y, z) { w.later(x, y, z, s.name, s.name === "dragon_egg" ? 5 : 2); },
+  shape(w, s, x, y, z) { w.later(x, y, z, s.name, s.name === "dragon_egg" ? 5 : 2); return s; },
+  tick(w, s, x, y, z) { const b = w.get(x, y - 1, z); if (b.air || b.replace || /fire$/.test(b.name) || b.name === "water" || b.name === "lava") w.unrun.add(K(x, y, z)); },
+};
+
+const KINDS = {
+  target, scaffolding,
+  rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
+  ...READS,
+  redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
+  repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
+  piston: pistonKind(false), sticky_piston: pistonKind(true), piston_head: pistonHead,
+  lectern, jukebox, chiseled_bookshelf: bookshelf, decorated_pot: pot, crafter, furnace, blast_furnace: furnace, smoker: furnace, brewing_stand: brewer,
+  hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
+};
+const shulker = store(27);
+function kindOf(name) {
+  return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
+    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf :
+    /_pressure_plate$/.test(name) ? plate : isPane(name) ? pane : isFence(name) ? fence : /leaves$/.test(name) ? leaves :
+    /^(suspicious_)?(red_)?sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$/.test(name) ? falls : PLAIN);
+}
+
+// facts: what facts.js gives (parse, str, facts); left out, the table beside this file
+function open(opts = {}) { const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; return w; }
+module.exports = { open, World, hashOrder };
+return module.exports; })();
+
+// ==================== facts.json, packed ====================
+function unpack({ full, blocksNoItem, noDispense, ...P }) {
+  const blocks = {}, stacks = {}, dispense = {}, list = s => s ? s.split(" ") : [];
+  for (const [names, b] of P.blocks) for (const n of list(names)) { blocks[n] = b; stacks[n] = 64; }
+  for (const n of list(blocksNoItem)) delete stacks[n];
+  for (const i of list(full)) stacks[i] = 64;
+  for (const n in P.stacks) for (const i of list(P.stacks[n])) stacks[i] = +n;
+  for (const i in stacks) dispense[i] = "default";
+  for (const i of list(noDispense)) delete dispense[i];
+  for (const d in P.dispense) for (const i of list(P.dispense[d])) dispense[i] = d;
+  return { ...P, blocks, stacks, dispense };
+}
+FACTS.use(unpack({"version":"26.4.1","keys":["conductor","sturdy","center","rigid","source","air","solid","fluid","analog","instrument","firm","replace","drops","push","shape"],"kinds":[[0,0,0,0,0,1,0,0,0,"harp",0,1,0,0,0],[1,63,63,63,0,0,1,0,0,"basedrum",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"harp",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"bass",1,0,1,0,1],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,0],[0,0,0,0,0,0,0,1,0,"harp",0,0,0,2,0],[0,0,0,0,0,0,0,0,0,"harp",0,0,0,2,0],[0,0,0,0,0,0,0,1,0,"harp",0,0,1,2,0],[1,63,63,63,0,0,1,0,0,"basedrum",1,0,0,8,1],[0,0,0,0,0,0,0,1,0,"harp",0,1,0,2,0],[1,63,63,63,0,0,1,0,0,"snare",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"snare",1,0,0,18,1],[1,63,63,63,0,0,0,1,0,"bass",1,0,1,0,1],[1,63,63,63,0,0,0,0,0,"bass",1,0,1,0,1],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,1],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,1],[0,0,0,0,0,0,0,0,0,"harp",1,0,-1,2,1],[0,0,0,0,0,0,0,1,0,"harp",1,0,-1,2,1],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,2,1],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,1],[0,63,63,63,0,0,0,0,0,"hat",1,0,0,0,1],[1,63,63,63,0,0,1,0,1,"basedrum",1,0,1,16,1],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,2],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,3],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,3],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,2],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,4],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,5],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,5],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,4],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,2,6],[0,1,1,1,0,0,0,0,0,"harp",1,0,0,2,7],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,2,8],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,2,9],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,2,10],[0,0,0,0,0,0,0,1,0,"harp",0,0,1,0,0],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,0,0],[0,0,0,0,1,0,0,1,1,"harp",0,0,1,0,0],[0,0,0,0,1,0,0,0,1,"harp",0,0,1,0,0],[0,8,59,8,0,0,0,0,0,"harp",1,0,1,3,11],[0,16,31,16,0,0,0,0,0,"harp",1,0,1,3,12],[0,4,55,4,0,0,0,0,0,"harp",1,0,1,3,13],[0,32,47,32,0,0,0,0,0,"harp",1,0,1,3,14],[0,1,61,1,0,0,0,0,0,"harp",1,0,1,3,15],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,3,16],[0,63,63,63,0,0,1,0,0,"harp",1,0,1,3,1],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,0],[0,0,0,0,0,0,0,0,0,"harp",0,1,0,2,0],[0,0,0,0,0,0,0,0,0,"harp",0,1,-1,2,0],[0,0,0,0,0,0,0,0,0,"harp",0,1,1,2,0],[0,4,4,4,0,0,0,0,0,"harp",1,0,0,3,17],[0,4,4,4,0,0,0,0,0,"harp",1,0,0,3,18],[0,32,32,32,0,0,0,0,0,"harp",1,0,0,3,19],[0,32,32,32,0,0,0,0,0,"harp",1,0,0,3,20],[0,8,8,8,0,0,0,0,0,"harp",1,0,0,3,21],[0,8,8,8,0,0,0,0,0,"harp",1,0,0,3,22],[0,16,16,16,0,0,0,0,0,"harp",1,0,0,3,23],[0,16,16,16,0,0,0,0,0,"harp",1,0,0,3,24],[0,2,3,2,0,0,0,0,0,"harp",1,0,0,3,25],[0,2,3,2,0,0,0,0,0,"harp",1,0,0,3,26],[0,1,3,1,0,0,0,0,0,"harp",1,0,0,3,27],[0,1,3,1,0,0,0,0,0,"harp",1,0,0,3,28],[1,63,63,63,0,0,1,0,0,"guitar",1,0,1,0,1],[0,6,6,6,0,0,0,1,0,"guitar",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"guitar",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"guitar",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"guitar",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"guitar",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"guitar",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"guitar",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"guitar",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"guitar",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"guitar",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"guitar",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"guitar",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"guitar",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"guitar",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"guitar",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"guitar",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"guitar",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"guitar",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"guitar",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"guitar",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"guitar",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"guitar",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"guitar",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"guitar",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"guitar",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"guitar",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"guitar",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"guitar",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"guitar",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"guitar",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"guitar",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"guitar",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"guitar",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"guitar",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"guitar",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"guitar",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"guitar",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"guitar",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"guitar",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"guitar",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"guitar",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"guitar",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"guitar",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"guitar",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"guitar",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"guitar",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"guitar",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"guitar",1,0,1,0,52],[0,2,2,2,0,0,0,1,0,"guitar",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"guitar",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"guitar",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"guitar",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"guitar",1,0,1,0,1],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,27,0],[1,63,63,63,0,0,1,0,0,"bell",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"iron_xylophone",1,0,1,0,1],[0,63,63,63,0,0,1,0,0,"harp",1,0,0,0,1],[0,63,63,63,0,0,1,0,0,"harp",1,0,1,0,1],[1,63,63,63,0,0,1,0,1,"bass",1,0,0,16,1],[0,8,8,8,0,0,0,1,1,"bass",1,0,1,16,55],[0,8,8,8,0,0,0,0,1,"bass",1,0,1,16,55],[0,4,4,4,0,0,0,1,1,"bass",1,0,1,16,56],[0,4,4,4,0,0,0,0,1,"bass",1,0,1,16,56],[0,32,32,32,0,0,0,1,1,"bass",1,0,1,16,57],[0,32,32,32,0,0,0,0,1,"bass",1,0,1,16,57],[0,16,16,16,0,0,0,1,1,"bass",1,0,1,16,58],[0,16,16,16,0,0,0,0,1,"bass",1,0,1,16,58],[1,63,63,63,0,0,1,0,0,"basedrum",1,0,1,3,1],[1,63,63,63,0,0,0,0,0,"basedrum",1,0,0,16,1],[0,6,6,6,0,0,0,1,0,"bass",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"bass",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"bass",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"bass",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"bass",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"bass",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"bass",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"bass",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"bass",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"bass",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"bass",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"bass",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"bass",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"bass",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"bass",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"bass",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"bass",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"bass",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"bass",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"bass",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"bass",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"bass",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"bass",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"bass",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"bass",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"bass",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"bass",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"bass",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"bass",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"bass",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"bass",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"bass",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"bass",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"bass",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"bass",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"bass",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"bass",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"bass",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"bass",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"bass",1,0,1,0,52],[0,0,1,0,0,0,0,1,1,"bass",1,0,1,16,59],[0,0,1,0,0,0,0,0,1,"bass",1,0,1,16,59],[0,0,33,0,0,0,0,1,1,"bass",1,0,1,16,60],[0,0,33,0,0,0,0,0,1,"bass",1,0,1,16,60],[0,0,17,0,0,0,0,1,1,"bass",1,0,1,16,61],[0,0,17,0,0,0,0,0,1,"bass",1,0,1,16,61],[0,0,5,0,0,0,0,1,1,"bass",1,0,1,16,62],[0,0,5,0,0,0,0,0,1,"bass",1,0,1,16,62],[0,0,9,0,0,0,0,1,1,"bass",1,0,1,16,63],[0,0,9,0,0,0,0,0,1,"bass",1,0,1,16,63],[0,0,0,0,1,0,0,0,0,"harp",0,0,1,2,0],[0,0,0,0,0,0,0,0,0,"harp",0,0,2,2,0],[0,1,61,1,0,0,0,0,0,"harp",1,0,1,0,64],[0,0,0,0,0,0,0,1,0,"bass",1,0,1,16,0],[0,0,0,0,0,0,0,0,0,"bass",1,0,1,16,0],[0,16,16,16,0,0,0,0,0,"bass",1,0,0,2,65],[0,8,8,8,0,0,0,0,0,"bass",1,0,0,2,66],[0,32,32,32,0,0,0,0,0,"bass",1,0,0,2,67],[0,16,16,16,0,0,0,0,0,"bass",1,0,1,2,65],[0,8,8,8,0,0,0,0,0,"bass",1,0,1,2,66],[0,32,32,32,0,0,0,0,0,"bass",1,0,1,2,67],[0,4,4,4,0,0,0,0,0,"bass",1,0,0,2,68],[0,4,4,4,0,0,0,0,0,"bass",1,0,1,2,68],[0,8,8,8,0,0,0,1,0,"harp",0,0,1,2,66],[0,8,8,8,0,0,0,0,0,"harp",0,0,1,2,66],[0,4,4,4,0,0,0,1,0,"harp",0,0,1,2,68],[0,4,4,4,0,0,0,0,0,"harp",0,0,1,2,68],[0,32,32,32,0,0,0,1,0,"harp",0,0,1,2,67],[0,32,32,32,0,0,0,0,0,"harp",0,0,1,2,67],[0,16,16,16,0,0,0,1,0,"harp",0,0,1,2,65],[0,16,16,16,0,0,0,0,0,"harp",0,0,1,2,65],[0,6,6,6,0,0,0,1,0,"basedrum",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"basedrum",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"basedrum",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"basedrum",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"basedrum",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"basedrum",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"basedrum",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"basedrum",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"basedrum",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"basedrum",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"basedrum",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"basedrum",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"basedrum",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"basedrum",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"basedrum",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"basedrum",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"basedrum",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"basedrum",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"basedrum",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"basedrum",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"basedrum",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"basedrum",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"basedrum",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"basedrum",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"basedrum",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"basedrum",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"basedrum",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"basedrum",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"basedrum",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"basedrum",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"basedrum",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"basedrum",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"basedrum",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"basedrum",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"basedrum",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"basedrum",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"basedrum",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"basedrum",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"basedrum",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"basedrum",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"basedrum",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"basedrum",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"basedrum",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"basedrum",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"basedrum",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"basedrum",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"basedrum",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"basedrum",1,0,1,0,52],[0,0,1,0,0,0,0,1,0,"bass",1,0,1,16,0],[0,0,1,0,0,0,0,0,0,"bass",1,0,1,16,0],[0,0,3,0,0,0,0,1,0,"bass",1,0,1,16,0],[0,0,3,0,0,0,0,0,0,"bass",1,0,1,16,0],[0,0,3,0,0,0,0,1,0,"bass",1,0,1,16,69],[0,0,3,0,0,0,0,0,0,"bass",1,0,1,16,69],[0,0,3,0,0,0,0,1,0,"bass",1,0,1,16,70],[0,0,3,0,0,0,0,0,0,"bass",1,0,1,16,70],[0,0,0,0,1,0,0,0,0,"basedrum",1,0,1,2,0],[0,16,16,16,0,0,0,0,0,"harp",1,0,0,2,65],[0,8,8,8,0,0,0,0,0,"harp",1,0,0,2,66],[0,32,32,32,0,0,0,0,0,"harp",1,0,0,2,67],[0,16,16,16,0,0,0,0,0,"harp",1,0,1,2,65],[0,8,8,8,0,0,0,0,0,"harp",1,0,1,2,66],[0,32,32,32,0,0,0,0,0,"harp",1,0,1,2,67],[0,4,4,4,0,0,0,0,0,"harp",1,0,0,2,68],[0,4,4,4,0,0,0,0,0,"harp",1,0,1,2,68],[0,0,0,0,1,0,0,0,0,"bass",1,0,1,2,0],[0,1,1,1,0,0,0,0,0,"harp",0,1,0,2,0],[0,1,1,1,0,0,0,0,0,"harp",0,1,0,2,71],[0,1,1,1,0,0,0,0,0,"harp",0,1,0,2,7],[0,1,1,1,0,0,0,0,0,"harp",0,1,0,2,72],[0,1,61,1,0,0,0,0,0,"harp",0,1,0,2,54],[0,1,61,1,0,0,0,0,0,"harp",0,1,0,2,73],[0,1,61,1,0,0,0,0,0,"harp",0,1,0,2,15],[0,63,63,63,0,0,1,0,0,"harp",0,1,0,2,74],[0,63,63,63,0,0,0,0,0,"harp",1,0,0,0,1],[0,2,2,2,0,0,0,1,0,"harp",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"harp",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"harp",1,0,1,0,1],[0,6,6,6,0,0,0,1,0,"harp",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"harp",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"harp",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"harp",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"harp",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"harp",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"harp",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"harp",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"harp",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"harp",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"harp",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"harp",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"harp",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"harp",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"harp",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"harp",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"harp",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"harp",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"harp",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"harp",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"harp",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"harp",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"harp",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"harp",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"harp",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"harp",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"harp",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"harp",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"harp",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"harp",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"harp",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"harp",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"harp",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"harp",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"harp",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"harp",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"harp",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"harp",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"harp",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"harp",1,0,1,0,52],[0,0,3,0,0,0,0,1,0,"harp",1,0,1,0,75],[0,0,19,0,0,0,0,1,0,"harp",1,0,1,0,76],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,0,75],[0,0,19,0,0,0,0,0,0,"harp",1,0,1,0,76],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,0,0],[0,0,19,0,0,0,0,1,0,"harp",1,0,1,0,77],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,0,0],[0,0,19,0,0,0,0,0,0,"harp",1,0,1,0,77],[0,0,11,0,0,0,0,1,0,"harp",1,0,1,0,78],[0,0,27,0,0,0,0,1,0,"harp",1,0,1,0,79],[0,0,11,0,0,0,0,0,0,"harp",1,0,1,0,78],[0,0,27,0,0,0,0,0,0,"harp",1,0,1,0,79],[0,0,11,0,0,0,0,1,0,"harp",1,0,1,0,80],[0,0,27,0,0,0,0,1,0,"harp",1,0,1,0,81],[0,0,11,0,0,0,0,0,0,"harp",1,0,1,0,80],[0,0,27,0,0,0,0,0,0,"harp",1,0,1,0,81],[0,0,7,0,0,0,0,1,0,"harp",1,0,1,0,82],[0,0,23,0,0,0,0,1,0,"harp",1,0,1,0,83],[0,0,7,0,0,0,0,0,0,"harp",1,0,1,0,82],[0,0,23,0,0,0,0,0,0,"harp",1,0,1,0,83],[0,0,7,0,0,0,0,1,0,"harp",1,0,1,0,84],[0,0,23,0,0,0,0,1,0,"harp",1,0,1,0,85],[0,0,7,0,0,0,0,0,0,"harp",1,0,1,0,84],[0,0,23,0,0,0,0,0,0,"harp",1,0,1,0,85],[0,0,15,0,0,0,0,1,0,"harp",1,0,1,0,86],[0,0,31,0,0,0,0,1,0,"harp",1,0,1,0,87],[0,0,15,0,0,0,0,0,0,"harp",1,0,1,0,86],[0,0,31,0,0,0,0,0,0,"harp",1,0,1,0,87],[0,0,15,0,0,0,0,1,0,"harp",1,0,1,0,88],[0,0,31,0,0,0,0,1,0,"harp",1,0,1,0,89],[0,0,15,0,0,0,0,0,0,"harp",1,0,1,0,88],[0,0,31,0,0,0,0,0,0,"harp",1,0,1,0,89],[0,0,35,0,0,0,0,1,0,"harp",1,0,1,0,90],[0,0,51,0,0,0,0,1,0,"harp",1,0,1,0,91],[0,0,35,0,0,0,0,0,0,"harp",1,0,1,0,90],[0,0,51,0,0,0,0,0,0,"harp",1,0,1,0,91],[0,0,35,0,0,0,0,1,0,"harp",1,0,1,0,92],[0,0,51,0,0,0,0,1,0,"harp",1,0,1,0,93],[0,0,35,0,0,0,0,0,0,"harp",1,0,1,0,92],[0,0,51,0,0,0,0,0,0,"harp",1,0,1,0,93],[0,0,43,0,0,0,0,1,0,"harp",1,0,1,0,94],[0,0,59,0,0,0,0,1,0,"harp",1,0,1,0,95],[0,0,43,0,0,0,0,0,0,"harp",1,0,1,0,94],[0,0,59,0,0,0,0,0,0,"harp",1,0,1,0,95],[0,0,43,0,0,0,0,1,0,"harp",1,0,1,0,96],[0,0,59,0,0,0,0,1,0,"harp",1,0,1,0,97],[0,0,43,0,0,0,0,0,0,"harp",1,0,1,0,96],[0,0,59,0,0,0,0,0,0,"harp",1,0,1,0,97],[0,0,39,0,0,0,0,1,0,"harp",1,0,1,0,98],[0,0,55,0,0,0,0,1,0,"harp",1,0,1,0,99],[0,0,39,0,0,0,0,0,0,"harp",1,0,1,0,98],[0,0,55,0,0,0,0,0,0,"harp",1,0,1,0,99],[0,0,39,0,0,0,0,1,0,"harp",1,0,1,0,100],[0,0,55,0,0,0,0,1,0,"harp",1,0,1,0,101],[0,0,39,0,0,0,0,0,0,"harp",1,0,1,0,100],[0,0,55,0,0,0,0,0,0,"harp",1,0,1,0,101],[0,0,47,0,0,0,0,1,0,"harp",1,0,1,0,102],[0,0,63,0,0,0,0,1,0,"harp",1,0,1,0,103],[0,0,47,0,0,0,0,0,0,"harp",1,0,1,0,102],[0,0,63,0,0,0,0,0,0,"harp",1,0,1,0,103],[0,0,47,0,0,0,0,1,0,"harp",1,0,1,0,104],[0,0,63,0,0,0,0,1,0,"harp",1,0,1,0,105],[0,0,47,0,0,0,0,0,0,"harp",1,0,1,0,104],[0,0,63,0,0,0,0,0,0,"harp",1,0,1,0,105],[0,0,1,0,0,0,0,0,0,"harp",1,0,1,2,106],[1,63,63,63,0,0,1,0,0,"flute",1,0,1,0,1],[1,63,63,63,1,0,1,0,1,"bass",1,0,1,16,1],[0,0,63,0,0,0,0,1,0,"bass",1,0,1,0,107],[0,0,47,0,0,0,0,1,0,"bass",1,0,1,0,108],[0,0,63,0,0,0,0,0,0,"bass",1,0,1,0,107],[0,0,47,0,0,0,0,0,0,"bass",1,0,1,0,108],[0,0,55,0,0,0,0,1,0,"bass",1,0,1,0,109],[0,0,39,0,0,0,0,1,0,"bass",1,0,1,0,110],[0,0,55,0,0,0,0,0,0,"bass",1,0,1,0,109],[0,0,39,0,0,0,0,0,0,"bass",1,0,1,0,110],[0,0,59,0,0,0,0,1,0,"bass",1,0,1,0,111],[0,0,43,0,0,0,0,1,0,"bass",1,0,1,0,112],[0,0,59,0,0,0,0,0,0,"bass",1,0,1,0,111],[0,0,43,0,0,0,0,0,0,"bass",1,0,1,0,112],[0,0,51,0,0,0,0,1,0,"bass",1,0,1,0,113],[0,0,35,0,0,0,0,1,0,"bass",1,0,1,0,114],[0,0,51,0,0,0,0,0,0,"bass",1,0,1,0,113],[0,0,35,0,0,0,0,0,0,"bass",1,0,1,0,114],[0,0,31,0,0,0,0,1,0,"bass",1,0,1,0,115],[0,0,15,0,0,0,0,1,0,"bass",1,0,1,0,116],[0,0,31,0,0,0,0,0,0,"bass",1,0,1,0,115],[0,0,15,0,0,0,0,0,0,"bass",1,0,1,0,116],[0,0,23,0,0,0,0,1,0,"bass",1,0,1,0,117],[0,0,7,0,0,0,0,1,0,"bass",1,0,1,0,118],[0,0,23,0,0,0,0,0,0,"bass",1,0,1,0,117],[0,0,7,0,0,0,0,0,0,"bass",1,0,1,0,118],[0,0,27,0,0,0,0,1,0,"bass",1,0,1,0,119],[0,0,11,0,0,0,0,1,0,"bass",1,0,1,0,120],[0,0,27,0,0,0,0,0,0,"bass",1,0,1,0,119],[0,0,11,0,0,0,0,0,0,"bass",1,0,1,0,120],[0,0,19,0,0,0,0,1,0,"bass",1,0,1,0,121],[0,0,3,0,0,0,0,1,0,"bass",1,0,1,0,122],[0,0,19,0,0,0,0,0,0,"bass",1,0,1,0,121],[0,0,3,0,0,0,0,0,0,"bass",1,0,1,0,122],[1,63,63,63,0,0,1,0,0,"cow_bell",1,0,1,0,74],[0,63,63,63,0,0,1,0,0,"pling",1,0,1,0,1],[0,0,0,0,0,0,0,0,0,"harp",0,0,0,11,0],[1,63,63,63,0,0,1,0,0,"harp",1,0,1,2,1],[0,0,1,0,0,0,0,0,1,"harp",1,0,0,2,123],[0,0,1,0,0,0,0,0,1,"harp",1,0,0,2,124],[0,0,1,0,0,0,0,0,1,"harp",1,0,0,2,125],[0,0,1,0,0,0,0,0,1,"harp",1,0,0,2,126],[0,0,0,0,0,0,0,0,1,"harp",1,0,0,2,127],[0,0,0,0,0,0,0,0,1,"harp",1,0,0,2,128],[0,0,0,0,0,0,0,0,1,"harp",1,0,0,2,129],[0,1,1,1,1,0,0,0,0,"harp",0,0,1,2,71],[0,8,8,8,0,0,0,1,0,"bass",1,0,1,0,66],[0,8,8,8,0,0,0,0,0,"bass",1,0,1,0,66],[0,2,2,2,0,0,0,1,0,"bass",1,0,1,0,130],[0,2,2,2,0,0,0,0,0,"bass",1,0,1,0,130],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,0,131],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,0,131],[0,4,4,4,0,0,0,1,0,"bass",1,0,1,0,68],[0,4,4,4,0,0,0,0,0,"bass",1,0,1,0,68],[0,32,32,32,0,0,0,1,0,"bass",1,0,1,0,67],[0,32,32,32,0,0,0,0,0,"bass",1,0,1,0,67],[0,16,16,16,0,0,0,1,0,"bass",1,0,1,0,65],[0,16,16,16,0,0,0,0,0,"bass",1,0,1,0,65],[1,63,63,63,0,0,1,0,0,"harp",1,0,0,0,1],[1,63,63,63,0,0,1,0,0,"bass",1,0,0,0,1],[0,0,63,0,0,0,0,1,0,"harp",1,0,1,0,132],[0,0,47,0,0,0,0,1,0,"harp",1,0,1,0,133],[0,0,63,0,0,0,0,0,0,"harp",1,0,1,0,132],[0,0,47,0,0,0,0,0,0,"harp",1,0,1,0,133],[0,0,55,0,0,0,0,1,0,"harp",1,0,1,0,134],[0,0,39,0,0,0,0,1,0,"harp",1,0,1,0,135],[0,0,55,0,0,0,0,0,0,"harp",1,0,1,0,134],[0,0,39,0,0,0,0,0,0,"harp",1,0,1,0,135],[0,0,59,0,0,0,0,1,0,"harp",1,0,1,0,136],[0,0,43,0,0,0,0,1,0,"harp",1,0,1,0,137],[0,0,59,0,0,0,0,0,0,"harp",1,0,1,0,136],[0,0,43,0,0,0,0,0,0,"harp",1,0,1,0,137],[0,0,51,0,0,0,0,1,0,"harp",1,0,1,0,138],[0,0,35,0,0,0,0,1,0,"harp",1,0,1,0,139],[0,0,51,0,0,0,0,0,0,"harp",1,0,1,0,138],[0,0,35,0,0,0,0,0,0,"harp",1,0,1,0,139],[0,0,31,0,0,0,0,1,0,"harp",1,0,1,0,140],[0,0,15,0,0,0,0,1,0,"harp",1,0,1,0,141],[0,0,31,0,0,0,0,0,0,"harp",1,0,1,0,140],[0,0,15,0,0,0,0,0,0,"harp",1,0,1,0,141],[0,0,23,0,0,0,0,1,0,"harp",1,0,1,0,142],[0,0,7,0,0,0,0,1,0,"harp",1,0,1,0,143],[0,0,23,0,0,0,0,0,0,"harp",1,0,1,0,142],[0,0,7,0,0,0,0,0,0,"harp",1,0,1,0,143],[0,0,27,0,0,0,0,1,0,"harp",1,0,1,0,144],[0,0,11,0,0,0,0,1,0,"harp",1,0,1,0,145],[0,0,27,0,0,0,0,0,0,"harp",1,0,1,0,144],[0,0,11,0,0,0,0,0,0,"harp",1,0,1,0,145],[0,0,19,0,0,0,0,1,0,"harp",1,0,1,0,146],[0,0,3,0,0,0,0,1,0,"harp",1,0,1,0,147],[0,0,19,0,0,0,0,0,0,"harp",1,0,1,0,146],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,0,147],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,0,148],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,0,148],[0,0,3,0,0,0,0,1,0,"harp",1,0,1,0,149],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,0,149],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,0,150],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,0,150],[0,0,63,0,0,0,0,1,0,"hat",1,0,0,0,132],[0,0,47,0,0,0,0,1,0,"hat",1,0,0,0,133],[0,0,63,0,0,0,0,0,0,"hat",1,0,0,0,132],[0,0,47,0,0,0,0,0,0,"hat",1,0,0,0,133],[0,0,55,0,0,0,0,1,0,"hat",1,0,0,0,134],[0,0,39,0,0,0,0,1,0,"hat",1,0,0,0,135],[0,0,55,0,0,0,0,0,0,"hat",1,0,0,0,134],[0,0,39,0,0,0,0,0,0,"hat",1,0,0,0,135],[0,0,59,0,0,0,0,1,0,"hat",1,0,0,0,136],[0,0,43,0,0,0,0,1,0,"hat",1,0,0,0,137],[0,0,59,0,0,0,0,0,0,"hat",1,0,0,0,136],[0,0,43,0,0,0,0,0,0,"hat",1,0,0,0,137],[0,0,51,0,0,0,0,1,0,"hat",1,0,0,0,138],[0,0,35,0,0,0,0,1,0,"hat",1,0,0,0,139],[0,0,51,0,0,0,0,0,0,"hat",1,0,0,0,138],[0,0,35,0,0,0,0,0,0,"hat",1,0,0,0,139],[0,0,31,0,0,0,0,1,0,"hat",1,0,0,0,140],[0,0,15,0,0,0,0,1,0,"hat",1,0,0,0,141],[0,0,31,0,0,0,0,0,0,"hat",1,0,0,0,140],[0,0,15,0,0,0,0,0,0,"hat",1,0,0,0,141],[0,0,23,0,0,0,0,1,0,"hat",1,0,0,0,142],[0,0,7,0,0,0,0,1,0,"hat",1,0,0,0,143],[0,0,23,0,0,0,0,0,0,"hat",1,0,0,0,142],[0,0,7,0,0,0,0,0,0,"hat",1,0,0,0,143],[0,0,27,0,0,0,0,1,0,"hat",1,0,0,0,144],[0,0,11,0,0,0,0,1,0,"hat",1,0,0,0,145],[0,0,27,0,0,0,0,0,0,"hat",1,0,0,0,144],[0,0,11,0,0,0,0,0,0,"hat",1,0,0,0,145],[0,0,19,0,0,0,0,1,0,"hat",1,0,0,0,146],[0,0,3,0,0,0,0,1,0,"hat",1,0,0,0,147],[0,0,19,0,0,0,0,0,0,"hat",1,0,0,0,146],[0,0,3,0,0,0,0,0,0,"hat",1,0,0,0,147],[1,63,63,63,0,0,1,0,0,"didgeridoo",1,0,1,2,1],[0,0,0,0,0,0,0,1,0,"harp",0,1,1,2,0],[0,0,0,0,0,0,0,0,0,"bass",1,0,1,0,0],[0,0,2,0,0,0,0,0,0,"bass",1,0,1,0,113],[0,0,2,0,0,0,0,0,0,"bass",1,0,1,0,116],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,151],[0,2,2,2,0,0,0,1,0,"basedrum",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"basedrum",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"basedrum",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"basedrum",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"basedrum",1,0,1,0,1],[0,0,3,0,0,0,0,1,0,"basedrum",1,0,1,0,75],[0,0,19,0,0,0,0,1,0,"basedrum",1,0,1,0,76],[0,0,3,0,0,0,0,0,0,"basedrum",1,0,1,0,75],[0,0,19,0,0,0,0,0,0,"basedrum",1,0,1,0,76],[0,0,0,0,0,0,0,1,0,"basedrum",1,0,1,0,0],[0,0,19,0,0,0,0,1,0,"basedrum",1,0,1,0,77],[0,0,0,0,0,0,0,0,0,"basedrum",1,0,1,0,0],[0,0,19,0,0,0,0,0,0,"basedrum",1,0,1,0,77],[0,0,11,0,0,0,0,1,0,"basedrum",1,0,1,0,78],[0,0,27,0,0,0,0,1,0,"basedrum",1,0,1,0,79],[0,0,11,0,0,0,0,0,0,"basedrum",1,0,1,0,78],[0,0,27,0,0,0,0,0,0,"basedrum",1,0,1,0,79],[0,0,11,0,0,0,0,1,0,"basedrum",1,0,1,0,80],[0,0,27,0,0,0,0,1,0,"basedrum",1,0,1,0,81],[0,0,11,0,0,0,0,0,0,"basedrum",1,0,1,0,80],[0,0,27,0,0,0,0,0,0,"basedrum",1,0,1,0,81],[0,0,7,0,0,0,0,1,0,"basedrum",1,0,1,0,82],[0,0,23,0,0,0,0,1,0,"basedrum",1,0,1,0,83],[0,0,7,0,0,0,0,0,0,"basedrum",1,0,1,0,82],[0,0,23,0,0,0,0,0,0,"basedrum",1,0,1,0,83],[0,0,7,0,0,0,0,1,0,"basedrum",1,0,1,0,84],[0,0,23,0,0,0,0,1,0,"basedrum",1,0,1,0,85],[0,0,7,0,0,0,0,0,0,"basedrum",1,0,1,0,84],[0,0,23,0,0,0,0,0,0,"basedrum",1,0,1,0,85],[0,0,15,0,0,0,0,1,0,"basedrum",1,0,1,0,86],[0,0,31,0,0,0,0,1,0,"basedrum",1,0,1,0,87],[0,0,15,0,0,0,0,0,0,"basedrum",1,0,1,0,86],[0,0,31,0,0,0,0,0,0,"basedrum",1,0,1,0,87],[0,0,15,0,0,0,0,1,0,"basedrum",1,0,1,0,88],[0,0,31,0,0,0,0,1,0,"basedrum",1,0,1,0,89],[0,0,15,0,0,0,0,0,0,"basedrum",1,0,1,0,88],[0,0,31,0,0,0,0,0,0,"basedrum",1,0,1,0,89],[0,0,35,0,0,0,0,1,0,"basedrum",1,0,1,0,90],[0,0,51,0,0,0,0,1,0,"basedrum",1,0,1,0,91],[0,0,35,0,0,0,0,0,0,"basedrum",1,0,1,0,90],[0,0,51,0,0,0,0,0,0,"basedrum",1,0,1,0,91],[0,0,35,0,0,0,0,1,0,"basedrum",1,0,1,0,92],[0,0,51,0,0,0,0,1,0,"basedrum",1,0,1,0,93],[0,0,35,0,0,0,0,0,0,"basedrum",1,0,1,0,92],[0,0,51,0,0,0,0,0,0,"basedrum",1,0,1,0,93],[0,0,43,0,0,0,0,1,0,"basedrum",1,0,1,0,94],[0,0,59,0,0,0,0,1,0,"basedrum",1,0,1,0,95],[0,0,43,0,0,0,0,0,0,"basedrum",1,0,1,0,94],[0,0,59,0,0,0,0,0,0,"basedrum",1,0,1,0,95],[0,0,43,0,0,0,0,1,0,"basedrum",1,0,1,0,96],[0,0,59,0,0,0,0,1,0,"basedrum",1,0,1,0,97],[0,0,43,0,0,0,0,0,0,"basedrum",1,0,1,0,96],[0,0,59,0,0,0,0,0,0,"basedrum",1,0,1,0,97],[0,0,39,0,0,0,0,1,0,"basedrum",1,0,1,0,98],[0,0,55,0,0,0,0,1,0,"basedrum",1,0,1,0,99],[0,0,39,0,0,0,0,0,0,"basedrum",1,0,1,0,98],[0,0,55,0,0,0,0,0,0,"basedrum",1,0,1,0,99],[0,0,39,0,0,0,0,1,0,"basedrum",1,0,1,0,100],[0,0,55,0,0,0,0,1,0,"basedrum",1,0,1,0,101],[0,0,39,0,0,0,0,0,0,"basedrum",1,0,1,0,100],[0,0,55,0,0,0,0,0,0,"basedrum",1,0,1,0,101],[0,0,47,0,0,0,0,1,0,"basedrum",1,0,1,0,102],[0,0,63,0,0,0,0,1,0,"basedrum",1,0,1,0,103],[0,0,47,0,0,0,0,0,0,"basedrum",1,0,1,0,102],[0,0,63,0,0,0,0,0,0,"basedrum",1,0,1,0,103],[0,0,47,0,0,0,0,1,0,"basedrum",1,0,1,0,104],[0,0,63,0,0,0,0,1,0,"basedrum",1,0,1,0,105],[0,0,47,0,0,0,0,0,0,"basedrum",1,0,1,0,104],[0,0,63,0,0,0,0,0,0,"basedrum",1,0,1,0,105],[0,0,63,0,0,0,0,1,0,"basedrum",1,0,1,0,107],[0,0,47,0,0,0,0,1,0,"basedrum",1,0,1,0,108],[0,0,63,0,0,0,0,0,0,"basedrum",1,0,1,0,107],[0,0,47,0,0,0,0,0,0,"basedrum",1,0,1,0,108],[0,0,55,0,0,0,0,1,0,"basedrum",1,0,1,0,109],[0,0,39,0,0,0,0,1,0,"basedrum",1,0,1,0,110],[0,0,55,0,0,0,0,0,0,"basedrum",1,0,1,0,109],[0,0,39,0,0,0,0,0,0,"basedrum",1,0,1,0,110],[0,0,59,0,0,0,0,1,0,"basedrum",1,0,1,0,111],[0,0,43,0,0,0,0,1,0,"basedrum",1,0,1,0,112],[0,0,59,0,0,0,0,0,0,"basedrum",1,0,1,0,111],[0,0,43,0,0,0,0,0,0,"basedrum",1,0,1,0,112],[0,0,51,0,0,0,0,1,0,"basedrum",1,0,1,0,113],[0,0,35,0,0,0,0,1,0,"basedrum",1,0,1,0,114],[0,0,51,0,0,0,0,0,0,"basedrum",1,0,1,0,113],[0,0,35,0,0,0,0,0,0,"basedrum",1,0,1,0,114],[0,0,31,0,0,0,0,1,0,"basedrum",1,0,1,0,115],[0,0,15,0,0,0,0,1,0,"basedrum",1,0,1,0,116],[0,0,31,0,0,0,0,0,0,"basedrum",1,0,1,0,115],[0,0,15,0,0,0,0,0,0,"basedrum",1,0,1,0,116],[0,0,23,0,0,0,0,1,0,"basedrum",1,0,1,0,117],[0,0,7,0,0,0,0,1,0,"basedrum",1,0,1,0,118],[0,0,23,0,0,0,0,0,0,"basedrum",1,0,1,0,117],[0,0,7,0,0,0,0,0,0,"basedrum",1,0,1,0,118],[0,0,27,0,0,0,0,1,0,"basedrum",1,0,1,0,119],[0,0,11,0,0,0,0,1,0,"basedrum",1,0,1,0,120],[0,0,27,0,0,0,0,0,0,"basedrum",1,0,1,0,119],[0,0,11,0,0,0,0,0,0,"basedrum",1,0,1,0,120],[0,0,19,0,0,0,0,1,0,"basedrum",1,0,1,0,121],[0,0,3,0,0,0,0,1,0,"basedrum",1,0,1,0,122],[0,0,19,0,0,0,0,0,0,"basedrum",1,0,1,0,121],[0,0,3,0,0,0,0,0,0,"basedrum",1,0,1,0,122],[0,1,61,1,0,0,0,0,0,"basedrum",1,0,1,16,15],[0,0,1,0,0,0,0,0,1,"harp",1,0,1,16,152],[0,0,0,2,0,0,0,0,1,"harp",1,0,1,0,153],[0,0,0,0,0,0,0,0,0,"harp",0,0,0,27,0],[0,1,63,1,0,0,0,0,1,"basedrum",1,0,0,8,154],[0,1,61,1,0,0,0,0,1,"basedrum",1,0,0,8,155],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,2,156],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,157],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,158],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,159],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,160],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,161],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,162],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,163],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,164],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,165],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,166],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,167],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,168],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,169],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,170],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,171],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,172],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,173],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,174],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,175],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,176],[0,0,1,0,0,0,0,1,0,"basedrum",1,0,1,16,59],[0,0,1,0,0,0,0,0,0,"basedrum",1,0,1,16,59],[1,63,63,63,0,0,1,0,0,"bit",1,0,1,0,1],[1,63,63,63,0,0,1,0,1,"harp",1,0,0,24,1],[0,63,63,63,0,0,0,0,0,"hat",1,0,1,16,1],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,177],[0,0,1,0,0,0,0,0,0,"harp",0,0,2,2,177],[0,0,1,0,0,0,0,0,0,"skeleton",0,0,1,18,178],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,179],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,180],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,181],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,182],[0,0,1,0,0,0,0,0,0,"wither_skeleton",0,0,1,18,178],[0,0,1,0,0,0,0,0,0,"zombie",0,0,1,18,178],[0,0,1,0,0,0,0,0,0,"custom_head",0,0,1,18,178],[0,0,1,0,0,0,0,0,0,"creeper",0,0,1,18,178],[0,0,1,0,0,0,0,0,0,"dragon",0,0,1,18,178],[0,0,1,0,0,0,0,0,0,"piglin",0,0,1,18,183],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,184],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,185],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,186],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,18,187],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,3,188],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,3,189],[0,0,1,0,1,0,0,1,1,"bass",1,0,1,16,59],[0,0,1,0,1,0,0,0,1,"bass",1,0,1,16,59],[0,0,33,0,1,0,0,1,1,"bass",1,0,1,16,60],[0,0,33,0,1,0,0,0,1,"bass",1,0,1,16,60],[0,0,17,0,1,0,0,1,1,"bass",1,0,1,16,61],[0,0,17,0,1,0,0,0,1,"bass",1,0,1,16,61],[0,0,5,0,1,0,0,1,1,"bass",1,0,1,16,62],[0,0,5,0,1,0,0,0,1,"bass",1,0,1,16,62],[0,0,9,0,1,0,0,1,1,"bass",1,0,1,16,63],[0,0,9,0,1,0,0,0,1,"bass",1,0,1,16,63],[0,0,0,0,1,0,0,0,0,"harp",1,0,1,2,0],[0,1,1,1,1,0,0,0,0,"harp",0,0,1,18,71],[0,1,1,1,1,0,0,0,0,"bass",1,0,1,16,72],[0,63,63,63,1,0,1,0,0,"harp",1,0,1,0,1],[0,0,1,2,0,0,0,0,1,"harp",1,0,1,16,190],[0,0,0,2,0,0,0,0,1,"harp",1,0,1,16,191],[0,0,0,2,0,0,0,0,1,"harp",1,0,1,16,192],[0,0,0,2,0,0,0,0,1,"harp",1,0,1,16,193],[0,0,0,2,0,0,0,0,1,"harp",1,0,1,16,194],[1,63,63,63,0,0,0,0,0,"harp",1,0,1,0,1],[1,63,63,63,0,0,0,1,0,"harp",1,0,0,11,1],[1,63,63,63,0,0,0,0,0,"harp",1,0,0,11,1],[0,0,0,0,0,0,0,1,0,"harp",0,1,0,8,0],[0,0,0,0,0,0,0,0,0,"harp",0,1,0,8,0],[0,8,8,8,0,0,0,1,0,"harp",1,0,1,0,66],[0,8,8,8,0,0,0,0,0,"harp",1,0,1,0,66],[0,2,2,2,0,0,0,1,0,"harp",1,0,1,0,130],[0,2,2,2,0,0,0,0,0,"harp",1,0,1,0,130],[0,1,1,1,0,0,0,1,0,"harp",1,0,1,0,131],[0,1,1,1,0,0,0,0,0,"harp",1,0,1,0,131],[0,4,4,4,0,0,0,1,0,"harp",1,0,1,0,68],[0,4,4,4,0,0,0,0,0,"harp",1,0,1,0,68],[0,32,32,32,0,0,0,1,0,"harp",1,0,1,0,67],[0,32,32,32,0,0,0,0,0,"harp",1,0,1,0,67],[0,16,16,16,0,0,0,1,0,"harp",1,0,1,0,65],[0,16,16,16,0,0,0,0,0,"harp",1,0,1,0,65],[0,63,63,63,0,0,1,0,0,"hat",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"banjo",1,0,1,0,1],[0,1,1,1,0,0,0,0,0,"harp",0,0,1,0,195],[1,63,63,63,0,0,1,0,0,"chime",1,0,0,0,1],[1,63,63,63,0,0,1,0,0,"chime",1,0,1,0,1],[0,2,2,2,0,0,0,1,0,"chime",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"chime",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"chime",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"chime",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"chime",1,0,1,0,1],[0,6,6,6,0,0,0,1,0,"chime",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"chime",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"chime",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"chime",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"chime",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"chime",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"chime",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"chime",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"chime",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"chime",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"chime",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"chime",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"chime",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"chime",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"chime",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"chime",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"chime",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"chime",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"chime",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"chime",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"chime",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"chime",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"chime",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"chime",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"chime",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"chime",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"chime",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"chime",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"chime",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"chime",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"chime",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"chime",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"chime",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"chime",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"chime",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"chime",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"chime",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"chime",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"chime",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"chime",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"chime",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"chime",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"chime",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"chime",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"chime",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"chime",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"chime",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"chime",1,0,1,0,52],[0,0,3,0,0,0,0,1,0,"chime",1,0,1,0,75],[0,0,19,0,0,0,0,1,0,"chime",1,0,1,0,76],[0,0,3,0,0,0,0,0,0,"chime",1,0,1,0,75],[0,0,19,0,0,0,0,0,0,"chime",1,0,1,0,76],[0,0,0,0,0,0,0,1,0,"chime",1,0,1,0,0],[0,0,19,0,0,0,0,1,0,"chime",1,0,1,0,77],[0,0,0,0,0,0,0,0,0,"chime",1,0,1,0,0],[0,0,19,0,0,0,0,0,0,"chime",1,0,1,0,77],[0,0,11,0,0,0,0,1,0,"chime",1,0,1,0,78],[0,0,27,0,0,0,0,1,0,"chime",1,0,1,0,79],[0,0,11,0,0,0,0,0,0,"chime",1,0,1,0,78],[0,0,27,0,0,0,0,0,0,"chime",1,0,1,0,79],[0,0,11,0,0,0,0,1,0,"chime",1,0,1,0,80],[0,0,27,0,0,0,0,1,0,"chime",1,0,1,0,81],[0,0,11,0,0,0,0,0,0,"chime",1,0,1,0,80],[0,0,27,0,0,0,0,0,0,"chime",1,0,1,0,81],[0,0,7,0,0,0,0,1,0,"chime",1,0,1,0,82],[0,0,23,0,0,0,0,1,0,"chime",1,0,1,0,83],[0,0,7,0,0,0,0,0,0,"chime",1,0,1,0,82],[0,0,23,0,0,0,0,0,0,"chime",1,0,1,0,83],[0,0,7,0,0,0,0,1,0,"chime",1,0,1,0,84],[0,0,23,0,0,0,0,1,0,"chime",1,0,1,0,85],[0,0,7,0,0,0,0,0,0,"chime",1,0,1,0,84],[0,0,23,0,0,0,0,0,0,"chime",1,0,1,0,85],[0,0,15,0,0,0,0,1,0,"chime",1,0,1,0,86],[0,0,31,0,0,0,0,1,0,"chime",1,0,1,0,87],[0,0,15,0,0,0,0,0,0,"chime",1,0,1,0,86],[0,0,31,0,0,0,0,0,0,"chime",1,0,1,0,87],[0,0,15,0,0,0,0,1,0,"chime",1,0,1,0,88],[0,0,31,0,0,0,0,1,0,"chime",1,0,1,0,89],[0,0,15,0,0,0,0,0,0,"chime",1,0,1,0,88],[0,0,31,0,0,0,0,0,0,"chime",1,0,1,0,89],[0,0,35,0,0,0,0,1,0,"chime",1,0,1,0,90],[0,0,51,0,0,0,0,1,0,"chime",1,0,1,0,91],[0,0,35,0,0,0,0,0,0,"chime",1,0,1,0,90],[0,0,51,0,0,0,0,0,0,"chime",1,0,1,0,91],[0,0,35,0,0,0,0,1,0,"chime",1,0,1,0,92],[0,0,51,0,0,0,0,1,0,"chime",1,0,1,0,93],[0,0,35,0,0,0,0,0,0,"chime",1,0,1,0,92],[0,0,51,0,0,0,0,0,0,"chime",1,0,1,0,93],[0,0,43,0,0,0,0,1,0,"chime",1,0,1,0,94],[0,0,59,0,0,0,0,1,0,"chime",1,0,1,0,95],[0,0,43,0,0,0,0,0,0,"chime",1,0,1,0,94],[0,0,59,0,0,0,0,0,0,"chime",1,0,1,0,95],[0,0,43,0,0,0,0,1,0,"chime",1,0,1,0,96],[0,0,59,0,0,0,0,1,0,"chime",1,0,1,0,97],[0,0,43,0,0,0,0,0,0,"chime",1,0,1,0,96],[0,0,59,0,0,0,0,0,0,"chime",1,0,1,0,97],[0,0,39,0,0,0,0,1,0,"chime",1,0,1,0,98],[0,0,55,0,0,0,0,1,0,"chime",1,0,1,0,99],[0,0,39,0,0,0,0,0,0,"chime",1,0,1,0,98],[0,0,55,0,0,0,0,0,0,"chime",1,0,1,0,99],[0,0,39,0,0,0,0,1,0,"chime",1,0,1,0,100],[0,0,55,0,0,0,0,1,0,"chime",1,0,1,0,101],[0,0,39,0,0,0,0,0,0,"chime",1,0,1,0,100],[0,0,55,0,0,0,0,0,0,"chime",1,0,1,0,101],[0,0,47,0,0,0,0,1,0,"chime",1,0,1,0,102],[0,0,63,0,0,0,0,1,0,"chime",1,0,1,0,103],[0,0,47,0,0,0,0,0,0,"chime",1,0,1,0,102],[0,0,63,0,0,0,0,0,0,"chime",1,0,1,0,103],[0,0,47,0,0,0,0,1,0,"chime",1,0,1,0,104],[0,0,63,0,0,0,0,1,0,"chime",1,0,1,0,105],[0,0,47,0,0,0,0,0,0,"chime",1,0,1,0,104],[0,0,63,0,0,0,0,0,0,"chime",1,0,1,0,105],[0,2,2,2,0,0,0,1,0,"bass",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"bass",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"bass",1,0,1,0,1],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,0,196],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,0,197],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,0,198],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,199],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,200],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,201],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,202],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,203],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,204],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,205],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,206],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,207],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,208],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,209],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,210],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,211],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,212],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,213],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,214],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,215],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,216],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,217],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,218],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,219],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,220],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,221],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,222],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,223],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,224],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,225],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,226],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,227],[0,0,3,0,0,0,0,0,0,"harp",0,0,1,2,228],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,229],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,230],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,231],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,232],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,233],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,234],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,235],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,236],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,237],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,238],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,239],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,240],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,241],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,242],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,243],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,244],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,245],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,246],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,247],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,248],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,249],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,250],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,251],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,252],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,253],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,254],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,255],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,256],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,257],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,258],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,259],[0,0,2,0,0,0,0,0,0,"harp",0,0,1,2,260],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,261],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,262],[0,0,1,0,0,0,0,0,0,"harp",0,0,0,2,1],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,263],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,264],[0,63,63,63,0,0,0,0,0,"chime",1,0,0,2,1],[1,63,63,63,0,0,1,0,0,"xylophone",1,0,1,0,1],[0,63,63,63,1,0,1,0,0,"basedrum",1,0,1,0,1],[1,63,63,63,0,0,0,0,1,"harp",1,0,1,18,1],[1,63,63,63,0,0,1,0,0,"basedrum",1,0,1,1,1],[0,0,1,0,0,0,0,0,0,"harp",1,0,0,2,265],[0,0,1,0,0,0,0,0,0,"harp",1,0,0,2,266],[0,0,3,0,0,0,0,0,0,"harp",1,0,1,0,267],[0,0,1,0,0,0,0,1,0,"harp",1,0,1,0,268],[0,0,1,0,0,0,0,0,0,"harp",1,0,1,0,268],[0,0,0,0,0,0,0,1,0,"basedrum",1,0,0,0,0],[0,0,0,0,0,0,0,0,0,"basedrum",1,0,0,0,0],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,269],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,269],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,270],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,270],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,271],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,271],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,272],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,272],[0,0,0,0,0,0,0,1,0,"hat",1,0,1,16,273],[0,0,0,0,0,0,0,0,0,"hat",1,0,1,16,273],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,274],[0,2,2,2,0,0,0,1,0,"harp",0,0,1,2,275],[0,2,2,2,0,0,0,0,0,"harp",0,0,1,2,275],[1,63,63,63,0,0,1,0,1,"bass",1,0,1,16,1],[0,0,2,0,0,0,0,0,0,"harp",1,0,1,3,276],[0,0,2,0,0,0,0,0,0,"harp",1,0,1,3,277],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,3,278],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,3,279],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,3,280],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,3,281],[0,0,1,0,0,0,0,0,0,"harp",1,0,1,3,282],[0,0,1,0,0,0,0,0,0,"harp",1,0,1,3,283],[0,1,1,1,1,0,0,0,1,"bass",1,0,1,16,284],[0,1,1,1,0,0,0,0,0,"basedrum",1,0,1,0,285],[0,0,51,0,0,0,0,0,0,"harp",1,0,1,18,286],[0,0,15,0,0,0,0,0,0,"harp",1,0,1,18,287],[0,0,2,0,0,0,0,0,0,"harp",1,0,1,18,288],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,18,289],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,18,290],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,18,291],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,18,292],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,18,293],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,18,294],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,2,295],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,295],[0,0,1,0,0,0,0,1,0,"harp",1,0,1,2,296],[0,0,1,0,0,0,0,0,0,"harp",1,0,1,2,296],[0,1,1,1,0,0,0,1,0,"bass",1,0,1,16,297],[0,1,1,1,0,0,0,0,0,"bass",1,0,1,16,297],[0,0,0,0,0,0,0,0,0,"harp",0,0,-1,2,0],[1,63,63,63,0,0,1,0,0,"harp",1,0,0,24,1],[1,63,63,63,0,0,0,0,0,"harp",1,0,0,24,1],[0,61,61,63,0,0,0,0,1,"bass",1,0,1,0,298],[0,61,61,63,0,0,0,0,1,"bass",1,0,2,0,298],[1,63,63,63,1,0,1,0,0,"harp",1,0,1,0,1],[0,63,63,63,0,0,0,0,0,"harp",1,0,1,0,106],[1,63,63,63,0,0,1,0,1,"basedrum",1,0,1,3,1],[1,63,63,63,0,0,1,0,0,"harp",1,0,1,3,1],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,299],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,299],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,300],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,300],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,301],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,301],[0,0,1,0,0,0,0,1,0,"harp",0,0,1,2,302],[0,0,1,0,0,0,0,0,0,"harp",0,0,1,2,302],[0,0,1,0,0,0,0,0,1,"harp",1,0,1,2,303],[0,0,0,0,0,0,0,1,0,"chime",0,0,1,2,304],[0,0,0,0,0,0,0,0,0,"chime",0,0,1,2,304],[0,0,0,0,0,0,0,1,0,"chime",0,0,1,2,305],[0,0,0,0,0,0,0,0,0,"chime",0,0,1,2,305],[0,0,0,0,0,0,0,1,0,"chime",0,0,1,2,306],[0,0,0,0,0,0,0,0,0,"chime",0,0,1,2,306],[0,0,0,0,0,0,0,1,0,"chime",0,0,1,2,307],[0,0,0,0,0,0,0,0,0,"chime",0,0,1,2,307],[0,0,1,0,0,0,0,1,0,"chime",0,0,1,2,308],[0,0,1,0,0,0,0,0,0,"chime",0,0,1,2,308],[0,0,2,0,0,0,0,1,0,"chime",0,0,1,2,309],[0,0,2,0,0,0,0,0,0,"chime",0,0,1,2,309],[1,63,63,63,0,0,1,0,0,"harp",1,0,0,2,1],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,2,304],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,304],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,2,305],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,305],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,2,306],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,306],[0,0,0,0,0,0,0,1,0,"harp",1,0,1,2,307],[0,0,0,0,0,0,0,0,0,"harp",1,0,1,2,307],[0,0,1,0,0,0,0,1,0,"harp",1,0,1,2,308],[0,0,1,0,0,0,0,0,0,"harp",1,0,1,2,308],[0,0,2,0,0,0,0,1,0,"harp",1,0,1,2,309],[0,0,2,0,0,0,0,0,0,"harp",1,0,1,2,309],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,310],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,310],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,311],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,311],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,312],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,312],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,313],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,313],[0,0,1,0,0,0,0,1,0,"harp",1,0,0,2,314],[0,0,1,0,0,0,0,0,0,"harp",1,0,0,2,314],[0,0,2,0,0,0,0,1,0,"harp",1,0,0,2,315],[0,0,2,0,0,0,0,0,0,"harp",1,0,0,2,315],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,316],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,316],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,317],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,317],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,318],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,318],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,319],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,319],[0,0,1,0,0,0,0,1,0,"harp",1,0,0,2,320],[0,0,1,0,0,0,0,0,0,"harp",1,0,0,2,320],[0,0,2,0,0,0,0,1,0,"harp",1,0,0,2,321],[0,0,2,0,0,0,0,0,0,"harp",1,0,0,2,321],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,322],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,322],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,323],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,323],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,324],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,324],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,325],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,325],[0,0,1,0,0,0,0,1,0,"harp",1,0,0,2,326],[0,0,1,0,0,0,0,0,0,"harp",1,0,0,2,326],[0,0,2,0,0,0,0,1,0,"harp",1,0,0,2,327],[0,0,2,0,0,0,0,0,0,"harp",1,0,0,2,327],[1,63,63,63,0,0,1,0,0,"basedrum",1,0,1,16,1],[0,63,63,63,0,0,0,0,0,"hat",1,0,1,0,1],[0,0,0,0,0,0,0,0,0,"harp",0,0,0,0,0],[0,1,1,1,1,0,0,1,1,"harp",1,0,0,16,54],[0,1,1,1,1,0,0,0,1,"harp",1,0,0,16,54],[0,0,0,0,0,0,0,1,0,"harp",1,0,0,2,0],[0,0,0,0,0,0,0,0,0,"harp",1,0,0,2,0],[1,63,63,63,0,0,1,0,0,"harp",1,0,0,16,1],[0,1,1,1,0,0,0,1,0,"harp",1,0,0,16,54],[0,1,1,1,0,0,0,0,0,"harp",1,0,0,16,54],[1,63,63,63,0,0,1,0,0,"trumpet",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"trumpet_exposed",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"trumpet_weathered",1,0,1,0,1],[1,63,63,63,0,0,1,0,0,"trumpet_oxidized",1,0,1,0,1],[0,6,6,6,0,0,0,1,0,"trumpet",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"trumpet",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"trumpet",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"trumpet",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"trumpet",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"trumpet",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"trumpet",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"trumpet",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"trumpet",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"trumpet",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"trumpet",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"trumpet",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"trumpet",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"trumpet",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"trumpet",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"trumpet",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"trumpet",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"trumpet",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"trumpet",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"trumpet",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"trumpet",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"trumpet",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"trumpet",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"trumpet",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"trumpet",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"trumpet",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"trumpet",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"trumpet",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"trumpet",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"trumpet",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"trumpet",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"trumpet",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"trumpet",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"trumpet",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"trumpet",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"trumpet",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"trumpet",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"trumpet",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"trumpet",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"trumpet",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"trumpet",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"trumpet",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"trumpet",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"trumpet",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"trumpet",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"trumpet",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"trumpet",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"trumpet",1,0,1,0,52],[0,6,6,6,0,0,0,1,0,"trumpet_exposed",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"trumpet_exposed",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"trumpet_exposed",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"trumpet_exposed",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"trumpet_exposed",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"trumpet_exposed",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"trumpet_exposed",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"trumpet_exposed",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"trumpet_exposed",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"trumpet_exposed",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"trumpet_exposed",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"trumpet_exposed",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"trumpet_exposed",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"trumpet_exposed",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"trumpet_exposed",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"trumpet_exposed",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"trumpet_exposed",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"trumpet_exposed",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"trumpet_exposed",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"trumpet_exposed",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"trumpet_exposed",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"trumpet_exposed",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"trumpet_exposed",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"trumpet_exposed",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"trumpet_exposed",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"trumpet_exposed",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"trumpet_exposed",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"trumpet_exposed",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"trumpet_exposed",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"trumpet_exposed",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"trumpet_exposed",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"trumpet_exposed",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"trumpet_exposed",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"trumpet_exposed",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"trumpet_exposed",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"trumpet_exposed",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"trumpet_exposed",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"trumpet_exposed",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"trumpet_exposed",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"trumpet_exposed",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"trumpet_exposed",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"trumpet_exposed",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"trumpet_exposed",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"trumpet_exposed",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"trumpet_exposed",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"trumpet_exposed",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"trumpet_exposed",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"trumpet_exposed",1,0,1,0,52],[0,6,6,6,0,0,0,1,0,"trumpet_weathered",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"trumpet_weathered",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"trumpet_weathered",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"trumpet_weathered",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"trumpet_weathered",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"trumpet_weathered",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"trumpet_weathered",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"trumpet_weathered",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"trumpet_weathered",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"trumpet_weathered",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"trumpet_weathered",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"trumpet_weathered",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"trumpet_weathered",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"trumpet_weathered",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"trumpet_weathered",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"trumpet_weathered",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"trumpet_weathered",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"trumpet_weathered",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"trumpet_weathered",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"trumpet_weathered",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"trumpet_weathered",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"trumpet_weathered",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"trumpet_weathered",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"trumpet_weathered",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"trumpet_weathered",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"trumpet_weathered",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"trumpet_weathered",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"trumpet_weathered",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"trumpet_weathered",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"trumpet_weathered",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"trumpet_weathered",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"trumpet_weathered",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"trumpet_weathered",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"trumpet_weathered",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"trumpet_weathered",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"trumpet_weathered",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"trumpet_weathered",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"trumpet_weathered",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"trumpet_weathered",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"trumpet_weathered",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"trumpet_weathered",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"trumpet_weathered",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"trumpet_weathered",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"trumpet_weathered",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"trumpet_weathered",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"trumpet_weathered",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"trumpet_weathered",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"trumpet_weathered",1,0,1,0,52],[0,6,6,6,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,29],[0,6,6,6,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,29],[0,22,22,22,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,30],[0,22,22,22,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,30],[0,38,38,38,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,31],[0,38,38,38,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,31],[0,2,2,2,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,32],[0,2,2,2,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,32],[0,2,2,2,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,33],[0,2,2,2,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,33],[0,5,5,5,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,34],[0,5,5,5,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,34],[0,21,21,21,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,35],[0,21,21,21,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,35],[0,37,37,37,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,36],[0,37,37,37,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,36],[0,1,1,1,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,37],[0,1,1,1,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,37],[0,1,1,1,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,38],[0,1,1,1,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,38],[0,10,10,10,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,39],[0,10,10,10,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,39],[0,42,42,42,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,40],[0,42,42,42,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,40],[0,26,26,26,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,41],[0,26,26,26,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,41],[0,2,2,2,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,42],[0,2,2,2,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,42],[0,2,2,2,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,43],[0,2,2,2,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,43],[0,9,9,9,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,44],[0,9,9,9,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,44],[0,41,41,41,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,45],[0,41,41,41,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,45],[0,25,25,25,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,46],[0,25,25,25,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,46],[0,1,1,1,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,47],[0,1,1,1,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,47],[0,1,1,1,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,48],[0,1,1,1,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,48],[0,18,18,18,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,49],[0,18,18,18,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,49],[0,17,17,17,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,50],[0,17,17,17,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,50],[0,34,34,34,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,51],[0,34,34,34,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,51],[0,33,33,33,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,52],[0,33,33,33,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,52],[0,2,2,2,0,0,0,1,0,"trumpet",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"trumpet",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"trumpet",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"trumpet",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"trumpet",1,0,1,0,1],[0,2,2,2,0,0,0,1,0,"trumpet_exposed",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"trumpet_exposed",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"trumpet_exposed",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"trumpet_exposed",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"trumpet_exposed",1,0,1,0,1],[0,2,2,2,0,0,0,1,0,"trumpet_weathered",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"trumpet_weathered",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"trumpet_weathered",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"trumpet_weathered",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"trumpet_weathered",1,0,1,0,1],[0,2,2,2,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,53],[0,2,2,2,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,53],[0,1,1,1,0,0,0,1,0,"trumpet_oxidized",1,0,1,0,54],[0,1,1,1,0,0,0,0,0,"trumpet_oxidized",1,0,1,0,54],[1,63,63,63,0,0,1,1,0,"trumpet_oxidized",1,0,1,0,1],[0,63,63,63,0,0,0,1,0,"harp",1,0,1,0,1],[0,63,63,63,0,0,0,0,0,"harp",1,0,1,0,1],[0,63,63,63,0,0,1,0,1,"harp",1,0,1,0,1],[0,0,1,0,0,0,0,1,1,"harp",1,0,1,16,59],[0,0,1,0,0,0,0,0,1,"harp",1,0,1,16,59],[0,0,33,0,0,0,0,1,1,"harp",1,0,1,16,60],[0,0,33,0,0,0,0,0,1,"harp",1,0,1,16,60],[0,0,17,0,0,0,0,1,1,"harp",1,0,1,16,61],[0,0,17,0,0,0,0,0,1,"harp",1,0,1,16,61],[0,0,5,0,0,0,0,1,1,"harp",1,0,1,16,62],[0,0,5,0,0,0,0,0,1,"harp",1,0,1,16,62],[0,0,9,0,0,0,0,1,1,"harp",1,0,1,16,63],[0,0,9,0,0,0,0,0,1,"harp",1,0,1,16,63],[0,0,1,0,0,0,0,1,1,"harp",0,0,1,18,328],[0,0,1,0,0,0,0,0,1,"harp",0,0,1,18,328],[0,0,0,0,1,0,0,1,0,"harp",1,0,1,0,196],[0,0,0,0,1,0,0,0,0,"harp",1,0,1,0,196],[0,0,0,0,1,0,0,1,0,"harp",1,0,1,0,197],[0,0,0,0,1,0,0,0,0,"harp",1,0,1,0,197],[0,0,3,0,1,0,0,1,0,"harp",1,0,1,0,198],[0,0,3,0,1,0,0,0,0,"harp",1,0,1,0,198],[0,0,3,0,0,0,0,1,0,"chime",1,0,1,2,329],[0,0,3,0,0,0,0,0,0,"chime",1,0,1,2,329],[0,0,1,0,0,0,0,1,0,"chime",1,0,1,2,330],[0,0,1,0,0,0,0,0,0,"chime",1,0,1,2,330],[0,0,2,0,0,0,0,1,0,"chime",1,0,1,2,331],[0,0,2,0,0,0,0,0,0,"chime",1,0,1,2,331],[0,0,3,0,0,0,0,1,0,"chime",1,0,1,2,332],[0,0,3,0,0,0,0,0,0,"chime",1,0,1,2,332],[0,0,3,0,0,0,0,1,0,"chime",1,0,1,2,228],[0,0,3,0,0,0,0,0,0,"chime",1,0,1,2,228],[0,0,3,0,0,0,0,1,0,"chime",1,0,1,2,333],[0,0,3,0,0,0,0,0,0,"chime",1,0,1,2,333],[0,0,3,0,0,0,0,1,0,"basedrum",1,0,1,2,334],[0,0,3,0,0,0,0,0,0,"basedrum",1,0,1,2,334],[0,0,1,0,0,0,0,1,0,"basedrum",1,0,1,2,335],[0,0,1,0,0,0,0,0,0,"basedrum",1,0,1,2,335],[0,0,2,0,0,0,0,1,0,"basedrum",1,0,1,2,336],[0,0,2,0,0,0,0,0,0,"basedrum",1,0,1,2,336],[0,0,3,0,0,0,0,1,0,"basedrum",1,0,1,2,337],[0,0,3,0,0,0,0,0,0,"basedrum",1,0,1,2,337],[0,0,3,0,0,0,0,1,0,"basedrum",1,0,1,2,338],[0,0,3,0,0,0,0,0,0,"basedrum",1,0,1,2,338],[0,0,23,0,0,0,0,1,0,"basedrum",1,0,1,2,339],[0,0,23,0,0,0,0,0,0,"basedrum",1,0,1,2,339],[0,2,3,2,0,0,0,0,0,"harp",0,0,1,2,340],[0,1,1,1,0,0,0,0,0,"harp",0,0,1,2,195],[0,0,0,0,0,0,0,1,0,"harp",0,0,1,2,341],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,341],[0,0,0,0,0,0,0,1,0,"harp",0,0,1,2,342],[0,0,0,0,0,0,0,0,0,"harp",0,0,1,2,342],[1,63,63,63,0,0,1,0,0,"harp",1,0,1,0,74],[1,63,63,63,0,0,1,0,0,"basedrum",1,0,0,3,1],[0,0,3,0,0,0,0,1,1,"harp",1,0,0,18,156],[0,0,3,0,0,0,0,0,1,"harp",1,0,0,18,156],[0,0,3,0,0,0,0,1,1,"harp",1,0,1,18,156],[0,0,3,0,0,0,0,0,1,"harp",1,0,1,18,156],[1,63,63,63,0,0,1,0,1,"harp",1,0,1,16,1],[0,0,1,0,0,0,0,1,0,"snare",0,0,1,0,178],[0,0,1,0,0,0,0,0,0,"snare",0,0,1,0,178]],"lists":{"default":["equip_sulfur_cube","drop_item"],"chest":["equip_chest","drop_item"],"carved_pumpkin":["spawn_golem_from_carved_pumpkin","equip_sulfur_cube","equip"],"glowstone":["charge_respawn_anchor","equip_sulfur_cube","drop_item"],"equipment":["equip","drop_item"],"shulker_box":["place_block"],"tnt":["equip_sulfur_cube","spawn_tnt"],"minecart":["place_minecart","drop_item"],"boat":["place_boat","drop_item"],"flint_and_steel":["ignite"],"default_projectile":["shoot_projectile"],"empty_bucket":["fill_bucket","drop_item"],"filled_bucket":["empty_bucket","drop_item"],"bone_meal":["grow_plant"],"shears":["shear"],"glass_bottle":["fill_bottle","drop_item"],"potion":["convert_to_mud","drop_item"],"spawn_egg":["spawn_mob"],"thrown_potion":["shoot_projectile"],"fire_charge":["shoot_projectile"],"wind_charge":["shoot_projectile"],"wither_skeleton_skull":["spawn_wither_from_wither_skeleton_skull","equip"],"firework_rocket":["shoot_projectile"],"armor_stand":["place_armor_stand"],"honeycomb":["transform_block","drop_item"],"brush":["brush_armadillo"]},"shapes":[[],[[0,0,0,16,16,16]],[[0,0,0,3,9,3],[13,0,0,16,9,3],[0,3,3,16,9,16],[3,3,0,13,9,3]],[[0,0,13,3,9,16],[13,0,13,16,9,16],[0,3,0,16,9,13],[3,3,13,13,9,16]],[[0,0,0,3,9,3],[0,0,13,3,9,16],[0,3,3,16,9,13],[3,3,0,16,9,3],[3,3,13,16,9,16]],[[13,0,0,16,9,3],[13,0,13,16,9,16],[0,3,0,13,9,16],[13,3,3,16,9,13]],[[0,0,0,16,4,16],[0,4,0,16,5,8]],[[0,0,0,16,4,16]],[[0,0,0,16,4,16],[0,4,8,16,5,16]],[[0,0,0,16,4,16],[0,4,0,8,5,16]],[[0,0,0,16,4,16],[8,4,0,16,5,16]],[[0,0,4,16,16,16]],[[0,0,0,12,16,16]],[[0,0,0,16,16,12]],[[4,0,0,16,16,16]],[[0,0,0,16,12,16]],[[0,4,0,16,16,16]],[[0,0,0,16,16,4],[6,6,4,10,10,16]],[[0,0,0,16,16,4],[6,6,4,10,10,20]],[[12,0,0,16,16,16],[0,6,6,12,10,10]],[[12,0,0,16,16,16],[-4,6,6,12,10,10]],[[0,0,12,16,16,16],[6,6,0,10,10,12]],[[0,0,12,16,16,16],[6,6,-4,10,10,12]],[[0,0,0,4,16,16],[4,6,6,16,10,10]],[[0,0,0,4,16,16],[4,6,6,20,10,10]],[[6,0,6,10,16,10],[0,12,0,6,16,16],[6,12,0,16,16,6],[6,12,10,16,16,16],[10,12,6,16,16,10]],[[6,-4,6,10,16,10],[0,12,0,6,16,16],[6,12,0,16,16,6],[6,12,10,16,16,16],[10,12,6,16,16,10]],[[0,0,0,16,4,16],[6,4,6,10,16,10]],[[0,0,0,16,4,16],[6,4,6,10,20,10]],[[0,0,0,16,16,8],[0,8,8,16,16,16]],[[0,0,0,8,16,16],[8,0,0,16,16,8],[8,8,8,16,16,16]],[[0,0,0,16,16,8],[8,0,8,16,16,16],[0,8,8,8,16,16]],[[0,0,0,8,16,8],[0,8,8,16,16,16],[8,8,0,16,16,8]],[[8,0,0,16,16,8],[0,8,0,8,16,16],[8,8,8,16,16,16]],[[0,0,0,16,8,16],[0,8,0,16,16,8]],[[0,0,0,16,8,16],[0,8,0,8,16,16],[8,8,0,16,16,8]],[[0,0,0,16,8,16],[0,8,0,16,16,8],[8,8,8,16,16,16]],[[0,0,0,16,8,16],[0,8,0,8,16,8]],[[0,0,0,16,8,16],[8,8,0,16,16,8]],[[0,0,8,16,16,16],[0,8,0,16,16,8]],[[0,0,8,16,16,16],[8,0,0,16,16,8],[0,8,0,8,16,8]],[[0,0,0,8,16,16],[8,0,8,16,16,16],[8,8,0,16,16,8]],[[8,0,8,16,16,16],[0,8,0,8,16,16],[8,8,0,16,16,8]],[[0,0,8,8,16,16],[0,8,0,16,16,8],[8,8,8,16,16,16]],[[0,0,0,16,8,16],[0,8,8,16,16,16]],[[0,0,0,16,8,16],[0,8,8,16,16,16],[8,8,0,16,16,8]],[[0,0,0,16,8,16],[0,8,0,8,16,16],[8,8,8,16,16,16]],[[0,0,0,16,8,16],[8,8,8,16,16,16]],[[0,0,0,16,8,16],[0,8,8,8,16,16]],[[0,0,0,8,16,16],[8,8,0,16,16,16]],[[0,0,0,16,8,16],[0,8,0,8,16,16]],[[8,0,0,16,16,16],[0,8,0,8,16,16]],[[0,0,0,16,8,16],[8,8,0,16,16,16]],[[0,8,0,16,16,16]],[[0,0,0,16,8,16]],[[0,0,11,16,4,16],[0,4,13,16,16,16],[0,12,11,16,16,13]],[[0,0,0,16,4,5],[0,4,0,16,16,3],[0,12,3,16,16,5]],[[11,0,0,16,4,16],[13,4,0,16,16,16],[11,12,0,13,16,16]],[[0,0,0,5,4,16],[0,4,0,3,16,16],[3,12,0,5,16,16]],[[1,0,1,15,14,15]],[[1,0,1,16,14,15]],[[0,0,1,15,14,15]],[[1,0,0,15,14,15]],[[1,0,1,15,14,16]],[[0,0,0,16,15,16]],[[0,0,0,3,16,16]],[[0,0,13,16,16,16]],[[13,0,0,16,16,16]],[[0,0,0,16,16,3]],[[0,14,6,16,16,10]],[[6,14,0,10,16,16]],[[0,0,0,16,2,16]],[[0,0,0,16,6,16]],[[0,0,0,16,10,16]],[[0,0,0,16,14,16]],[[4,0,4,12,24,12]],[[0,0,5,12,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12]],[[0,0,5,11,24,11]],[[4,0,4,12,24,12],[5,0,12,11,24,16]],[[0,0,5,12,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12],[5,0,12,11,24,16]],[[5,0,5,11,24,16]],[[0,0,5,11,24,11],[5,0,11,11,24,16]],[[4,0,4,12,24,12],[5,0,0,11,24,4]],[[0,0,5,12,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12],[5,0,0,11,24,4]],[[5,0,0,11,24,11]],[[0,0,5,11,24,11],[5,0,0,11,24,5]],[[4,0,4,12,24,12],[5,0,0,11,24,4],[5,0,12,11,24,16]],[[0,0,5,12,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12],[5,0,0,11,24,4],[5,0,12,11,24,16]],[[5,0,0,11,24,16]],[[0,0,5,11,24,11],[5,0,0,11,24,5],[5,0,11,11,24,16]],[[4,0,4,12,24,12],[12,0,5,16,24,11]],[[0,0,5,16,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12]],[[5,0,5,16,24,11]],[[0,0,5,16,24,11]],[[4,0,4,12,24,12],[5,0,12,11,24,16],[12,0,5,16,24,11]],[[0,0,5,16,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12],[5,0,12,11,24,16]],[[5,0,5,11,24,16],[11,0,5,16,24,11]],[[0,0,5,16,24,11],[5,0,11,11,24,16]],[[4,0,4,12,24,12],[5,0,0,11,24,4],[12,0,5,16,24,11]],[[0,0,5,16,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12],[5,0,0,11,24,4]],[[5,0,0,11,24,11],[11,0,5,16,24,11]],[[0,0,5,16,24,11],[5,0,0,11,24,5]],[[4,0,4,12,24,12],[5,0,0,11,24,4],[5,0,12,11,24,16],[12,0,5,16,24,11]],[[0,0,5,16,24,11],[4,0,4,12,24,5],[4,0,11,12,24,12],[5,0,0,11,24,4],[5,0,12,11,24,16]],[[5,0,0,11,24,16],[11,0,5,16,24,11]],[[0,0,5,16,24,11],[5,0,0,11,24,5],[5,0,11,11,24,16]],[[1,0,1,15,15,15]],[[0,0,6,16,24,10],[6,0,0,10,24,6],[6,0,10,10,24,16]],[[6,0,0,10,24,16],[10,0,6,16,24,10]],[[0,0,6,16,24,10],[6,0,0,10,24,6]],[[6,0,0,10,24,10],[10,0,6,16,24,10]],[[0,0,6,16,24,10],[6,0,10,10,24,16]],[[6,0,6,10,24,16],[10,0,6,16,24,10]],[[0,0,6,16,24,10]],[[6,0,6,16,24,10]],[[0,0,6,10,24,10],[6,0,0,10,24,6],[6,0,10,10,24,16]],[[6,0,0,10,24,16]],[[0,0,6,10,24,10],[6,0,0,10,24,6]],[[6,0,0,10,24,10]],[[0,0,6,10,24,10],[6,0,10,10,24,16]],[[6,0,6,10,24,16]],[[0,0,6,10,24,10]],[[6,0,6,10,24,10]],[[1,0,1,15,8,15]],[[3,0,1,15,8,15]],[[5,0,1,15,8,15]],[[7,0,1,15,8,15]],[[9,0,1,15,8,15]],[[11,0,1,15,8,15]],[[13,0,1,15,8,15]],[[0,13,0,16,16,16]],[[0,0,0,16,3,16]],[[0,0,7,16,16,9],[7,0,0,9,16,7],[7,0,9,9,16,16]],[[7,0,0,9,16,16],[9,0,7,16,16,9]],[[0,0,7,16,16,9],[7,0,0,9,16,7]],[[7,0,0,9,16,9],[9,0,7,16,16,9]],[[0,0,7,16,16,9],[7,0,9,9,16,16]],[[7,0,7,9,16,16],[9,0,7,16,16,9]],[[0,0,7,16,16,9]],[[7,0,7,16,16,9]],[[0,0,7,9,16,9],[7,0,0,9,16,7],[7,0,9,9,16,16]],[[7,0,0,9,16,16]],[[0,0,7,9,16,9],[7,0,0,9,16,7]],[[7,0,0,9,16,9]],[[0,0,7,9,16,9],[7,0,9,9,16,16]],[[7,0,7,9,16,16]],[[0,0,7,9,16,9]],[[7,0,7,9,16,9]],[[0,6.5,6.5,16,9.5,9.5]],[[6.5,0,6.5,9.5,16,9.5]],[[6.5,6.5,0,9.5,9.5,16]],[[1,0,1,15,1.5,15]],[[1,0,1,15,2,15],[7,2,7,9,14,9]],[[0,0,0,2,16,4],[0,0,12,2,16,16],[2,0,0,4,16,2],[2,0,14,4,16,16],[12,0,0,16,16,2],[12,0,14,16,16,16],[14,0,2,16,16,4],[14,0,12,16,16,14],[0,3,4,16,4,12],[2,3,2,14,4,4],[2,3,12,14,4,14],[4,3,0,12,16,2],[4,3,14,12,16,16],[0,4,4,2,16,12],[14,4,4,16,16,12]],[[0,0,0,16,13,16],[4,13,4,12,16,12]],[[0,0,0,16,13,16]],[[1,0,1,15,16,15]],[[6,7,1,10,12,5]],[[6,7,11,10,12,15]],[[1,7,6,5,12,10]],[[11,7,6,15,12,10]],[[5,5,1,11,12,7]],[[5,5,9,11,12,15]],[[1,5,5,7,12,11]],[[9,5,5,15,12,11]],[[4,3,1,12,12,9]],[[4,3,7,12,12,15]],[[1,3,4,9,12,12]],[[7,3,4,15,12,12]],[[5,8,12,11,11,16],[3,9,9,5,11,16],[5,9,9,13,11,12],[11,9,12,13,11,16]],[[5,8,0,11,11,4],[3,9,0,5,11,7],[5,9,4,13,11,7],[11,9,0,13,11,4]],[[12,8,5,16,11,11],[9,9,3,12,11,13],[12,9,3,16,11,5],[12,9,11,16,11,13]],[[0,8,5,4,11,11],[0,9,3,7,11,5],[0,9,11,7,11,13],[4,9,5,7,11,11]],[[4,6,10,12,11,16],[1,8,6,4,11,16],[4,8,6,15,11,10],[12,8,10,15,11,16]],[[4,6,0,12,11,6],[1,8,0,4,11,10],[4,8,6,15,11,10],[12,8,0,15,11,6]],[[10,6,4,16,11,12],[6,8,1,10,11,15],[10,8,1,16,11,4],[10,8,12,16,11,15]],[[0,6,4,6,11,12],[0,8,1,10,11,4],[0,8,12,10,11,15],[6,8,4,10,11,12]],[[5,0,5,11,6,11]],[[4,0,4,12,8,12]],[[4,4,8,12,12,16]],[[4,4,0,12,12,8]],[[8,4,4,16,12,12]],[[0,4,4,8,12,12]],[[3,0,3,13,8,13]],[[3,4,8,13,12,16]],[[3,4,0,13,12,8]],[[8,4,3,16,12,13]],[[0,4,3,8,12,13]],[[2,0,2,14,4,14],[4,4,3,12,5,13],[6,5,4,10,16,12],[3,10,0,6,16,16],[6,10,0,13,16,4],[6,10,12,13,16,16],[10,10,4,13,16,12]],[[2,0,2,14,4,14],[3,4,4,13,5,12],[4,5,6,12,16,10],[0,10,3,4,16,13],[4,10,3,16,16,6],[4,10,10,16,16,13],[12,10,6,16,16,10]],[[6,0,6,10,11,10],[4,4,4,6,11,12],[6,4,4,12,11,6],[6,4,10,12,11,12],[10,4,6,12,11,10],[0,10,0,4,11,16],[4,10,0,16,11,4],[4,10,12,16,11,16],[12,10,4,16,11,12],[0,11,0,2,16,16],[2,11,0,16,16,2],[2,11,14,16,16,16],[14,11,2,16,16,14]],[[4,4,4,12,11,12],[6,4,0,10,8,4],[0,10,0,4,11,16],[4,10,0,16,11,4],[4,10,12,16,11,16],[12,10,4,16,11,12],[0,11,0,2,16,16],[2,11,0,16,16,2],[2,11,14,16,16,16],[14,11,2,16,16,14]],[[4,4,4,12,11,12],[6,4,12,10,8,16],[0,10,0,4,11,16],[4,10,0,16,11,4],[4,10,12,16,11,16],[12,10,4,16,11,12],[0,11,0,2,16,16],[2,11,0,16,16,2],[2,11,14,16,16,16],[14,11,2,16,16,14]],[[0,4,6,12,8,10],[4,4,4,12,11,6],[4,4,10,12,11,12],[4,8,6,12,11,10],[0,10,0,4,11,16],[4,10,0,16,11,4],[4,10,12,16,11,16],[12,10,4,16,11,12],[0,11,0,2,16,16],[2,11,0,16,16,2],[2,11,14,16,16,16],[14,11,2,16,16,14]],[[4,4,4,12,11,12],[12,4,6,16,8,10],[0,10,0,4,11,16],[4,10,0,16,11,4],[4,10,12,16,11,16],[12,10,4,16,11,12],[0,11,0,2,16,16],[2,11,0,16,16,2],[2,11,14,16,16,16],[14,11,2,16,16,14]],[[0,0,0,16,1,16]],[[6,6,0,10,10,16]],[[0,6,6,16,10,10]],[[6,0,6,10,16,10]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[3,3,0,13,13,3],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[3,3,0,13,13,3],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[3,3,0,13,13,3],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[3,3,0,13,13,3],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[3,3,0,13,13,3],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[3,3,13,13,13,16],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[13,3,3,16,13,13]],[[3,0,3,13,13,13],[13,3,3,16,13,13]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16]],[[3,0,3,13,16,13],[3,3,0,13,13,3],[3,3,13,13,13,16]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16]],[[3,0,3,13,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[3,3,0,13,13,3]],[[3,0,3,13,16,13],[3,3,0,13,13,3]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[3,3,0,13,13,3]],[[3,0,3,13,13,13],[3,3,0,13,13,3]],[[3,0,3,13,16,13],[0,3,3,3,13,13],[3,3,13,13,13,16]],[[3,0,3,13,16,13],[3,3,13,13,13,16]],[[3,0,3,13,13,13],[0,3,3,3,13,13],[3,3,13,13,13,16]],[[3,0,3,13,13,13],[3,3,13,13,13,16]],[[3,0,3,13,16,13],[0,3,3,3,13,13]],[[3,0,3,13,16,13]],[[3,0,3,13,13,13],[0,3,3,3,13,13]],[[3,0,3,13,13,13]],[[0,3,3,16,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16],[3,13,3,13,16,13]],[[3,3,0,13,13,16],[13,3,3,16,13,13],[3,13,3,13,16,13]],[[0,3,3,16,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16]],[[3,3,0,13,13,16],[13,3,3,16,13,13]],[[0,3,3,16,13,13],[3,3,0,13,13,3],[3,13,3,13,16,13]],[[3,3,0,13,13,13],[13,3,3,16,13,13],[3,13,3,13,16,13]],[[0,3,3,16,13,13],[3,3,0,13,13,3]],[[3,3,0,13,13,13],[13,3,3,16,13,13]],[[0,3,3,16,13,13],[3,3,13,13,13,16],[3,13,3,13,16,13]],[[3,3,3,13,13,16],[13,3,3,16,13,13],[3,13,3,13,16,13]],[[0,3,3,16,13,13],[3,3,13,13,13,16]],[[3,3,3,13,13,16],[13,3,3,16,13,13]],[[0,3,3,16,13,13],[3,13,3,13,16,13]],[[3,3,3,16,13,13],[3,13,3,13,16,13]],[[0,3,3,16,13,13]],[[3,3,3,16,13,13]],[[0,3,3,13,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16],[3,13,3,13,16,13]],[[3,3,0,13,13,16],[3,13,3,13,16,13]],[[0,3,3,13,13,13],[3,3,0,13,13,3],[3,3,13,13,13,16]],[[3,3,0,13,13,16]],[[0,3,3,13,13,13],[3,3,0,13,13,3],[3,13,3,13,16,13]],[[3,3,0,13,13,13],[3,13,3,13,16,13]],[[0,3,3,13,13,13],[3,3,0,13,13,3]],[[3,3,0,13,13,13]],[[0,3,3,13,13,13],[3,3,13,13,13,16],[3,13,3,13,16,13]],[[3,3,3,13,13,16],[3,13,3,13,16,13]],[[0,3,3,13,13,13],[3,3,13,13,13,16]],[[3,3,3,13,13,16]],[[0,3,3,13,13,13],[3,13,3,13,16,13]],[[3,3,3,13,16,13]],[[0,3,3,13,13,13]],[[3,3,3,13,13,13]],[[5,-1,5,11,3,11]],[[3,-1,3,13,5,13]],[[3,0,3,12,7,12]],[[1,0,1,15,7,15]],[[1,0,2,15,16,14]],[[3,0,3,13,10,13]],[[6,0,6,10,6,10]],[[3,0,3,13,6,13]],[[2,0,2,14,6,14]],[[2,0,2,14,7,14]],[[5,5,5,11,11,11]],[[2.5,0,2.5,5.5,16,5.5]],[[0,0,0,2,16,2],[0,0,14,2,16,16],[14,0,0,16,16,2],[14,0,14,16,16,16],[0,14,2,16,16,14],[2,14,0,14,16,2],[2,14,14,14,16,16]],[[2,0,6,4,13,10],[12,0,6,14,13,10],[4,4,2,12,16,14],[2,7,5,4,13,6],[2,7,10,4,13,11],[12,7,5,14,13,6],[12,7,10,14,13,11]],[[6,0,2,10,13,4],[6,0,12,10,13,14],[2,4,4,14,16,12],[5,7,2,6,13,4],[5,7,12,6,13,14],[10,7,2,11,13,4],[10,7,12,11,13,14]],[[4,2,0,12,14,12],[2,5,3,4,11,9],[12,5,3,14,11,9],[2,6,9,4,10,16],[12,6,9,14,10,16]],[[4,2,4,12,14,16],[2,5,7,4,11,13],[12,5,7,14,11,13],[2,6,0,4,10,7],[12,6,0,14,10,7]],[[0,2,4,12,14,12],[3,5,2,9,11,4],[3,5,12,9,11,14],[9,6,2,16,10,4],[9,6,12,16,10,14]],[[4,2,4,16,14,12],[7,5,2,13,11,4],[7,5,12,13,11,14],[0,6,2,7,10,4],[0,6,12,7,10,14]],[[4,0,2,12,12,14],[2,3,5,4,9,11],[12,3,5,14,9,11],[2,9,6,4,16,10],[12,9,6,14,16,10]],[[2,0,4,14,12,12],[5,3,2,11,9,4],[5,3,12,11,9,14],[6,9,2,10,16,4],[6,9,12,10,16,14]],[[0,0,0,16,2,16],[4,2,4,12,14,12]],[[0,0,0,16,9,16]],[[0,0,4,16,16,12]],[[4,0,0,12,16,16]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[7,13,7,9,16,9]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[7,13,0,9,15,13]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[7,13,3,9,15,16]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[0,13,7,13,15,9]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[3,13,7,16,15,9]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[7,13,0,9,15,16]],[[4,4,4,12,6,12],[5,6,5,11,13,11],[0,13,7,16,15,9]],[[5,1,5,11,8,11],[6,8,6,10,10,10]],[[5,0,5,11,7,11],[6,7,6,10,9,10]],[[0,0,0,16,7,16]],[[0,0,0,16,2,16],[0,2,0,2,16,16],[2,2,0,16,16,2],[2,2,14,16,16,16],[14,2,2,16,16,14]],[[7,0,7,9,6,9]],[[5,0,6,11,6,9]],[[5,0,6,10,6,11]],[[5,0,5,11,6,10]],[[1,0,1,15,8,15],[7,8,7,9,14,9]],[[3,3,9,13,13,16]],[[0,3,3,7,13,13]],[[3,3,0,13,13,7]],[[9,3,3,16,13,13]],[[3,0,3,13,7,13]],[[3,9,3,13,16,13]],[[3,3,11,13,13,16]],[[0,3,3,5,13,13]],[[3,3,0,13,13,5]],[[11,3,3,16,13,13]],[[3,0,3,13,5,13]],[[3,11,3,13,16,13]],[[3,3,12,13,13,16]],[[0,3,3,4,13,13]],[[3,3,0,13,13,4]],[[12,3,3,16,13,13]],[[3,0,3,13,4,13]],[[3,12,3,13,16,13]],[[4,4,13,12,12,16]],[[0,4,4,3,12,12]],[[4,4,0,12,12,3]],[[13,4,4,16,12,12]],[[4,0,4,12,3,12]],[[4,13,4,12,16,12]],[[3,0,3,13,14,13]],[[5,0,5,11,16,11]],[[5,0,5,11,11,11]],[[5,5,5,11,16,11]],[[4,0,4,12,16,12]],[[2,0,2,14,16,14]],[[3,0,3,9,16,9]],[[3,0,3,9,11,9]],[[3,5,3,9,16,9]],[[2,0,2,10,16,10]],[[1,0,1,11,16,11]],[[0,0,0,12,16,12]],[[6,0,6,10,16,10],[0,8,0,6,16,16],[6,8,0,16,16,6],[6,8,10,16,16,16],[10,8,6,16,16,10]],[[0,11,0,16,15,16]],[[0,11,0,16,13,16]]],"items":{"wooden_shelves":["acacia_shelf","bamboo_shelf","birch_shelf","cherry_shelf","crimson_shelf","dark_oak_shelf","jungle_shelf","mangrove_shelf","oak_shelf","pale_oak_shelf","poplar_shelf","spruce_shelf","warped_shelf"],"jukebox_containers":["chest","trapped_chest","copper_chest","exposed_copper_chest","weathered_copper_chest","oxidized_copper_chest","waxed_copper_chest","waxed_exposed_copper_chest","waxed_weathered_copper_chest","waxed_oxidized_copper_chest"],"brewing_reagents":["stone","cobweb","redstone","slime_block","phantom_membrane","turtle_helmet","gunpowder","ice_ball","glowstone_dust","pufferfish","sugar","ghast_tear","nether_wart","spider_eye","fermented_spider_eye","blaze_powder","magma_cream","glistering_melon_slice","breeze_rod","golden_carrot","rabbit_foot","dragon_breath"],"cooking_fuel":["oak_planks","spruce_planks","birch_planks","jungle_planks","acacia_planks","cherry_planks","dark_oak_planks","pale_oak_planks","mangrove_planks","poplar_planks","bamboo_planks","bamboo_mosaic","oak_sapling","spruce_sapling","birch_sapling","jungle_sapling","acacia_sapling","cherry_sapling","dark_oak_sapling","pale_oak_sapling","mangrove_propagule","poplar_sapling","coal_block","oak_log","spruce_log","birch_log","jungle_log","acacia_log","cherry_log","pale_oak_log","dark_oak_log","mangrove_log","poplar_log","mangrove_roots","bamboo_block","stripped_oak_log","stripped_spruce_log","stripped_birch_log","stripped_jungle_log","stripped_acacia_log","stripped_cherry_log","stripped_dark_oak_log","stripped_pale_oak_log","stripped_mangrove_log","stripped_poplar_log","stripped_oak_wood","stripped_spruce_wood","stripped_birch_wood","stripped_jungle_wood","stripped_acacia_wood","stripped_cherry_wood","stripped_dark_oak_wood","stripped_pale_oak_wood","stripped_mangrove_wood","stripped_poplar_wood","stripped_bamboo_block","oak_wood","spruce_wood","birch_wood","jungle_wood","acacia_wood","cherry_wood","pale_oak_wood","dark_oak_wood","mangrove_wood","poplar_wood","azalea","flowering_azalea","dead_bush","short_dry_grass","tall_dry_grass","white_wool","orange_wool","magenta_wool","light_blue_wool","yellow_wool","lime_wool","pink_wool","gray_wool","light_gray_wool","cyan_wool","purple_wool","blue_wool","brown_wool","green_wool","red_wool","black_wool","white_wool_stairs","orange_wool_stairs","magenta_wool_stairs","light_blue_wool_stairs","yellow_wool_stairs","lime_wool_stairs","pink_wool_stairs","gray_wool_stairs","light_gray_wool_stairs","cyan_wool_stairs","purple_wool_stairs","blue_wool_stairs","brown_wool_stairs","green_wool_stairs","red_wool_stairs","black_wool_stairs","white_wool_slab","orange_wool_slab","magenta_wool_slab","light_blue_wool_slab","yellow_wool_slab","lime_wool_slab","pink_wool_slab","gray_wool_slab","light_gray_wool_slab","cyan_wool_slab","purple_wool_slab","blue_wool_slab","brown_wool_slab","green_wool_slab","red_wool_slab","black_wool_slab","leaf_litter","bamboo","oak_slab","spruce_slab","birch_slab","jungle_slab","acacia_slab","cherry_slab","dark_oak_slab","pale_oak_slab","mangrove_slab","poplar_slab","bamboo_slab","bamboo_mosaic_slab","acacia_shelf","bamboo_shelf","birch_shelf","cherry_shelf","dark_oak_shelf","jungle_shelf","mangrove_shelf","poplar_shelf","oak_shelf","pale_oak_shelf","spruce_shelf","bookshelf","chiseled_bookshelf","chest","crafting_table","ladder","jukebox","oak_fence","spruce_fence","birch_fence","jungle_fence","acacia_fence","cherry_fence","dark_oak_fence","pale_oak_fence","mangrove_fence","poplar_fence","bamboo_fence","oak_stairs","spruce_stairs","birch_stairs","jungle_stairs","acacia_stairs","cherry_stairs","dark_oak_stairs","pale_oak_stairs","mangrove_stairs","poplar_stairs","bamboo_stairs","bamboo_mosaic_stairs","white_carpet","orange_carpet","magenta_carpet","light_blue_carpet","yellow_carpet","lime_carpet","pink_carpet","gray_carpet","light_gray_carpet","cyan_carpet","purple_carpet","blue_carpet","brown_carpet","green_carpet","red_carpet","black_carpet","scaffolding","lectern","daylight_detector","trapped_chest","note_block","oak_button","spruce_button","birch_button","jungle_button","acacia_button","cherry_button","dark_oak_button","pale_oak_button","mangrove_button","poplar_button","bamboo_button","oak_pressure_plate","spruce_pressure_plate","birch_pressure_plate","jungle_pressure_plate","acacia_pressure_plate","cherry_pressure_plate","dark_oak_pressure_plate","pale_oak_pressure_plate","mangrove_pressure_plate","poplar_pressure_plate","bamboo_pressure_plate","oak_door","spruce_door","birch_door","jungle_door","acacia_door","cherry_door","dark_oak_door","pale_oak_door","mangrove_door","poplar_door","bamboo_door","oak_trapdoor","spruce_trapdoor","birch_trapdoor","jungle_trapdoor","acacia_trapdoor","cherry_trapdoor","dark_oak_trapdoor","pale_oak_trapdoor","mangrove_trapdoor","poplar_trapdoor","bamboo_trapdoor","oak_fence_gate","spruce_fence_gate","birch_fence_gate","jungle_fence_gate","acacia_fence_gate","cherry_fence_gate","dark_oak_fence_gate","pale_oak_fence_gate","mangrove_fence_gate","poplar_fence_gate","bamboo_fence_gate","oak_boat","oak_chest_boat","spruce_boat","spruce_chest_boat","birch_boat","birch_chest_boat","jungle_boat","jungle_chest_boat","acacia_boat","acacia_chest_boat","cherry_boat","cherry_chest_boat","dark_oak_boat","dark_oak_chest_boat","pale_oak_boat","pale_oak_chest_boat","mangrove_boat","mangrove_chest_boat","poplar_boat","poplar_chest_boat","bamboo_raft","bamboo_chest_raft","bowl","bow","coal","charcoal","wooden_sword","wooden_shovel","wooden_pickaxe","wooden_axe","wooden_hoe","stick","oak_sign","spruce_sign","birch_sign","jungle_sign","acacia_sign","cherry_sign","dark_oak_sign","pale_oak_sign","mangrove_sign","poplar_sign","bamboo_sign","oak_hanging_sign","spruce_hanging_sign","birch_hanging_sign","jungle_hanging_sign","acacia_hanging_sign","cherry_hanging_sign","dark_oak_hanging_sign","pale_oak_hanging_sign","mangrove_hanging_sign","poplar_hanging_sign","bamboo_hanging_sign","lava_bucket","dried_kelp_block","white_cushion","orange_cushion","magenta_cushion","light_blue_cushion","yellow_cushion","lime_cushion","pink_cushion","gray_cushion","light_gray_cushion","cyan_cushion","purple_cushion","blue_cushion","brown_cushion","green_cushion","red_cushion","black_cushion","fishing_rod","blaze_rod","white_banner","orange_banner","magenta_banner","light_blue_banner","yellow_banner","lime_banner","pink_banner","gray_banner","light_gray_banner","cyan_banner","purple_banner","blue_banner","brown_banner","green_banner","red_banner","black_banner","wooden_spear","crossbow","loom","composter","barrel","cartography_table","fletching_table","smithing_table"],"compost":{"oak_sapling":"low","spruce_sapling":"low","birch_sapling":"low","jungle_sapling":"low","acacia_sapling":"low","cherry_sapling":"low","dark_oak_sapling":"low","pale_oak_sapling":"low","mangrove_propagule":"low","poplar_sapling":"low","mangrove_roots":"low","oak_leaves":"low","spruce_leaves":"low","birch_leaves":"low","jungle_leaves":"low","acacia_leaves":"low","cherry_leaves":"low","dark_oak_leaves":"low","pale_oak_leaves":"low","mangrove_leaves":"low","red_poplar_leaves":"low","orange_poplar_leaves":"low","yellow_poplar_leaves":"low","azalea_leaves":"low","flowering_azalea_leaves":"low_medium","short_grass":"low","fern":"medium","bush":"low","red_shrub":"low","azalea":"medium","flowering_azalea":"medium_high","firefly_bush":"low","short_dry_grass":"low","tall_dry_grass":"low","seagrass":"low","sea_pickle":"medium","dandelion":"medium","open_eyeblossom":"medium","closed_eyeblossom":"medium","poppy":"medium","blue_orchid":"medium","allium":"medium","azure_bluet":"medium","red_tulip":"medium","orange_tulip":"medium","white_tulip":"medium","pink_tulip":"medium","oxeye_daisy":"medium","cornflower":"medium","lily_of_the_valley":"medium","wither_rose":"medium","torchflower":"medium_high","pitcher_plant":"medium_high","spore_blossom":"medium","brown_mushroom":"medium","red_mushroom":"medium","shelf_mushroom":"medium","crimson_fungus":"medium","warped_fungus":"medium","crimson_roots":"medium","warped_roots":"medium","nether_sprouts":"low_medium","weeping_vines":"low_medium","twisting_vines":"low_medium","sugar_cane":"low_medium","kelp":"low","pink_petals":"low","wildflowers":"low","leaf_litter":"low","moss_carpet":"low","moss_block":"medium","pale_moss_carpet":"low","pale_hanging_moss":"low","pale_moss_block":"medium","hanging_roots":"low","big_dripleaf":"medium","small_dripleaf":"low","cactus":"low_medium","cactus_flower":"low","pumpkin":"medium","carved_pumpkin":"medium","brown_mushroom_block":"medium_high","red_mushroom_block":"medium_high","mushroom_stem":"medium","melon":"medium","vine":"low_medium","glow_lichen":"low_medium","lily_pad":"medium","hay_block":"medium_high","sunflower":"medium","lilac":"medium","rose_bush":"medium","peony":"medium","tall_grass":"low_medium","large_fern":"medium","nether_wart_block":"medium_high","warped_wart_block":"medium_high","apple":"medium","wheat_seeds":"low","wheat":"medium","bread":"medium_high","dried_kelp_block":"low_medium","cocoa_beans":"medium","cake":"always_add_one","straw_bed":"medium_high","cookie":"medium_high","melon_slice":"low_medium","dried_kelp":"low","pumpkin_seeds":"low","melon_seeds":"low","nether_wart":"medium","carrot":"medium","potato":"medium","baked_potato":"medium_high","pumpkin_pie":"always_add_one","torchflower_seeds":"low","pitcher_pod":"low","beetroot":"medium","beetroot_seeds":"low","sweet_berries":"low","glow_berries":"low","shroomlight":"medium"},"furnace_fuel_bottom_takeable":["bucket","water_bucket"],"bookshelf_books":["book","writable_book","written_book","enchanted_book","knowledge_book"],"potion_inputs":["glass_bottle","potion","splash_potion","lingering_potion"],"brewing_fuel":["blaze_powder"],"lectern_books":["writable_book","written_book"],"songs":{"music_disc_13":[1,3560],"music_disc_cat":[2,3700],"music_disc_blocks":[3,6900],"music_disc_bounce":[8,4680],"music_disc_chirp":[4,3700],"music_disc_creator":[12,3520],"music_disc_creator_music_box":[11,1460],"music_disc_far":[5,3480],"music_disc_flurry":[7,3080],"music_disc_lava_chicken":[9,2680],"music_disc_mall":[6,3940],"music_disc_mellohi":[7,1920],"music_disc_stal":[8,3000],"music_disc_strad":[9,3760],"music_disc_ward":[10,5020],"music_disc_11":[11,1420],"music_disc_wait":[12,4760],"music_disc_otherside":[14,3900],"music_disc_relic":[14,4360],"music_disc_5":[15,3560],"music_disc_pigstep":[13,2980],"music_disc_precipice":[13,5980],"music_disc_tears":[10,3500]},"makes":{"furnace":{"stone":["smooth_stone",1,200,0.1],"cobbled_deepslate":["deepslate",1,200,0.1],"cobblestone":["stone",1,200,0.1],"sand":["glass",1,200,0.1],"red_sand":["glass",1,200,0.1],"coal_ore":["coal",1,200,0.1],"deepslate_coal_ore":["coal",1,200,0.1],"iron_ore":["iron_ingot",1,200,0.7],"deepslate_iron_ore":["iron_ingot",1,200,0.7],"copper_ore":["copper_ingot",1,200,0.7],"deepslate_copper_ore":["copper_ingot",1,200,0.7],"gold_ore":["gold_ingot",1,200,1],"deepslate_gold_ore":["gold_ingot",1,200,1],"redstone_ore":["redstone",1,200,0.7],"deepslate_redstone_ore":["redstone",1,200,0.7],"emerald_ore":["emerald",1,200,1],"deepslate_emerald_ore":["emerald",1,200,1],"lapis_ore":["lapis_lazuli",1,200,0.2],"deepslate_lapis_ore":["lapis_lazuli",1,200,0.2],"diamond_ore":["diamond",1,200,1],"deepslate_diamond_ore":["diamond",1,200,1],"nether_gold_ore":["gold_ingot",1,200,1],"nether_quartz_ore":["quartz",1,200,0.2],"ancient_debris":["netherite_scrap",1,200,2],"oak_log":["charcoal",1,200,0.15],"spruce_log":["charcoal",1,200,0.15],"birch_log":["charcoal",1,200,0.15],"jungle_log":["charcoal",1,200,0.15],"acacia_log":["charcoal",1,200,0.15],"cherry_log":["charcoal",1,200,0.15],"pale_oak_log":["charcoal",1,200,0.15],"dark_oak_log":["charcoal",1,200,0.15],"mangrove_log":["charcoal",1,200,0.15],"poplar_log":["charcoal",1,200,0.15],"stripped_oak_log":["charcoal",1,200,0.15],"stripped_spruce_log":["charcoal",1,200,0.15],"stripped_birch_log":["charcoal",1,200,0.15],"stripped_jungle_log":["charcoal",1,200,0.15],"stripped_acacia_log":["charcoal",1,200,0.15],"stripped_cherry_log":["charcoal",1,200,0.15],"stripped_dark_oak_log":["charcoal",1,200,0.15],"stripped_pale_oak_log":["charcoal",1,200,0.15],"stripped_mangrove_log":["charcoal",1,200,0.15],"stripped_poplar_log":["charcoal",1,200,0.15],"stripped_oak_wood":["charcoal",1,200,0.15],"stripped_spruce_wood":["charcoal",1,200,0.15],"stripped_birch_wood":["charcoal",1,200,0.15],"stripped_jungle_wood":["charcoal",1,200,0.15],"stripped_acacia_wood":["charcoal",1,200,0.15],"stripped_cherry_wood":["charcoal",1,200,0.15],"stripped_dark_oak_wood":["charcoal",1,200,0.15],"stripped_pale_oak_wood":["charcoal",1,200,0.15],"stripped_mangrove_wood":["charcoal",1,200,0.15],"stripped_poplar_wood":["charcoal",1,200,0.15],"oak_wood":["charcoal",1,200,0.15],"spruce_wood":["charcoal",1,200,0.15],"birch_wood":["charcoal",1,200,0.15],"jungle_wood":["charcoal",1,200,0.15],"acacia_wood":["charcoal",1,200,0.15],"cherry_wood":["charcoal",1,200,0.15],"pale_oak_wood":["charcoal",1,200,0.15],"dark_oak_wood":["charcoal",1,200,0.15],"mangrove_wood":["charcoal",1,200,0.15],"poplar_wood":["charcoal",1,200,0.15],"oak_leaves":["leaf_litter",1,200,0.1],"spruce_leaves":["leaf_litter",1,200,0.1],"birch_leaves":["leaf_litter",1,200,0.1],"jungle_leaves":["leaf_litter",1,200,0.1],"acacia_leaves":["leaf_litter",1,200,0.1],"cherry_leaves":["leaf_litter",1,200,0.1],"dark_oak_leaves":["leaf_litter",1,200,0.1],"pale_oak_leaves":["leaf_litter",1,200,0.1],"mangrove_leaves":["leaf_litter",1,200,0.1],"red_poplar_leaves":["leaf_litter",1,200,0.1],"orange_poplar_leaves":["leaf_litter",1,200,0.1],"yellow_poplar_leaves":["leaf_litter",1,200,0.1],"azalea_leaves":["leaf_litter",1,200,0.1],"flowering_azalea_leaves":["leaf_litter",1,200,0.1],"wet_sponge":["sponge",1,200,0.15],"sandstone":["smooth_sandstone",1,200,0.1],"sea_pickle":["lime_dye",1,200,0.1],"kelp":["dried_kelp",1,200,0.1],"cactus":["green_dye",1,200,1],"clay":["terracotta",1,200,0.35],"netherrack":["nether_brick",1,200,0.1],"basalt":["smooth_basalt",1,200,0.1],"stone_bricks":["cracked_stone_bricks",1,200,0.1],"deepslate_bricks":["cracked_deepslate_bricks",1,200,0.1],"deepslate_tiles":["cracked_deepslate_tiles",1,200,0.1],"resin_clump":["resin_brick",1,200,0.1],"nether_bricks":["cracked_nether_bricks",1,200,0.1],"quartz_block":["smooth_quartz",1,200,0.1],"white_terracotta":["white_glazed_terracotta",1,200,0.1],"orange_terracotta":["orange_glazed_terracotta",1,200,0.1],"magenta_terracotta":["magenta_glazed_terracotta",1,200,0.1],"light_blue_terracotta":["light_blue_glazed_terracotta",1,200,0.1],"yellow_terracotta":["yellow_glazed_terracotta",1,200,0.1],"lime_terracotta":["lime_glazed_terracotta",1,200,0.1],"pink_terracotta":["pink_glazed_terracotta",1,200,0.1],"gray_terracotta":["gray_glazed_terracotta",1,200,0.1],"light_gray_terracotta":["light_gray_glazed_terracotta",1,200,0.1],"cyan_terracotta":["cyan_glazed_terracotta",1,200,0.1],"purple_terracotta":["purple_glazed_terracotta",1,200,0.1],"blue_terracotta":["blue_glazed_terracotta",1,200,0.1],"brown_terracotta":["brown_glazed_terracotta",1,200,0.1],"green_terracotta":["green_glazed_terracotta",1,200,0.1],"red_terracotta":["red_glazed_terracotta",1,200,0.1],"black_terracotta":["black_glazed_terracotta",1,200,0.1],"red_sandstone":["smooth_red_sandstone",1,200,0.1],"raw_iron":["iron_ingot",1,200,0.7],"raw_copper":["copper_ingot",1,200,0.7],"raw_gold":["gold_ingot",1,200,1],"copper_sword":["copper_nugget",1,200,0.1],"copper_shovel":["copper_nugget",1,200,0.1],"copper_pickaxe":["copper_nugget",1,200,0.1],"copper_axe":["copper_nugget",1,200,0.1],"copper_hoe":["copper_nugget",1,200,0.1],"golden_sword":["gold_nugget",1,200,0.1],"golden_shovel":["gold_nugget",1,200,0.1],"golden_pickaxe":["gold_nugget",1,200,0.1],"golden_axe":["gold_nugget",1,200,0.1],"golden_hoe":["gold_nugget",1,200,0.1],"iron_sword":["iron_nugget",1,200,0.1],"iron_shovel":["iron_nugget",1,200,0.1],"iron_pickaxe":["iron_nugget",1,200,0.1],"iron_axe":["iron_nugget",1,200,0.1],"iron_hoe":["iron_nugget",1,200,0.1],"copper_helmet":["copper_nugget",1,200,0.1],"copper_chestplate":["copper_nugget",1,200,0.1],"copper_leggings":["copper_nugget",1,200,0.1],"copper_boots":["copper_nugget",1,200,0.1],"chainmail_helmet":["iron_nugget",1,200,0.1],"chainmail_chestplate":["iron_nugget",1,200,0.1],"chainmail_leggings":["iron_nugget",1,200,0.1],"chainmail_boots":["iron_nugget",1,200,0.1],"iron_helmet":["iron_nugget",1,200,0.1],"iron_chestplate":["iron_nugget",1,200,0.1],"iron_leggings":["iron_nugget",1,200,0.1],"iron_boots":["iron_nugget",1,200,0.1],"golden_helmet":["gold_nugget",1,200,0.1],"golden_chestplate":["gold_nugget",1,200,0.1],"golden_leggings":["gold_nugget",1,200,0.1],"golden_boots":["gold_nugget",1,200,0.1],"porkchop":["cooked_porkchop",1,200,0.35],"clay_ball":["brick",1,200,0.3],"cod":["cooked_cod",1,200,0.35],"salmon":["cooked_salmon",1,200,0.35],"beef":["cooked_beef",1,200,0.35],"chicken":["cooked_chicken",1,200,0.35],"potato":["baked_potato",1,200,0.35],"rabbit":["cooked_rabbit",1,200,0.35],"copper_horse_armor":["copper_nugget",1,200,0.1],"iron_horse_armor":["iron_nugget",1,200,0.1],"golden_horse_armor":["gold_nugget",1,200,0.1],"mutton":["cooked_mutton",1,200,0.35],"chorus_fruit":["popped_chorus_fruit",1,200,0.1],"copper_spear":["copper_nugget",1,200,0.1],"iron_spear":["iron_nugget",1,200,0.1],"golden_spear":["gold_nugget",1,200,0.1],"iron_nautilus_armor":["iron_nugget",1,200,0.1],"golden_nautilus_armor":["gold_nugget",1,200,0.1],"copper_nautilus_armor":["copper_nugget",1,200,0.1],"polished_blackstone_bricks":["cracked_polished_blackstone_bricks",1,200,0.1]},"blast_furnace":{"coal_ore":["coal",1,200,0.1],"deepslate_coal_ore":["coal",1,200,0.1],"iron_ore":["iron_ingot",1,200,0.7],"deepslate_iron_ore":["iron_ingot",1,200,0.7],"copper_ore":["copper_ingot",1,200,0.7],"deepslate_copper_ore":["copper_ingot",1,200,0.7],"gold_ore":["gold_ingot",1,200,1],"deepslate_gold_ore":["gold_ingot",1,200,1],"redstone_ore":["redstone",1,200,0.7],"deepslate_redstone_ore":["redstone",1,200,0.7],"emerald_ore":["emerald",1,200,1],"deepslate_emerald_ore":["emerald",1,200,1],"lapis_ore":["lapis_lazuli",1,200,0.2],"deepslate_lapis_ore":["lapis_lazuli",1,200,0.2],"diamond_ore":["diamond",1,200,1],"deepslate_diamond_ore":["diamond",1,200,1],"nether_gold_ore":["gold_ingot",1,200,1],"nether_quartz_ore":["quartz",1,200,0.2],"ancient_debris":["netherite_scrap",1,200,2],"raw_iron":["iron_ingot",1,200,0.7],"raw_copper":["copper_ingot",1,200,0.7],"raw_gold":["gold_ingot",1,200,1],"copper_sword":["copper_nugget",1,200,0.1],"copper_shovel":["copper_nugget",1,200,0.1],"copper_pickaxe":["copper_nugget",1,200,0.1],"copper_axe":["copper_nugget",1,200,0.1],"copper_hoe":["copper_nugget",1,200,0.1],"golden_sword":["gold_nugget",1,200,0.1],"golden_shovel":["gold_nugget",1,200,0.1],"golden_pickaxe":["gold_nugget",1,200,0.1],"golden_axe":["gold_nugget",1,200,0.1],"golden_hoe":["gold_nugget",1,200,0.1],"iron_sword":["iron_nugget",1,200,0.1],"iron_shovel":["iron_nugget",1,200,0.1],"iron_pickaxe":["iron_nugget",1,200,0.1],"iron_axe":["iron_nugget",1,200,0.1],"iron_hoe":["iron_nugget",1,200,0.1],"copper_helmet":["copper_nugget",1,200,0.1],"copper_chestplate":["copper_nugget",1,200,0.1],"copper_leggings":["copper_nugget",1,200,0.1],"copper_boots":["copper_nugget",1,200,0.1],"chainmail_helmet":["iron_nugget",1,200,0.1],"chainmail_chestplate":["iron_nugget",1,200,0.1],"chainmail_leggings":["iron_nugget",1,200,0.1],"chainmail_boots":["iron_nugget",1,200,0.1],"iron_helmet":["iron_nugget",1,200,0.1],"iron_chestplate":["iron_nugget",1,200,0.1],"iron_leggings":["iron_nugget",1,200,0.1],"iron_boots":["iron_nugget",1,200,0.1],"golden_helmet":["gold_nugget",1,200,0.1],"golden_chestplate":["gold_nugget",1,200,0.1],"golden_leggings":["gold_nugget",1,200,0.1],"golden_boots":["gold_nugget",1,200,0.1],"copper_horse_armor":["copper_nugget",1,200,0.1],"iron_horse_armor":["iron_nugget",1,200,0.1],"golden_horse_armor":["gold_nugget",1,200,0.1],"copper_spear":["copper_nugget",1,200,0.1],"iron_spear":["iron_nugget",1,200,0.1],"golden_spear":["gold_nugget",1,200,0.1],"iron_nautilus_armor":["iron_nugget",1,200,0.1],"golden_nautilus_armor":["gold_nugget",1,200,0.1],"copper_nautilus_armor":["copper_nugget",1,200,0.1]},"smoker":{"kelp":["dried_kelp",1,200,0.1],"porkchop":["cooked_porkchop",1,200,0.35],"cod":["cooked_cod",1,200,0.35],"salmon":["cooked_salmon",1,200,0.35],"beef":["cooked_beef",1,200,0.35],"chicken":["cooked_chicken",1,200,0.35],"potato":["baked_potato",1,200,0.35],"rabbit":["cooked_rabbit",1,200,0.35],"mutton":["cooked_mutton",1,200,0.35]}},"burns":{"furnace":[[300,1,null,["oak_planks","spruce_planks","birch_planks","jungle_planks","acacia_planks","cherry_planks","dark_oak_planks","pale_oak_planks","mangrove_planks","poplar_planks","bamboo_planks","bamboo_mosaic","oak_log","spruce_log","birch_log","jungle_log","acacia_log","cherry_log","pale_oak_log","dark_oak_log","mangrove_log","poplar_log","mangrove_roots","bamboo_block","stripped_oak_log","stripped_spruce_log","stripped_birch_log","stripped_jungle_log","stripped_acacia_log","stripped_cherry_log","stripped_dark_oak_log","stripped_pale_oak_log","stripped_mangrove_log","stripped_poplar_log","stripped_oak_wood","stripped_spruce_wood","stripped_birch_wood","stripped_jungle_wood","stripped_acacia_wood","stripped_cherry_wood","stripped_dark_oak_wood","stripped_pale_oak_wood","stripped_mangrove_wood","stripped_poplar_wood","stripped_bamboo_block","oak_wood","spruce_wood","birch_wood","jungle_wood","acacia_wood","cherry_wood","pale_oak_wood","dark_oak_wood","mangrove_wood","poplar_wood","acacia_shelf","bamboo_shelf","birch_shelf","cherry_shelf","dark_oak_shelf","jungle_shelf","mangrove_shelf","poplar_shelf","oak_shelf","pale_oak_shelf","spruce_shelf","bookshelf","chiseled_bookshelf","chest","crafting_table","ladder","jukebox","oak_fence","spruce_fence","birch_fence","jungle_fence","acacia_fence","cherry_fence","dark_oak_fence","pale_oak_fence","mangrove_fence","poplar_fence","bamboo_fence","oak_stairs","spruce_stairs","birch_stairs","jungle_stairs","acacia_stairs","cherry_stairs","dark_oak_stairs","pale_oak_stairs","mangrove_stairs","poplar_stairs","bamboo_stairs","bamboo_mosaic_stairs","lectern","daylight_detector","trapped_chest","note_block","oak_pressure_plate","spruce_pressure_plate","birch_pressure_plate","jungle_pressure_plate","acacia_pressure_plate","cherry_pressure_plate","dark_oak_pressure_plate","pale_oak_pressure_plate","mangrove_pressure_plate","poplar_pressure_plate","bamboo_pressure_plate","oak_trapdoor","spruce_trapdoor","birch_trapdoor","jungle_trapdoor","acacia_trapdoor","cherry_trapdoor","dark_oak_trapdoor","pale_oak_trapdoor","mangrove_trapdoor","poplar_trapdoor","bamboo_trapdoor","oak_fence_gate","spruce_fence_gate","birch_fence_gate","jungle_fence_gate","acacia_fence_gate","cherry_fence_gate","dark_oak_fence_gate","pale_oak_fence_gate","mangrove_fence_gate","poplar_fence_gate","bamboo_fence_gate","bow","fishing_rod","white_banner","orange_banner","magenta_banner","light_blue_banner","yellow_banner","lime_banner","pink_banner","gray_banner","light_gray_banner","cyan_banner","purple_banner","blue_banner","brown_banner","green_banner","red_banner","black_banner","crossbow","loom","composter","barrel","cartography_table","fletching_table","smithing_table"]],[100,1,null,["oak_sapling","spruce_sapling","birch_sapling","jungle_sapling","acacia_sapling","cherry_sapling","dark_oak_sapling","pale_oak_sapling","mangrove_propagule","poplar_sapling","azalea","flowering_azalea","dead_bush","short_dry_grass","tall_dry_grass","white_wool","orange_wool","magenta_wool","light_blue_wool","yellow_wool","lime_wool","pink_wool","gray_wool","light_gray_wool","cyan_wool","purple_wool","blue_wool","brown_wool","green_wool","red_wool","black_wool","white_wool_stairs","orange_wool_stairs","magenta_wool_stairs","light_blue_wool_stairs","yellow_wool_stairs","lime_wool_stairs","pink_wool_stairs","gray_wool_stairs","light_gray_wool_stairs","cyan_wool_stairs","purple_wool_stairs","blue_wool_stairs","brown_wool_stairs","green_wool_stairs","red_wool_stairs","black_wool_stairs","leaf_litter","oak_button","spruce_button","birch_button","jungle_button","acacia_button","cherry_button","dark_oak_button","pale_oak_button","mangrove_button","poplar_button","bamboo_button","bowl","stick"]],[16000,1,null,["coal_block"]],[50,1,null,["white_wool_slab","orange_wool_slab","magenta_wool_slab","light_blue_wool_slab","yellow_wool_slab","lime_wool_slab","pink_wool_slab","gray_wool_slab","light_gray_wool_slab","cyan_wool_slab","purple_wool_slab","blue_wool_slab","brown_wool_slab","green_wool_slab","red_wool_slab","black_wool_slab","bamboo","scaffolding","white_cushion","orange_cushion","magenta_cushion","light_blue_cushion","yellow_cushion","lime_cushion","pink_cushion","gray_cushion","light_gray_cushion","cyan_cushion","purple_cushion","blue_cushion","brown_cushion","green_cushion","red_cushion","black_cushion"]],[150,1,null,["oak_slab","spruce_slab","birch_slab","jungle_slab","acacia_slab","cherry_slab","dark_oak_slab","pale_oak_slab","mangrove_slab","poplar_slab","bamboo_slab","bamboo_mosaic_slab"]],[67,1,null,["white_carpet","orange_carpet","magenta_carpet","light_blue_carpet","yellow_carpet","lime_carpet","pink_carpet","gray_carpet","light_gray_carpet","cyan_carpet","purple_carpet","blue_carpet","brown_carpet","green_carpet","red_carpet","black_carpet"]],[200,1,null,["oak_door","spruce_door","birch_door","jungle_door","acacia_door","cherry_door","dark_oak_door","pale_oak_door","mangrove_door","poplar_door","bamboo_door","wooden_sword","wooden_shovel","wooden_pickaxe","wooden_axe","wooden_hoe","oak_sign","spruce_sign","birch_sign","jungle_sign","acacia_sign","cherry_sign","dark_oak_sign","pale_oak_sign","mangrove_sign","poplar_sign","bamboo_sign","wooden_spear"]],[1200,1,null,["oak_boat","oak_chest_boat","spruce_boat","spruce_chest_boat","birch_boat","birch_chest_boat","jungle_boat","jungle_chest_boat","acacia_boat","acacia_chest_boat","cherry_boat","cherry_chest_boat","dark_oak_boat","dark_oak_chest_boat","pale_oak_boat","pale_oak_chest_boat","mangrove_boat","mangrove_chest_boat","poplar_boat","poplar_chest_boat","bamboo_raft","bamboo_chest_raft"]],[1600,1,null,["coal","charcoal"]],[800,1,null,["oak_hanging_sign","spruce_hanging_sign","birch_hanging_sign","jungle_hanging_sign","acacia_hanging_sign","cherry_hanging_sign","dark_oak_hanging_sign","pale_oak_hanging_sign","mangrove_hanging_sign","poplar_hanging_sign","bamboo_hanging_sign"]],[20000,1,"bucket",["lava_bucket"]],[4001,1,null,["dried_kelp_block"]],[2400,1,null,["blaze_rod"]]],"blast_furnace":[[150,2,null,["oak_planks","spruce_planks","birch_planks","jungle_planks","acacia_planks","cherry_planks","dark_oak_planks","pale_oak_planks","mangrove_planks","poplar_planks","bamboo_planks","bamboo_mosaic","oak_log","spruce_log","birch_log","jungle_log","acacia_log","cherry_log","pale_oak_log","dark_oak_log","mangrove_log","poplar_log","mangrove_roots","bamboo_block","stripped_oak_log","stripped_spruce_log","stripped_birch_log","stripped_jungle_log","stripped_acacia_log","stripped_cherry_log","stripped_dark_oak_log","stripped_pale_oak_log","stripped_mangrove_log","stripped_poplar_log","stripped_oak_wood","stripped_spruce_wood","stripped_birch_wood","stripped_jungle_wood","stripped_acacia_wood","stripped_cherry_wood","stripped_dark_oak_wood","stripped_pale_oak_wood","stripped_mangrove_wood","stripped_poplar_wood","stripped_bamboo_block","oak_wood","spruce_wood","birch_wood","jungle_wood","acacia_wood","cherry_wood","pale_oak_wood","dark_oak_wood","mangrove_wood","poplar_wood","acacia_shelf","bamboo_shelf","birch_shelf","cherry_shelf","dark_oak_shelf","jungle_shelf","mangrove_shelf","poplar_shelf","oak_shelf","pale_oak_shelf","spruce_shelf","bookshelf","chiseled_bookshelf","chest","crafting_table","ladder","jukebox","oak_fence","spruce_fence","birch_fence","jungle_fence","acacia_fence","cherry_fence","dark_oak_fence","pale_oak_fence","mangrove_fence","poplar_fence","bamboo_fence","oak_stairs","spruce_stairs","birch_stairs","jungle_stairs","acacia_stairs","cherry_stairs","dark_oak_stairs","pale_oak_stairs","mangrove_stairs","poplar_stairs","bamboo_stairs","bamboo_mosaic_stairs","lectern","daylight_detector","trapped_chest","note_block","oak_pressure_plate","spruce_pressure_plate","birch_pressure_plate","jungle_pressure_plate","acacia_pressure_plate","cherry_pressure_plate","dark_oak_pressure_plate","pale_oak_pressure_plate","mangrove_pressure_plate","poplar_pressure_plate","bamboo_pressure_plate","oak_trapdoor","spruce_trapdoor","birch_trapdoor","jungle_trapdoor","acacia_trapdoor","cherry_trapdoor","dark_oak_trapdoor","pale_oak_trapdoor","mangrove_trapdoor","poplar_trapdoor","bamboo_trapdoor","oak_fence_gate","spruce_fence_gate","birch_fence_gate","jungle_fence_gate","acacia_fence_gate","cherry_fence_gate","dark_oak_fence_gate","pale_oak_fence_gate","mangrove_fence_gate","poplar_fence_gate","bamboo_fence_gate","bow","fishing_rod","white_banner","orange_banner","magenta_banner","light_blue_banner","yellow_banner","lime_banner","pink_banner","gray_banner","light_gray_banner","cyan_banner","purple_banner","blue_banner","brown_banner","green_banner","red_banner","black_banner","crossbow","loom","composter","barrel","cartography_table","fletching_table","smithing_table"]],[50,2,null,["oak_sapling","spruce_sapling","birch_sapling","jungle_sapling","acacia_sapling","cherry_sapling","dark_oak_sapling","pale_oak_sapling","mangrove_propagule","poplar_sapling","azalea","flowering_azalea","dead_bush","short_dry_grass","tall_dry_grass","white_wool","orange_wool","magenta_wool","light_blue_wool","yellow_wool","lime_wool","pink_wool","gray_wool","light_gray_wool","cyan_wool","purple_wool","blue_wool","brown_wool","green_wool","red_wool","black_wool","white_wool_stairs","orange_wool_stairs","magenta_wool_stairs","light_blue_wool_stairs","yellow_wool_stairs","lime_wool_stairs","pink_wool_stairs","gray_wool_stairs","light_gray_wool_stairs","cyan_wool_stairs","purple_wool_stairs","blue_wool_stairs","brown_wool_stairs","green_wool_stairs","red_wool_stairs","black_wool_stairs","leaf_litter","oak_button","spruce_button","birch_button","jungle_button","acacia_button","cherry_button","dark_oak_button","pale_oak_button","mangrove_button","poplar_button","bamboo_button","bowl","stick"]],[8000,2,null,["coal_block"]],[25,2,null,["white_wool_slab","orange_wool_slab","magenta_wool_slab","light_blue_wool_slab","yellow_wool_slab","lime_wool_slab","pink_wool_slab","gray_wool_slab","light_gray_wool_slab","cyan_wool_slab","purple_wool_slab","blue_wool_slab","brown_wool_slab","green_wool_slab","red_wool_slab","black_wool_slab","bamboo","scaffolding","white_cushion","orange_cushion","magenta_cushion","light_blue_cushion","yellow_cushion","lime_cushion","pink_cushion","gray_cushion","light_gray_cushion","cyan_cushion","purple_cushion","blue_cushion","brown_cushion","green_cushion","red_cushion","black_cushion"]],[75,2,null,["oak_slab","spruce_slab","birch_slab","jungle_slab","acacia_slab","cherry_slab","dark_oak_slab","pale_oak_slab","mangrove_slab","poplar_slab","bamboo_slab","bamboo_mosaic_slab"]],[33,2,null,["white_carpet","orange_carpet","magenta_carpet","light_blue_carpet","yellow_carpet","lime_carpet","pink_carpet","gray_carpet","light_gray_carpet","cyan_carpet","purple_carpet","blue_carpet","brown_carpet","green_carpet","red_carpet","black_carpet"]],[100,2,null,["oak_door","spruce_door","birch_door","jungle_door","acacia_door","cherry_door","dark_oak_door","pale_oak_door","mangrove_door","poplar_door","bamboo_door","wooden_sword","wooden_shovel","wooden_pickaxe","wooden_axe","wooden_hoe","oak_sign","spruce_sign","birch_sign","jungle_sign","acacia_sign","cherry_sign","dark_oak_sign","pale_oak_sign","mangrove_sign","poplar_sign","bamboo_sign","wooden_spear"]],[600,2,null,["oak_boat","oak_chest_boat","spruce_boat","spruce_chest_boat","birch_boat","birch_chest_boat","jungle_boat","jungle_chest_boat","acacia_boat","acacia_chest_boat","cherry_boat","cherry_chest_boat","dark_oak_boat","dark_oak_chest_boat","pale_oak_boat","pale_oak_chest_boat","mangrove_boat","mangrove_chest_boat","poplar_boat","poplar_chest_boat","bamboo_raft","bamboo_chest_raft"]],[800,2,null,["coal","charcoal"]],[400,2,null,["oak_hanging_sign","spruce_hanging_sign","birch_hanging_sign","jungle_hanging_sign","acacia_hanging_sign","cherry_hanging_sign","dark_oak_hanging_sign","pale_oak_hanging_sign","mangrove_hanging_sign","poplar_hanging_sign","bamboo_hanging_sign"]],[10000,2,"bucket",["lava_bucket"]],[2000,2,null,["dried_kelp_block"]],[1200,2,null,["blaze_rod"]]],"smoker":[[150,2,null,["oak_planks","spruce_planks","birch_planks","jungle_planks","acacia_planks","cherry_planks","dark_oak_planks","pale_oak_planks","mangrove_planks","poplar_planks","bamboo_planks","bamboo_mosaic","oak_log","spruce_log","birch_log","jungle_log","acacia_log","cherry_log","pale_oak_log","dark_oak_log","mangrove_log","poplar_log","mangrove_roots","bamboo_block","stripped_oak_log","stripped_spruce_log","stripped_birch_log","stripped_jungle_log","stripped_acacia_log","stripped_cherry_log","stripped_dark_oak_log","stripped_pale_oak_log","stripped_mangrove_log","stripped_poplar_log","stripped_oak_wood","stripped_spruce_wood","stripped_birch_wood","stripped_jungle_wood","stripped_acacia_wood","stripped_cherry_wood","stripped_dark_oak_wood","stripped_pale_oak_wood","stripped_mangrove_wood","stripped_poplar_wood","stripped_bamboo_block","oak_wood","spruce_wood","birch_wood","jungle_wood","acacia_wood","cherry_wood","pale_oak_wood","dark_oak_wood","mangrove_wood","poplar_wood","acacia_shelf","bamboo_shelf","birch_shelf","cherry_shelf","dark_oak_shelf","jungle_shelf","mangrove_shelf","poplar_shelf","oak_shelf","pale_oak_shelf","spruce_shelf","bookshelf","chiseled_bookshelf","chest","crafting_table","ladder","jukebox","oak_fence","spruce_fence","birch_fence","jungle_fence","acacia_fence","cherry_fence","dark_oak_fence","pale_oak_fence","mangrove_fence","poplar_fence","bamboo_fence","oak_stairs","spruce_stairs","birch_stairs","jungle_stairs","acacia_stairs","cherry_stairs","dark_oak_stairs","pale_oak_stairs","mangrove_stairs","poplar_stairs","bamboo_stairs","bamboo_mosaic_stairs","lectern","daylight_detector","trapped_chest","note_block","oak_pressure_plate","spruce_pressure_plate","birch_pressure_plate","jungle_pressure_plate","acacia_pressure_plate","cherry_pressure_plate","dark_oak_pressure_plate","pale_oak_pressure_plate","mangrove_pressure_plate","poplar_pressure_plate","bamboo_pressure_plate","oak_trapdoor","spruce_trapdoor","birch_trapdoor","jungle_trapdoor","acacia_trapdoor","cherry_trapdoor","dark_oak_trapdoor","pale_oak_trapdoor","mangrove_trapdoor","poplar_trapdoor","bamboo_trapdoor","oak_fence_gate","spruce_fence_gate","birch_fence_gate","jungle_fence_gate","acacia_fence_gate","cherry_fence_gate","dark_oak_fence_gate","pale_oak_fence_gate","mangrove_fence_gate","poplar_fence_gate","bamboo_fence_gate","bow","fishing_rod","white_banner","orange_banner","magenta_banner","light_blue_banner","yellow_banner","lime_banner","pink_banner","gray_banner","light_gray_banner","cyan_banner","purple_banner","blue_banner","brown_banner","green_banner","red_banner","black_banner","crossbow","loom","composter","barrel","cartography_table","fletching_table","smithing_table"]],[50,2,null,["oak_sapling","spruce_sapling","birch_sapling","jungle_sapling","acacia_sapling","cherry_sapling","dark_oak_sapling","pale_oak_sapling","mangrove_propagule","poplar_sapling","azalea","flowering_azalea","dead_bush","short_dry_grass","tall_dry_grass","white_wool","orange_wool","magenta_wool","light_blue_wool","yellow_wool","lime_wool","pink_wool","gray_wool","light_gray_wool","cyan_wool","purple_wool","blue_wool","brown_wool","green_wool","red_wool","black_wool","white_wool_stairs","orange_wool_stairs","magenta_wool_stairs","light_blue_wool_stairs","yellow_wool_stairs","lime_wool_stairs","pink_wool_stairs","gray_wool_stairs","light_gray_wool_stairs","cyan_wool_stairs","purple_wool_stairs","blue_wool_stairs","brown_wool_stairs","green_wool_stairs","red_wool_stairs","black_wool_stairs","leaf_litter","oak_button","spruce_button","birch_button","jungle_button","acacia_button","cherry_button","dark_oak_button","pale_oak_button","mangrove_button","poplar_button","bamboo_button","bowl","stick"]],[8000,2,null,["coal_block"]],[25,2,null,["white_wool_slab","orange_wool_slab","magenta_wool_slab","light_blue_wool_slab","yellow_wool_slab","lime_wool_slab","pink_wool_slab","gray_wool_slab","light_gray_wool_slab","cyan_wool_slab","purple_wool_slab","blue_wool_slab","brown_wool_slab","green_wool_slab","red_wool_slab","black_wool_slab","bamboo","scaffolding","white_cushion","orange_cushion","magenta_cushion","light_blue_cushion","yellow_cushion","lime_cushion","pink_cushion","gray_cushion","light_gray_cushion","cyan_cushion","purple_cushion","blue_cushion","brown_cushion","green_cushion","red_cushion","black_cushion"]],[75,2,null,["oak_slab","spruce_slab","birch_slab","jungle_slab","acacia_slab","cherry_slab","dark_oak_slab","pale_oak_slab","mangrove_slab","poplar_slab","bamboo_slab","bamboo_mosaic_slab"]],[33,2,null,["white_carpet","orange_carpet","magenta_carpet","light_blue_carpet","yellow_carpet","lime_carpet","pink_carpet","gray_carpet","light_gray_carpet","cyan_carpet","purple_carpet","blue_carpet","brown_carpet","green_carpet","red_carpet","black_carpet"]],[100,2,null,["oak_door","spruce_door","birch_door","jungle_door","acacia_door","cherry_door","dark_oak_door","pale_oak_door","mangrove_door","poplar_door","bamboo_door","wooden_sword","wooden_shovel","wooden_pickaxe","wooden_axe","wooden_hoe","oak_sign","spruce_sign","birch_sign","jungle_sign","acacia_sign","cherry_sign","dark_oak_sign","pale_oak_sign","mangrove_sign","poplar_sign","bamboo_sign","wooden_spear"]],[600,2,null,["oak_boat","oak_chest_boat","spruce_boat","spruce_chest_boat","birch_boat","birch_chest_boat","jungle_boat","jungle_chest_boat","acacia_boat","acacia_chest_boat","cherry_boat","cherry_chest_boat","dark_oak_boat","dark_oak_chest_boat","pale_oak_boat","pale_oak_chest_boat","mangrove_boat","mangrove_chest_boat","poplar_boat","poplar_chest_boat","bamboo_raft","bamboo_chest_raft"]],[800,2,null,["coal","charcoal"]],[400,2,null,["oak_hanging_sign","spruce_hanging_sign","birch_hanging_sign","jungle_hanging_sign","acacia_hanging_sign","cherry_hanging_sign","dark_oak_hanging_sign","pale_oak_hanging_sign","mangrove_hanging_sign","poplar_hanging_sign","bamboo_hanging_sign"]],[10000,2,"bucket",["lava_bucket"]],[2000,2,null,["dried_kelp_block"]],[1200,2,null,["blaze_rod"]]]}},"blocks":[["air void_air cave_air",{"f":0}],["stone granite polished_granite diorite polished_diorite andesite polished_andesite cobblestone gold_ore deepslate_gold_ore iron_ore deepslate_iron_ore coal_ore deepslate_coal_ore nether_gold_ore lapis_ore deepslate_lapis_ore sandstone chiseled_sandstone cut_sandstone bricks mossy_cobblestone diamond_ore deepslate_diamond_ore netherrack stone_bricks mossy_stone_bricks cracked_stone_bricks chiseled_stone_bricks mud_bricks resin_block resin_bricks chiseled_resin_bricks nether_bricks end_stone emerald_ore deepslate_emerald_ore nether_quartz_ore quartz_block chiseled_quartz_block white_terracotta orange_terracotta magenta_terracotta light_blue_terracotta yellow_terracotta lime_terracotta pink_terracotta gray_terracotta light_gray_terracotta cyan_terracotta purple_terracotta blue_terracotta brown_terracotta green_terracotta red_terracotta black_terracotta prismarine prismarine_bricks dark_prismarine terracotta coal_block red_sandstone chiseled_red_sandstone cut_red_sandstone smooth_stone smooth_sandstone smooth_quartz smooth_red_sandstone purpur_block end_stone_bricks magma_block red_nether_bricks white_concrete orange_concrete magenta_concrete light_blue_concrete yellow_concrete lime_concrete pink_concrete gray_concrete light_gray_concrete cyan_concrete purple_concrete blue_concrete brown_concrete green_concrete red_concrete black_concrete dead_tube_coral_block dead_brain_coral_block dead_bubble_coral_block dead_fire_coral_block dead_horn_coral_block tube_coral_block brain_coral_block bubble_coral_block fire_coral_block horn_coral_block warped_nylium crimson_nylium blackstone polished_blackstone polished_blackstone_bricks cracked_polished_blackstone_bricks chiseled_polished_blackstone gilded_blackstone chiseled_nether_bricks cracked_nether_bricks quartz_bricks tuff polished_tuff chiseled_tuff tuff_bricks chiseled_tuff_bricks sulfur polished_sulfur sulfur_bricks chiseled_sulfur cinnabar polished_cinnabar cinnabar_bricks chiseled_cinnabar calcite polished_calcite polished_calcite_bricks copper_ore deepslate_copper_ore dripstone_block cobbled_deepslate polished_deepslate deepslate_tiles deepslate_bricks chiseled_deepslate cracked_deepslate_bricks cracked_deepslate_tiles smooth_basalt raw_iron_block raw_copper_block raw_gold_block",{"f":1}],["grass_block podzol mycelium",{"p":{"snowy":["true","false"]},"d":["false"],"f":2}],["dirt coarse_dirt sponge wet_sponge lapis_block diamond_block snow_block snow_bricks soul_soil packed_mud nether_wart_block dried_kelp_block warped_wart_block shroomlight honeycomb_block netherite_block ancient_debris amethyst_block chiseled_soulshale rooted_dirt",{"f":2}],["oak_planks spruce_planks birch_planks jungle_planks acacia_planks cherry_planks dark_oak_planks pale_oak_planks mangrove_planks poplar_planks bamboo_planks bamboo_mosaic bookshelf crafting_table cartography_table fletching_table smithing_table crimson_planks warped_planks",{"f":3}],["pale_oak_wood oak_log spruce_log birch_log jungle_log acacia_log cherry_log dark_oak_log pale_oak_log mangrove_log poplar_log bamboo_block stripped_spruce_log stripped_birch_log stripped_jungle_log stripped_acacia_log stripped_cherry_log stripped_dark_oak_log stripped_pale_oak_log stripped_oak_log stripped_mangrove_log stripped_poplar_log stripped_bamboo_block oak_wood spruce_wood birch_wood jungle_wood acacia_wood cherry_wood dark_oak_wood mangrove_wood poplar_wood stripped_oak_wood stripped_spruce_wood stripped_birch_wood stripped_jungle_wood stripped_acacia_wood stripped_cherry_wood stripped_dark_oak_wood stripped_pale_oak_wood stripped_mangrove_wood stripped_poplar_wood warped_stem stripped_warped_stem warped_hyphae stripped_warped_hyphae crimson_stem stripped_crimson_stem crimson_hyphae stripped_crimson_hyphae",{"p":{"axis":["x","y","z"]},"d":["y"],"f":3}],["oak_sapling spruce_sapling birch_sapling jungle_sapling acacia_sapling cherry_sapling dark_oak_sapling pale_oak_sapling poplar_sapling",{"p":{"stage":["0","1"]},"d":["0"],"f":4}],["mangrove_propagule",{"p":{"age":["0","1","2","3","4"],"hanging":["true","false"],"stage":["0","1"],"waterlogged":["true","false"]},"d":["0","false","0","false"],"by":["age","waterlogged"],"f":[5,6,5,6,5,6,5,6,7,4]}],["bedrock",{"f":8}],["water lava",{"p":{"level":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["0"],"f":9}],["sand red_sand gravel white_concrete_powder orange_concrete_powder magenta_concrete_powder light_blue_concrete_powder yellow_concrete_powder lime_concrete_powder pink_concrete_powder gray_concrete_powder light_gray_concrete_powder cyan_concrete_powder purple_concrete_powder blue_concrete_powder brown_concrete_powder green_concrete_powder red_concrete_powder black_concrete_powder",{"f":10}],["suspicious_sand suspicious_gravel",{"p":{"dusted":["0","1","2","3"]},"d":["0"],"f":11}],["mangrove_roots",{"p":{"waterlogged":["true","false"]},"d":["false"],"by":["waterlogged"],"f":[12,13]}],["muddy_mangrove_roots ochre_froglight verdant_froglight pearlescent_froglight",{"p":{"axis":["x","y","z"]},"d":["y"],"f":2}],["oak_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,15,14,15,14,16,14,15,14,15,14,15,17,15,14,15,14,15,14,15,17,15,14,15]}],["spruce_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,17,15,14,15]}],["birch_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,16,18,15,14,15,14,15,14,15,14,15,14,16,17,15,14,15,14,15,14,15,14,15]}],["jungle_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["waterlogged"],"f":[14,15]}],["acacia_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,17,15,14,15,14,15,14,15,14,15,14,15]}],["cherry_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[17,15,14,15,14,15,14,15,17,15,17,15,14,15,14,15,14,15,14,15,14,15,14,15,17,16,14,15]}],["dark_oak_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,16,14,15,14,16,14,15,14,15,14,15,14,16,14,15,14,16,14,15,14,15,14,16]}],["pale_oak_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,15,14,16,17,15,14,15,14,15,17,15,14,15,17,16,14,15,14,15,17,15,14,19]}],["mangrove_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[17,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,16,14,15,14,15]}],["red_poplar_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,16,14,15,14,15,14,15,14,15,14,15,14,15,14,16,14,15,14,15,14,16,17,15,14,16,14,15]}],["orange_poplar_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,16,14,15,14,15,14,15,14,15,14,15,17,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15]}],["yellow_poplar_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,17,15,14,15,17,15,14,15,14,16,14,16,17,15,14,16,17,15,14,15,14,16,14,15,14,15]}],["azalea_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15,17,16,14,15,14,15,14,15,14,15]}],["flowering_azalea_leaves",{"p":{"distance":["1","2","3","4","5","6","7"],"persistent":["true","false"],"waterlogged":["true","false"]},"d":["7","false","false"],"by":["distance","persistent","waterlogged"],"f":[17,16,14,16,14,15,14,15,14,16,14,15,14,15,14,15,14,16,14,15,14,15,14,15,14,15,14,15]}],["glass white_stained_glass orange_stained_glass magenta_stained_glass light_blue_stained_glass yellow_stained_glass lime_stained_glass pink_stained_glass gray_stained_glass light_gray_stained_glass cyan_stained_glass purple_stained_glass blue_stained_glass brown_stained_glass green_stained_glass red_stained_glass black_stained_glass",{"f":20}],["dispenser dropper",{"p":{"facing":["north","east","south","west","up","down"],"triggered":["true","false"]},"d":["north","false"],"f":21}],["note_block",{"p":{"instrument":["harp","basedrum","snare","hat","bass","flute","bell","guitar","chime","xylophone","iron_xylophone","cow_bell","didgeridoo","bit","banjo","pling","trumpet","trumpet_exposed","trumpet_oxidized","trumpet_weathered","zombie","skeleton","creeper","dragon","wither_skeleton","piglin","custom_head"],"note":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24"],"powered":["true","false"]},"d":["harp","0","false"],"f":3}],["white_bed orange_bed magenta_bed light_blue_bed yellow_bed lime_bed pink_bed gray_bed light_gray_bed cyan_bed purple_bed blue_bed brown_bed green_bed red_bed black_bed",{"p":{"facing":["north","south","west","east"],"occupied":["true","false"],"part":["head","foot"]},"d":["north","false","foot"],"by":["facing","part"],"f":[22,23,24,25,26,27,28,29]}],["straw_bed",{"p":{"facing":["north","south","west","east"],"occupied":["true","false"],"part":["head","foot"]},"d":["north","false","foot"],"by":["facing","part"],"f":[30,31,32,31,33,31,34,31]}],["powered_rail activator_rail",{"p":{"powered":["true","false"],"shape":["north_south","east_west","ascending_east","ascending_west","ascending_north","ascending_south"],"waterlogged":["true","false"]},"d":["false","north_south","false"],"by":["waterlogged"],"f":[35,36]}],["detector_rail",{"p":{"powered":["true","false"],"shape":["north_south","east_west","ascending_east","ascending_west","ascending_north","ascending_south"],"waterlogged":["true","false"]},"d":["false","north_south","false"],"by":["waterlogged"],"f":[37,38]}],["sticky_piston piston",{"p":{"extended":["true","false"],"facing":["north","east","south","west","up","down"]},"d":["false","north"],"by":["extended","facing"],"f":[39,40,41,42,43,44,45,45,45,45,45,45]}],["cobweb bamboo_sapling",{"f":46}],["short_grass bush short_dry_grass tall_dry_grass soul_fire structure_void nether_sprouts",{"f":47}],["fern",{"f":48}],["dead_bush red_shrub warped_roots crimson_roots",{"f":49}],["seagrass",{"f":9}],["tall_seagrass",{"p":{"half":["upper","lower"]},"d":["lower"],"f":9}],["piston_head",{"p":{"facing":["north","east","south","west","up","down"],"short":["true","false"],"type":["normal","sticky"]},"d":["north","false","normal"],"by":["facing","short"],"f":[50,51,52,53,54,55,56,57,58,59,60,61]}],["white_wool orange_wool magenta_wool light_blue_wool yellow_wool lime_wool pink_wool gray_wool light_gray_wool cyan_wool purple_wool blue_wool brown_wool green_wool red_wool black_wool",{"f":62}],["white_wool_stairs orange_wool_stairs magenta_wool_stairs light_blue_wool_stairs yellow_wool_stairs lime_wool_stairs pink_wool_stairs gray_wool_stairs light_gray_wool_stairs cyan_wool_stairs purple_wool_stairs blue_wool_stairs brown_wool_stairs green_wool_stairs red_wool_stairs black_wool_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,87,88,65,66,91,92,69,70,105,106,97,98,75,76,101,102,79,80,107,108,67,68,85,86,71,72,89,90,109,110,77,78,95,96,81,82,99,100]}],["white_wool_slab orange_wool_slab magenta_wool_slab light_blue_wool_slab yellow_wool_slab lime_wool_slab pink_wool_slab gray_wool_slab light_gray_wool_slab cyan_wool_slab purple_wool_slab blue_wool_slab brown_wool_slab green_wool_slab red_wool_slab black_wool_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[111,112,113,114,115,62]}],["moving_piston",{"p":{"facing":["north","east","south","west","up","down"],"type":["normal","sticky"]},"d":["north","normal"],"f":116}],["dandelion golden_dandelion torchflower poppy blue_orchid allium azure_bluet red_tulip orange_tulip white_tulip pink_tulip oxeye_daisy cornflower wither_rose lily_of_the_valley brown_mushroom red_mushroom torch cactus_flower soul_torch copper_torch warped_fungus crimson_fungus spore_blossom open_eyeblossom closed_eyeblossom firefly_bush",{"f":4}],["gold_block",{"f":117}],["iron_block",{"f":118}],["tnt",{"p":{"unstable":["true","false"]},"d":["false"],"by":["unstable"],"f":[119,120]}],["chiseled_bookshelf",{"p":{"facing":["north","south","west","east"],"slot_0_occupied":["true","false"],"slot_1_occupied":["true","false"],"slot_2_occupied":["true","false"],"slot_3_occupied":["true","false"],"slot_4_occupied":["true","false"],"slot_5_occupied":["true","false"]},"d":["north","false","false","false","false","false","false"],"f":121}],["acacia_shelf bamboo_shelf birch_shelf cherry_shelf crimson_shelf dark_oak_shelf jungle_shelf mangrove_shelf oak_shelf pale_oak_shelf poplar_shelf spruce_shelf warped_shelf",{"p":{"facing":["north","south","west","east"],"powered":["true","false"],"side_chain":["unconnected","right","center","left"],"waterlogged":["true","false"]},"d":["north","false","unconnected","false"],"by":["facing","waterlogged"],"f":[122,123,124,125,126,127,128,129]}],["obsidian crying_obsidian",{"f":130}],["wall_torch soul_wall_torch copper_wall_torch attached_pumpkin_stem attached_melon_stem",{"p":{"facing":["north","south","west","east"]},"d":["north"],"f":4}],["fire",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"west":["true","false"]},"d":["0","false","false","false","false","false"],"f":47}],["spawner",{"f":131}],["creaking_heart",{"p":{"axis":["x","y","z"],"creaking_heart_state":["uprooted","dormant","awake"],"natural":["true","false"]},"d":["y","uprooted","false"],"f":21}],["oak_stairs spruce_stairs birch_stairs jungle_stairs acacia_stairs cherry_stairs dark_oak_stairs pale_oak_stairs mangrove_stairs poplar_stairs bamboo_stairs bamboo_mosaic_stairs crimson_stairs warped_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,156,157,134,135,160,161,138,139,174,175,166,167,144,145,170,171,148,149,176,177,136,137,154,155,140,141,158,159,178,179,146,147,164,165,150,151,168,169]}],["chest",{"p":{"facing":["north","south","west","east"],"type":["single","left","right"],"waterlogged":["true","false"]},"d":["north","single","false"],"by":["facing","type","waterlogged"],"f":[180,181,182,183,184,185,180,181,184,185,182,183,180,181,186,187,188,189,180,181,188,189,186,187]}],["redstone_wire",{"p":{"east":["up","side","none"],"north":["up","side","none"],"power":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"south":["up","side","none"],"west":["up","side","none"]},"d":["none","none","0","none","none"],"f":190}],["wheat carrots potatoes",{"p":{"age":["0","1","2","3","4","5","6","7"]},"d":["0"],"by":["age"],"f":[4,4,4,4,4,4,4,191]}],["farmland",{"p":{"moisture":["0","1","2","3","4","5","6","7"]},"d":["0"],"f":192}],["furnace smoker blast_furnace",{"p":{"facing":["north","south","west","east"],"lit":["true","false"]},"d":["north","false"],"f":21}],["oak_sign spruce_sign birch_sign acacia_sign cherry_sign jungle_sign dark_oak_sign pale_oak_sign mangrove_sign poplar_sign bamboo_sign crimson_sign warped_sign",{"p":{"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"waterlogged":["true","false"]},"d":["8","false"],"by":["waterlogged"],"f":[193,194]}],["oak_door spruce_door birch_door jungle_door acacia_door cherry_door dark_oak_door pale_oak_door mangrove_door poplar_door bamboo_door crimson_door warped_door",{"p":{"facing":["north","south","west","east"],"half":["upper","lower"],"hinge":["left","right"],"open":["true","false"],"powered":["true","false"]},"d":["north","lower","left","false","false"],"by":["facing","half","hinge","open"],"f":[195,196,197,196,198,199,200,199,197,201,195,201,200,202,198,202,196,197,201,197,199,200,202,200,201,195,196,195,202,198,199,198]}],["ladder",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","false"],"by":["facing","waterlogged"],"f":[203,204,205,206,207,208,209,210]}],["rail",{"p":{"shape":["north_south","east_west","ascending_east","ascending_west","ascending_north","ascending_south","south_east","south_west","north_west","north_east"],"waterlogged":["true","false"]},"d":["north_south","false"],"by":["waterlogged"],"f":[35,36]}],["cobblestone_stairs brick_stairs stone_brick_stairs mud_brick_stairs resin_brick_stairs nether_brick_stairs sandstone_stairs quartz_stairs prismarine_stairs prismarine_brick_stairs dark_prismarine_stairs red_sandstone_stairs purpur_stairs white_concrete_stairs orange_concrete_stairs magenta_concrete_stairs light_blue_concrete_stairs yellow_concrete_stairs lime_concrete_stairs pink_concrete_stairs gray_concrete_stairs light_gray_concrete_stairs cyan_concrete_stairs purple_concrete_stairs blue_concrete_stairs brown_concrete_stairs green_concrete_stairs red_concrete_stairs black_concrete_stairs polished_granite_stairs smooth_red_sandstone_stairs mossy_stone_brick_stairs polished_diorite_stairs mossy_cobblestone_stairs end_stone_brick_stairs stone_stairs smooth_sandstone_stairs smooth_quartz_stairs granite_stairs andesite_stairs red_nether_brick_stairs polished_andesite_stairs diorite_stairs blackstone_stairs polished_blackstone_brick_stairs polished_blackstone_stairs tuff_stairs polished_tuff_stairs tuff_brick_stairs sulfur_stairs polished_sulfur_stairs sulfur_brick_stairs cinnabar_stairs polished_cinnabar_stairs cinnabar_brick_stairs calcite_stairs polished_calcite_stairs polished_calcite_brick_stairs cobbled_deepslate_stairs polished_deepslate_stairs deepslate_tile_stairs deepslate_brick_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,235,236,213,214,239,240,217,218,253,254,245,246,223,224,249,250,227,228,255,256,215,216,233,234,219,220,237,238,257,258,225,226,243,244,229,230,247,248]}],["oak_wall_sign spruce_wall_sign birch_wall_sign acacia_wall_sign cherry_wall_sign jungle_wall_sign dark_oak_wall_sign pale_oak_wall_sign mangrove_wall_sign poplar_wall_sign bamboo_wall_sign crimson_wall_sign warped_wall_sign",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","false"],"by":["waterlogged"],"f":[193,194]}],["oak_hanging_sign spruce_hanging_sign birch_hanging_sign acacia_hanging_sign cherry_hanging_sign jungle_hanging_sign dark_oak_hanging_sign pale_oak_hanging_sign crimson_hanging_sign warped_hanging_sign mangrove_hanging_sign poplar_hanging_sign bamboo_hanging_sign",{"p":{"attached":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"waterlogged":["true","false"]},"d":["false","8","false"],"by":["rotation","waterlogged"],"f":[259,260,261,262,261,262,261,262,259,260,261,262,261,262,261,262,259,260,261,262,261,262,261,262,259,260,261,262,261,262,261,262]}],["oak_wall_hanging_sign spruce_wall_hanging_sign birch_wall_hanging_sign acacia_wall_hanging_sign cherry_wall_hanging_sign jungle_wall_hanging_sign dark_oak_wall_hanging_sign pale_oak_wall_hanging_sign mangrove_wall_hanging_sign poplar_wall_hanging_sign crimson_wall_hanging_sign warped_wall_hanging_sign bamboo_wall_hanging_sign",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","false"],"by":["facing","waterlogged"],"f":[263,264,263,264,265,266,265,266]}],["lever stone_button oak_button spruce_button birch_button jungle_button acacia_button cherry_button dark_oak_button pale_oak_button mangrove_button poplar_button bamboo_button crimson_button warped_button polished_blackstone_button",{"p":{"face":["floor","wall","ceiling"],"facing":["north","south","west","east"],"powered":["true","false"]},"d":["wall","north","false"],"f":190}],["stone_pressure_plate polished_blackstone_pressure_plate",{"p":{"powered":["true","false"]},"d":["false"],"f":267}],["iron_door copper_door exposed_copper_door weathered_copper_door oxidized_copper_door waxed_copper_door waxed_exposed_copper_door waxed_weathered_copper_door waxed_oxidized_copper_door",{"p":{"facing":["north","south","west","east"],"half":["upper","lower"],"hinge":["left","right"],"open":["true","false"],"powered":["true","false"]},"d":["north","lower","left","false","false"],"by":["facing","half","hinge","open"],"f":[268,269,270,269,271,272,273,272,270,274,268,274,273,275,271,275,269,270,274,270,272,273,275,273,274,268,269,268,275,271,272,271]}],["oak_pressure_plate spruce_pressure_plate birch_pressure_plate jungle_pressure_plate acacia_pressure_plate cherry_pressure_plate dark_oak_pressure_plate pale_oak_pressure_plate mangrove_pressure_plate poplar_pressure_plate bamboo_pressure_plate crimson_pressure_plate warped_pressure_plate",{"p":{"powered":["true","false"]},"d":["false"],"f":276}],["redstone_ore deepslate_redstone_ore",{"p":{"lit":["true","false"]},"d":["false"],"f":1}],["redstone_torch",{"p":{"lit":["true","false"]},"d":["true"],"f":190}],["redstone_wall_torch",{"p":{"facing":["north","south","west","east"],"lit":["true","false"]},"d":["north","true"],"f":190}],["snow",{"p":{"layers":["1","2","3","4","5","6","7","8"]},"d":["1"],"by":["layers"],"f":[277,278,279,280,281,282,283,284]}],["ice",{"f":285}],["snow_brick_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[286,287,288,289,290,2]}],["snow_brick_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[291,292,293,294,295,296,297,298,299,300,301,302,303,304,305,306,307,308,309,310,311,312,313,314,315,316,317,318,319,320,321,322,323,324,325,326,327,328,329,330,331,332,315,316,293,294,319,320,297,298,333,334,325,326,303,304,329,330,307,308,335,336,295,296,313,314,299,300,317,318,337,338,305,306,323,324,309,310,327,328]}],["snow_brick_wall",{"p":{"east":["none","low","tall"],"north":["none","low","tall"],"south":["none","low","tall"],"up":["true","false"],"waterlogged":["true","false"],"west":["none","low","tall"]},"d":["none","none","none","true","false","none"],"by":["east","north","south","up","waterlogged","west"],"f":[339,340,340,341,342,342,343,344,344,345,346,346,347,348,348,349,350,350,351,352,352,353,354,354,347,348,348,349,350,350,351,352,352,353,354,354,355,356,356,357,358,358,359,360,360,361,362,362,363,364,364,365,366,366,367,368,368,369,370,370,363,364,364,365,366,366,367,368,368,369,370,370,355,356,356,357,358,358,359,360,360,361,362,362,363,364,364,365,366,366,367,368,368,369,370,370,363,364,364,365,366,366,367,368,368,369,370,370,371,372,372,373,374,374,375,376,376,377,378,378,379,380,380,381,382,382,383,384,384,385,386,386,379,380,380,381,382,382,383,384,384,385,386,386,387,388,388,389,390,390,391,392,392,393,394,394,395,396,396,397,398,398,399,400,400,401,402,402,395,396,396,397,398,398,399,400,400,401,402,402,387,388,388,389,390,390,391,392,392,393,394,394,395,396,396,397,398,398,399,400,400,401,402,402,395,396,396,397,398,398,399,400,400,401,402,402,371,372,372,373,374,374,375,376,376,377,378,378,379,380,380,381,382,382,383,384,384,385,386,386,379,380,380,381,382,382,383,384,384,385,386,386,387,388,388,389,390,390,391,392,392,393,394,394,395,396,396,397,398,398,399,400,400,401,402,402,395,396,396,397,398,398,399,400,400,401,402,402,387,388,388,389,390,390,391,392,392,393,394,394,395,396,396,397,398,398,399,400,400,401,402,402,395,396,396,397,398,398,399,400,400,401,402,402]}],["cactus",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["0"],"f":403}],["clay",{"f":404}],["sugar_cane",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["0"],"f":4}],["jukebox",{"p":{"has_record":["true","false"],"playlist_mode":["true","false"]},"d":["false","false"],"f":405}],["oak_fence spruce_fence birch_fence jungle_fence acacia_fence cherry_fence dark_oak_fence pale_oak_fence mangrove_fence poplar_fence bamboo_fence crimson_fence warped_fence",{"p":{"east":["true","false"],"north":["true","false"],"south":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false"],"by":["east","north","south","waterlogged","west"],"f":[406,407,408,409,410,411,412,413,414,415,416,417,418,419,420,421,422,423,424,425,426,427,428,429,430,431,432,433,434,435,436,437]}],["soul_sand",{"f":438}],["basalt polished_basalt quartz_pillar purpur_pillar calcite_pillar deepslate",{"p":{"axis":["x","y","z"]},"d":["y"],"f":1}],["glowstone",{"f":439}],["nether_portal",{"p":{"axis":["x","z"]},"d":["x"],"f":440}],["carved_pumpkin jack_o_lantern",{"p":{"facing":["north","south","west","east"]},"d":["north"],"f":441}],["cake",{"p":{"bites":["0","1","2","3","4","5","6"]},"d":["0"],"by":["bites"],"f":[442,443,444,445,446,447,448]}],["repeater",{"p":{"delay":["1","2","3","4"],"facing":["north","south","west","east"],"locked":["true","false"],"powered":["true","false"]},"d":["1","north","false","false"],"f":449}],["oak_trapdoor spruce_trapdoor birch_trapdoor jungle_trapdoor acacia_trapdoor cherry_trapdoor dark_oak_trapdoor pale_oak_trapdoor mangrove_trapdoor poplar_trapdoor bamboo_trapdoor crimson_trapdoor warped_trapdoor",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"open":["true","false"],"powered":["true","false"],"waterlogged":["true","false"]},"d":["north","bottom","false","false","false"],"by":["facing","half","open","waterlogged"],"f":[450,451,452,453,450,451,454,455,456,457,452,453,456,457,454,455,458,459,452,453,458,459,454,455,460,461,452,453,460,461,454,455]}],["infested_stone infested_cobblestone infested_stone_bricks infested_mossy_stone_bricks infested_cracked_stone_bricks infested_chiseled_stone_bricks blue_ice sculk",{"f":462}],["brown_mushroom_block red_mushroom_block",{"p":{"down":["true","false"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"west":["true","false"]},"d":["true","true","true","true","true","true"],"f":3}],["mushroom_stem",{"p":{"down":["true","false"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"west":["true","false"]},"d":["true","true","true","true","true","true"],"f":463}],["iron_bars copper_bars exposed_copper_bars weathered_copper_bars oxidized_copper_bars waxed_copper_bars waxed_exposed_copper_bars waxed_weathered_copper_bars waxed_oxidized_copper_bars",{"p":{"east":["true","false"],"north":["true","false"],"south":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false"],"by":["east","north","south","waterlogged","west"],"f":[464,465,466,467,468,469,470,471,472,473,474,475,476,477,478,479,480,481,482,483,484,485,486,487,488,489,490,491,492,493,494,495]}],["iron_chain copper_chain exposed_copper_chain weathered_copper_chain oxidized_copper_chain waxed_copper_chain waxed_exposed_copper_chain waxed_weathered_copper_chain waxed_oxidized_copper_chain",{"p":{"axis":["x","y","z"],"waterlogged":["true","false"]},"d":["y","false"],"by":["axis","waterlogged"],"f":[496,497,498,499,500,501]}],["glass_pane white_stained_glass_pane orange_stained_glass_pane magenta_stained_glass_pane light_blue_stained_glass_pane yellow_stained_glass_pane lime_stained_glass_pane pink_stained_glass_pane gray_stained_glass_pane light_gray_stained_glass_pane cyan_stained_glass_pane purple_stained_glass_pane blue_stained_glass_pane brown_stained_glass_pane green_stained_glass_pane red_stained_glass_pane black_stained_glass_pane",{"p":{"east":["true","false"],"north":["true","false"],"south":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false"],"by":["east","north","south","waterlogged","west"],"f":[502,503,504,505,506,507,508,509,510,511,512,513,514,515,516,517,518,519,520,521,522,523,524,525,526,527,528,529,530,531,532,533]}],["pumpkin",{"f":534}],["melon moss_block pale_moss_block",{"f":441}],["pumpkin_stem melon_stem",{"p":{"age":["0","1","2","3","4","5","6","7"]},"d":["0"],"f":4}],["vine",{"p":{"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false"],"f":47}],["glow_lichen",{"p":{"down":["true","false"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false","false","false"],"by":["waterlogged"],"f":[9,47]}],["resin_clump",{"p":{"down":["true","false"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false","false","false"],"by":["waterlogged"],"f":[535,49]}],["oak_fence_gate spruce_fence_gate birch_fence_gate jungle_fence_gate acacia_fence_gate cherry_fence_gate dark_oak_fence_gate pale_oak_fence_gate mangrove_fence_gate poplar_fence_gate bamboo_fence_gate crimson_fence_gate warped_fence_gate",{"p":{"facing":["north","south","west","east"],"in_wall":["true","false"],"open":["true","false"],"powered":["true","false"]},"d":["north","false","false","false"],"by":["facing","open"],"f":[536,537,536,537,536,538,536,538]}],["lily_pad",{"f":539}],["resin_brick_slab prismarine_slab prismarine_brick_slab dark_prismarine_slab stone_slab sandstone_slab cut_sandstone_slab petrified_oak_slab cobblestone_slab brick_slab stone_brick_slab mud_brick_slab nether_brick_slab quartz_slab red_sandstone_slab cut_red_sandstone_slab smooth_stone_slab purpur_slab white_concrete_slab orange_concrete_slab magenta_concrete_slab light_blue_concrete_slab yellow_concrete_slab lime_concrete_slab pink_concrete_slab gray_concrete_slab light_gray_concrete_slab cyan_concrete_slab purple_concrete_slab blue_concrete_slab brown_concrete_slab green_concrete_slab red_concrete_slab black_concrete_slab polished_granite_slab smooth_red_sandstone_slab mossy_stone_brick_slab polished_diorite_slab mossy_cobblestone_slab end_stone_brick_slab smooth_sandstone_slab smooth_quartz_slab granite_slab andesite_slab red_nether_brick_slab polished_andesite_slab diorite_slab blackstone_slab polished_blackstone_brick_slab polished_blackstone_slab tuff_slab polished_tuff_slab tuff_brick_slab sulfur_slab polished_sulfur_slab sulfur_brick_slab cinnabar_slab polished_cinnabar_slab cinnabar_brick_slab calcite_slab polished_calcite_slab polished_calcite_brick_slab cobbled_deepslate_slab polished_deepslate_slab deepslate_tile_slab deepslate_brick_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[540,541,542,543,544,1]}],["resin_brick_wall cobblestone_wall mossy_cobblestone_wall brick_wall prismarine_wall red_sandstone_wall mossy_stone_brick_wall granite_wall stone_brick_wall mud_brick_wall nether_brick_wall andesite_wall red_nether_brick_wall sandstone_wall end_stone_brick_wall diorite_wall blackstone_wall polished_blackstone_brick_wall polished_blackstone_wall tuff_wall polished_tuff_wall tuff_brick_wall sulfur_wall polished_sulfur_wall sulfur_brick_wall cinnabar_wall polished_cinnabar_wall cinnabar_brick_wall calcite_wall polished_calcite_wall polished_calcite_brick_wall cobbled_deepslate_wall polished_deepslate_wall deepslate_tile_wall deepslate_brick_wall",{"p":{"east":["none","low","tall"],"north":["none","low","tall"],"south":["none","low","tall"],"up":["true","false"],"waterlogged":["true","false"],"west":["none","low","tall"]},"d":["none","none","none","true","false","none"],"by":["east","north","south","up","waterlogged","west"],"f":[545,546,546,547,548,548,549,550,550,551,552,552,553,554,554,555,556,556,557,558,558,559,560,560,553,554,554,555,556,556,557,558,558,559,560,560,561,562,562,563,564,564,565,566,566,567,568,568,569,570,570,571,572,572,573,574,574,575,576,576,569,570,570,571,572,572,573,574,574,575,576,576,561,562,562,563,564,564,565,566,566,567,568,568,569,570,570,571,572,572,573,574,574,575,576,576,569,570,570,571,572,572,573,574,574,575,576,576,577,578,578,579,580,580,581,582,582,583,584,584,585,586,586,587,588,588,589,590,590,591,592,592,585,586,586,587,588,588,589,590,590,591,592,592,593,594,594,595,596,596,597,598,598,599,600,600,601,602,602,603,604,604,605,606,606,607,608,608,601,602,602,603,604,604,605,606,606,607,608,608,593,594,594,595,596,596,597,598,598,599,600,600,601,602,602,603,604,604,605,606,606,607,608,608,601,602,602,603,604,604,605,606,606,607,608,608,577,578,578,579,580,580,581,582,582,583,584,584,585,586,586,587,588,588,589,590,590,591,592,592,585,586,586,587,588,588,589,590,590,591,592,592,593,594,594,595,596,596,597,598,598,599,600,600,601,602,602,603,604,604,605,606,606,607,608,608,601,602,602,603,604,604,605,606,606,607,608,608,593,594,594,595,596,596,597,598,598,599,600,600,601,602,602,603,604,604,605,606,606,607,608,608,601,602,602,603,604,604,605,606,606,607,608,608]}],["nether_brick_fence",{"p":{"east":["true","false"],"north":["true","false"],"south":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false"],"by":["east","north","south","waterlogged","west"],"f":[609,610,611,612,613,614,615,616,617,618,619,620,621,622,623,624,625,626,627,628,629,630,631,632,633,634,635,636,637,638,639,640]}],["nether_wart",{"p":{"age":["0","1","2","3"]},"d":["0"],"f":4}],["enchanting_table",{"f":641}],["brewing_stand",{"p":{"has_bottle_0":["true","false"],"has_bottle_1":["true","false"],"has_bottle_2":["true","false"]},"d":["false","false","false"],"f":642}],["cauldron lava_cauldron",{"f":643}],["water_cauldron powder_snow_cauldron",{"p":{"level":["1","2","3"]},"d":["1"],"f":643}],["end_portal end_gateway",{"f":644}],["end_portal_frame",{"p":{"eye":["true","false"],"facing":["north","south","west","east"]},"d":["false","north"],"by":["eye"],"f":[645,646]}],["dragon_egg",{"f":647}],["redstone_lamp",{"p":{"lit":["true","false"]},"d":["false"],"f":2}],["cocoa",{"p":{"age":["0","1","2"],"facing":["north","south","west","east"]},"d":["0","north"],"by":["age","facing"],"f":[648,649,650,651,652,653,654,655,656,657,658,659]}],["shelf_mushroom",{"p":{"age":["0","1"],"facing":["north","south","west","east"]},"d":["0","north"],"by":["age","facing"],"f":[660,661,662,663,664,665,666,667]}],["ender_chest",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","false"],"by":["waterlogged"],"f":[668,669]}],["tripwire_hook",{"p":{"attached":["true","false"],"facing":["north","south","west","east"],"powered":["true","false"]},"d":["false","north","false"],"f":190}],["tripwire",{"p":{"attached":["true","false"],"disarmed":["true","false"],"east":["true","false"],"north":["true","false"],"powered":["true","false"],"south":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false","false","false"],"f":4}],["emerald_block",{"f":670}],["command_block repeating_command_block chain_command_block",{"p":{"conditional":["true","false"],"facing":["north","east","south","west","up","down"]},"d":["false","north"],"f":671}],["beacon",{"f":672}],["flower_pot",{"f":673}],["potted_torchflower potted_oak_sapling potted_spruce_sapling potted_birch_sapling potted_jungle_sapling potted_acacia_sapling potted_cherry_sapling potted_dark_oak_sapling potted_pale_oak_sapling potted_poplar_sapling potted_mangrove_propagule potted_fern potted_dandelion potted_golden_dandelion potted_poppy potted_blue_orchid potted_allium potted_azure_bluet potted_red_tulip potted_orange_tulip potted_white_tulip potted_pink_tulip potted_oxeye_daisy potted_cornflower potted_lily_of_the_valley potted_wither_rose potted_red_mushroom potted_brown_mushroom potted_dead_bush potted_cactus potted_bamboo potted_crimson_fungus potted_warped_fungus potted_crimson_roots potted_warped_roots potted_azalea_bush potted_flowering_azalea_bush potted_open_eyeblossom potted_closed_eyeblossom",{"f":674}],["skeleton_skull",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":675}],["skeleton_wall_skull wither_skeleton_wall_skull zombie_wall_head player_wall_head creeper_wall_head dragon_wall_head",{"p":{"facing":["north","south","west","east"],"powered":["true","false"]},"d":["north","false"],"by":["facing"],"f":[676,677,678,679]}],["wither_skeleton_skull",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":680}],["zombie_head",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":681}],["player_head",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":682}],["creeper_head",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":683}],["dragon_head",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":684}],["piglin_head",{"p":{"powered":["true","false"],"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":685}],["piglin_wall_head",{"p":{"facing":["north","south","west","east"],"powered":["true","false"]},"d":["north","false"],"by":["facing"],"f":[686,687,688,689]}],["anvil chipped_anvil damaged_anvil",{"p":{"facing":["north","south","west","east"]},"d":["north"],"by":["facing"],"f":[690,690,691,691]}],["trapped_chest",{"p":{"facing":["north","south","west","east"],"type":["single","left","right"],"waterlogged":["true","false"]},"d":["north","single","false"],"by":["facing","type","waterlogged"],"f":[692,693,694,695,696,697,692,693,696,697,694,695,692,693,698,699,700,701,692,693,700,701,698,699]}],["light_weighted_pressure_plate heavy_weighted_pressure_plate",{"p":{"power":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["0"],"f":702}],["comparator",{"p":{"facing":["north","south","west","east"],"mode":["compare","subtract"],"powered":["true","false"]},"d":["north","compare","false"],"f":703}],["daylight_detector",{"p":{"inverted":["true","false"],"power":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["false","0"],"f":704}],["redstone_block",{"f":705}],["hopper",{"p":{"enabled":["true","false"],"facing":["down","north","south","west","east"]},"d":["true","down"],"by":["facing"],"f":[706,707,708,709,710]}],["slime_block",{"f":711}],["barrier",{"p":{"waterlogged":["true","false"]},"d":["false"],"by":["waterlogged"],"f":[712,713]}],["light",{"p":{"level":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"waterlogged":["true","false"]},"d":["15","false"],"by":["waterlogged"],"f":[714,715]}],["iron_trapdoor copper_trapdoor exposed_copper_trapdoor weathered_copper_trapdoor oxidized_copper_trapdoor waxed_copper_trapdoor waxed_exposed_copper_trapdoor waxed_weathered_copper_trapdoor waxed_oxidized_copper_trapdoor",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"open":["true","false"],"powered":["true","false"],"waterlogged":["true","false"]},"d":["north","bottom","false","false","false"],"by":["facing","half","open","waterlogged"],"f":[716,717,718,719,716,717,720,721,722,723,718,719,722,723,720,721,724,725,718,719,724,725,720,721,726,727,718,719,726,727,720,721]}],["sea_lantern",{"f":728}],["hay_block",{"p":{"axis":["x","y","z"]},"d":["y"],"f":729}],["white_carpet orange_carpet magenta_carpet light_blue_carpet yellow_carpet lime_carpet pink_carpet gray_carpet light_gray_carpet cyan_carpet purple_carpet blue_carpet brown_carpet green_carpet red_carpet black_carpet",{"f":730}],["packed_ice",{"f":731}],["packed_ice_bricks chiseled_packed_ice",{"f":732}],["packed_ice_brick_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[733,734,735,736,737,732]}],["packed_ice_brick_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[738,739,740,741,742,743,744,745,746,747,748,749,750,751,752,753,754,755,756,757,758,759,760,761,762,763,764,765,766,767,768,769,770,771,772,773,774,775,776,777,778,779,762,763,740,741,766,767,744,745,780,781,772,773,750,751,776,777,754,755,782,783,742,743,760,761,746,747,764,765,784,785,752,753,770,771,756,757,774,775]}],["packed_ice_brick_wall",{"p":{"east":["none","low","tall"],"north":["none","low","tall"],"south":["none","low","tall"],"up":["true","false"],"waterlogged":["true","false"],"west":["none","low","tall"]},"d":["none","none","none","true","false","none"],"by":["east","north","south","up","waterlogged","west"],"f":[786,787,787,788,789,789,790,791,791,792,793,793,794,795,795,796,797,797,798,799,799,800,801,801,794,795,795,796,797,797,798,799,799,800,801,801,802,803,803,804,805,805,806,807,807,808,809,809,810,811,811,812,813,813,814,815,815,816,817,817,810,811,811,812,813,813,814,815,815,816,817,817,802,803,803,804,805,805,806,807,807,808,809,809,810,811,811,812,813,813,814,815,815,816,817,817,810,811,811,812,813,813,814,815,815,816,817,817,818,819,819,820,821,821,822,823,823,824,825,825,826,827,827,828,829,829,830,831,831,832,833,833,826,827,827,828,829,829,830,831,831,832,833,833,834,835,835,836,837,837,838,839,839,840,841,841,842,843,843,844,845,845,846,847,847,848,849,849,842,843,843,844,845,845,846,847,847,848,849,849,834,835,835,836,837,837,838,839,839,840,841,841,842,843,843,844,845,845,846,847,847,848,849,849,842,843,843,844,845,845,846,847,847,848,849,849,818,819,819,820,821,821,822,823,823,824,825,825,826,827,827,828,829,829,830,831,831,832,833,833,826,827,827,828,829,829,830,831,831,832,833,833,834,835,835,836,837,837,838,839,839,840,841,841,842,843,843,844,845,845,846,847,847,848,849,849,842,843,843,844,845,845,846,847,847,848,849,849,834,835,835,836,837,837,838,839,839,840,841,841,842,843,843,844,845,845,846,847,847,848,849,849,842,843,843,844,845,845,846,847,847,848,849,849]}],["sunflower lilac rose_bush peony pitcher_plant",{"p":{"half":["upper","lower"]},"d":["lower"],"by":["half"],"f":[6,4]}],["tall_grass large_fern",{"p":{"half":["upper","lower"]},"d":["lower"],"f":47}],["white_banner orange_banner magenta_banner light_blue_banner yellow_banner lime_banner pink_banner gray_banner light_gray_banner cyan_banner purple_banner blue_banner brown_banner green_banner red_banner black_banner",{"p":{"rotation":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["8"],"f":194}],["white_wall_banner orange_wall_banner magenta_wall_banner light_blue_wall_banner yellow_wall_banner lime_wall_banner pink_wall_banner gray_wall_banner light_gray_wall_banner cyan_wall_banner purple_wall_banner blue_wall_banner brown_wall_banner green_wall_banner red_wall_banner black_wall_banner",{"p":{"facing":["north","south","west","east"]},"d":["north"],"f":194}],["oak_slab spruce_slab birch_slab jungle_slab acacia_slab cherry_slab dark_oak_slab pale_oak_slab mangrove_slab poplar_slab bamboo_slab bamboo_mosaic_slab crimson_slab warped_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[850,851,852,853,854,3]}],["end_rod",{"p":{"facing":["north","east","south","west","up","down"]},"d":["up"],"by":["facing"],"f":[855,856,855,856,857,857]}],["chorus_plant",{"p":{"down":["true","false"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false","false"],"by":["down","east","north","south","up","west"],"f":[858,859,860,861,862,863,864,865,866,867,868,869,870,871,872,873,874,875,876,877,878,879,880,881,882,883,884,885,886,887,888,889,890,891,892,893,894,895,896,897,898,899,900,901,902,903,904,905,906,907,908,909,910,911,912,913,914,915,916,917,918,919,920,921]}],["chorus_flower",{"p":{"age":["0","1","2","3","4","5"]},"d":["0"],"f":922}],["torchflower_crop",{"p":{"age":["0","1"]},"d":["0"],"f":4}],["pitcher_crop",{"p":{"age":["0","1","2","3","4"],"half":["upper","lower"]},"d":["0","lower"],"by":["age","half"],"f":[6,923,6,924,6,924,6,924,6,924]}],["beetroots",{"p":{"age":["0","1","2","3"]},"d":["0"],"by":["age"],"f":[4,4,4,191]}],["dirt_path",{"f":192}],["frosted_ice",{"p":{"age":["0","1","2","3"]},"d":["0"],"f":285}],["brittle_ice",{"p":{"age":["0","1","2","3"]},"d":["0"],"f":925}],["bone_block",{"p":{"axis":["x","y","z"]},"d":["y"],"f":926}],["observer",{"p":{"facing":["north","east","south","west","up","down"],"powered":["true","false"]},"d":["south","false"],"f":927}],["shulker_box white_shulker_box orange_shulker_box magenta_shulker_box light_blue_shulker_box yellow_shulker_box lime_shulker_box pink_shulker_box gray_shulker_box light_gray_shulker_box cyan_shulker_box purple_shulker_box blue_shulker_box brown_shulker_box green_shulker_box red_shulker_box black_shulker_box",{"p":{"facing":["north","east","south","west","up","down"]},"d":["up"],"f":928}],["white_glazed_terracotta orange_glazed_terracotta magenta_glazed_terracotta light_blue_glazed_terracotta yellow_glazed_terracotta lime_glazed_terracotta pink_glazed_terracotta gray_glazed_terracotta light_gray_glazed_terracotta cyan_glazed_terracotta purple_glazed_terracotta blue_glazed_terracotta brown_glazed_terracotta green_glazed_terracotta red_glazed_terracotta black_glazed_terracotta",{"p":{"facing":["north","south","west","east"]},"d":["north"],"f":929}],["kelp",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25"]},"d":["0"],"f":7}],["kelp_plant",{"f":7}],["turtle_egg",{"p":{"eggs":["1","2","3","4"],"hatch":["0","1","2"]},"d":["1","0"],"by":["eggs"],"f":[930,931,931,931]}],["sniffer_egg",{"p":{"hatch":["0","1","2"]},"d":["0"],"f":932}],["dried_ghast",{"p":{"facing":["north","south","west","east"],"hydration":["0","1","2","3"],"waterlogged":["true","false"]},"d":["north","0","false"],"by":["waterlogged"],"f":[933,934]}],["dead_tube_coral dead_brain_coral dead_bubble_coral dead_fire_coral dead_horn_coral dead_tube_coral_fan dead_brain_coral_fan dead_bubble_coral_fan dead_fire_coral_fan dead_horn_coral_fan",{"p":{"waterlogged":["true","false"]},"d":["true"],"by":["waterlogged"],"f":[935,936]}],["tube_coral brain_coral bubble_coral fire_coral horn_coral tube_coral_fan brain_coral_fan bubble_coral_fan fire_coral_fan horn_coral_fan",{"p":{"waterlogged":["true","false"]},"d":["true"],"by":["waterlogged"],"f":[5,6]}],["dead_tube_coral_wall_fan dead_brain_coral_wall_fan dead_bubble_coral_wall_fan dead_fire_coral_wall_fan dead_horn_coral_wall_fan",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","true"],"by":["waterlogged"],"f":[935,936]}],["tube_coral_wall_fan brain_coral_wall_fan bubble_coral_wall_fan fire_coral_wall_fan horn_coral_wall_fan",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","true"],"by":["waterlogged"],"f":[5,6]}],["sea_pickle",{"p":{"pickles":["1","2","3","4"],"waterlogged":["true","false"]},"d":["1","true"],"by":["pickles","waterlogged"],"f":[937,938,939,940,941,942,943,944]}],["conduit",{"p":{"waterlogged":["true","false"]},"d":["true"],"by":["waterlogged"],"f":[945,946]}],["bamboo",{"p":{"age":["0","1"],"leaves":["none","small","large"],"stage":["0","1"]},"d":["0","none","0"],"f":947}],["bubble_column",{"p":{"drag":["true","false"]},"d":["true"],"f":9}],["scaffolding",{"p":{"bottom":["true","false"],"distance":["0","1","2","3","4","5","6","7"],"waterlogged":["true","false"]},"d":["false","7","false"],"by":["waterlogged"],"f":[948,949]}],["loom",{"p":{"facing":["north","south","west","east"]},"d":["north"],"f":3}],["barrel",{"p":{"facing":["north","east","south","west","up","down"],"open":["true","false"]},"d":["north","false"],"f":950}],["grindstone",{"p":{"face":["floor","wall","ceiling"],"facing":["north","south","west","east"]},"d":["wall","north"],"by":["face","facing"],"f":[951,951,952,952,953,954,955,956,957,957,958,958]}],["lectern",{"p":{"facing":["north","south","west","east"],"has_book":["true","false"],"powered":["true","false"]},"d":["north","false","false"],"f":959}],["stonecutter",{"p":{"facing":["north","south","west","east"]},"d":["north"],"f":960}],["bell",{"p":{"attachment":["floor","ceiling","single_wall","double_wall"],"facing":["north","south","west","east"],"powered":["true","false"]},"d":["floor","north","false"],"by":["attachment","facing"],"f":[961,961,962,962,963,963,963,963,964,965,966,967,968,968,969,969]}],["lantern soul_lantern copper_lantern exposed_copper_lantern weathered_copper_lantern oxidized_copper_lantern waxed_copper_lantern waxed_exposed_copper_lantern waxed_weathered_copper_lantern waxed_oxidized_copper_lantern",{"p":{"hanging":["true","false"],"waterlogged":["true","false"]},"d":["false","false"],"by":["hanging","waterlogged"],"f":[970,971,972,973]}],["campfire soul_campfire",{"p":{"facing":["north","south","west","east"],"lit":["true","false"],"signal_fire":["true","false"],"waterlogged":["true","false"]},"d":["north","true","false","false"],"by":["waterlogged"],"f":[974,975]}],["sweet_berry_bush",{"p":{"age":["0","1","2","3"]},"d":["0"],"by":["age"],"f":[6,6,4,4]}],["weeping_vines",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25"]},"d":["0"],"by":["age"],"f":[6,6,4,976,976,976,6,6,976,976,976,6,976,6,976,976,976,6,6,976,976,976,976,976,976,6]}],["weeping_vines_plant",{"f":976}],["twisting_vines",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25"]},"d":["0"],"by":["age"],"f":[6,976,6,6,6,6,976,6,976,976,976,976,976,6,6,6,976,976,976,976,976,976,976,976,6,6]}],["twisting_vines_plant frogspawn",{"f":6}],["structure_block",{"p":{"mode":["save","load","corner","data"]},"d":["load"],"f":977}],["jigsaw",{"p":{"orientation":["down_east","down_north","down_south","down_west","up_east","up_north","up_south","up_west","west_up","east_up","north_up","south_up"]},"d":["north_up"],"f":977}],["test_block",{"p":{"mode":["start","log","fail","accept"]},"d":["start"],"f":977}],["test_instance_block",{"f":978}],["composter",{"p":{"level":["0","1","2","3","4","5","6","7","8"]},"d":["0"],"by":["level"],"f":[979,979,979,979,979,979,979,979,980]}],["target",{"p":{"power":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"]},"d":["0"],"f":981}],["bee_nest",{"p":{"facing":["north","south","west","east"],"honey_level":["0","1","2","3","4","5"]},"d":["north","0"],"f":121}],["beehive",{"p":{"facing":["north","south","west","east"],"honey_level":["0","1","2","3","4","5"]},"d":["north","0"],"f":950}],["honey_block",{"f":982}],["respawn_anchor",{"p":{"charges":["0","1","2","3","4"]},"d":["0"],"f":983}],["lodestone",{"f":984}],["candle white_candle orange_candle magenta_candle light_blue_candle yellow_candle lime_candle pink_candle gray_candle light_gray_candle cyan_candle purple_candle blue_candle brown_candle green_candle red_candle black_candle",{"p":{"candles":["1","2","3","4"],"lit":["true","false"],"waterlogged":["true","false"]},"d":["1","false","false"],"by":["candles","waterlogged"],"f":[985,986,987,988,989,990,991,992]}],["candle_cake white_candle_cake orange_candle_cake magenta_candle_cake light_blue_candle_cake yellow_candle_cake lime_candle_cake pink_candle_cake gray_candle_cake light_gray_candle_cake cyan_candle_cake purple_candle_cake blue_candle_cake brown_candle_cake green_candle_cake red_candle_cake black_candle_cake",{"p":{"lit":["true","false"]},"d":["false"],"f":993}],["ice_crystal",{"p":{"facing":["north","east","south","west","up","down"],"waterlogged":["true","false"]},"d":["up","false"],"by":["facing","waterlogged"],"f":[994,995,996,997,998,999,1000,1001,1002,1003,1004,1005]}],["budding_amethyst",{"f":1006}],["amethyst_cluster",{"p":{"facing":["north","east","south","west","up","down"],"waterlogged":["true","false"]},"d":["up","false"],"by":["facing","waterlogged"],"f":[1007,1008,1009,1010,1011,1012,1013,1014,1015,1016,1017,1018]}],["large_amethyst_bud",{"p":{"facing":["north","east","south","west","up","down"],"waterlogged":["true","false"]},"d":["up","false"],"by":["facing","waterlogged"],"f":[1019,1020,1021,1022,1023,1024,1025,1026,1027,1028,1029,1030]}],["medium_amethyst_bud",{"p":{"facing":["north","east","south","west","up","down"],"waterlogged":["true","false"]},"d":["up","false"],"by":["facing","waterlogged"],"f":[1031,1032,1033,1034,1035,1036,1037,1038,1039,1040,1041,1042]}],["small_amethyst_bud",{"p":{"facing":["north","east","south","west","up","down"],"waterlogged":["true","false"]},"d":["up","false"],"by":["facing","waterlogged"],"f":[1043,1044,1045,1046,1047,1048,1049,1050,1051,1052,1053,1054]}],["potent_sulfur",{"p":{"potent_sulfur_state":["dry","wet","dormant","erupting","continuous"]},"d":["dry"],"f":1055}],["tinted_glass",{"f":1056}],["powder_snow",{"f":1057}],["sculk_sensor",{"p":{"power":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"sculk_sensor_phase":["inactive","active","cooldown"],"waterlogged":["true","false"]},"d":["0","inactive","false"],"by":["waterlogged"],"f":[1058,1059]}],["calibrated_sculk_sensor",{"p":{"facing":["north","south","west","east"],"power":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15"],"sculk_sensor_phase":["inactive","active","cooldown"],"waterlogged":["true","false"]},"d":["north","0","inactive","false"],"by":["waterlogged"],"f":[1058,1059]}],["sculk_vein",{"p":{"down":["true","false"],"east":["true","false"],"north":["true","false"],"south":["true","false"],"up":["true","false"],"waterlogged":["true","false"],"west":["true","false"]},"d":["false","false","false","false","false","false","false"],"by":["waterlogged"],"f":[1060,1061]}],["sculk_catalyst",{"p":{"bloom":["true","false"]},"d":["false"],"f":1062}],["sculk_shrieker",{"p":{"can_summon":["true","false"],"shrieking":["true","false"],"waterlogged":["true","false"]},"d":["false","false","false"],"by":["waterlogged"],"f":[1063,1064]}],["copper_block waxed_copper_block cut_copper waxed_cut_copper chiseled_copper waxed_chiseled_copper",{"f":1065}],["exposed_copper waxed_exposed_copper exposed_cut_copper waxed_exposed_cut_copper exposed_chiseled_copper waxed_exposed_chiseled_copper",{"f":1066}],["weathered_copper waxed_weathered_copper weathered_cut_copper waxed_weathered_cut_copper weathered_chiseled_copper waxed_weathered_chiseled_copper",{"f":1067}],["oxidized_copper waxed_oxidized_copper oxidized_cut_copper waxed_oxidized_cut_copper oxidized_chiseled_copper waxed_oxidized_chiseled_copper",{"f":1068}],["cut_copper_stairs waxed_cut_copper_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[1069,1070,1071,1072,1073,1074,1075,1076,1077,1078,1079,1080,1081,1082,1083,1084,1085,1086,1087,1088,1089,1090,1091,1092,1093,1094,1095,1096,1097,1098,1099,1100,1101,1102,1103,1104,1105,1106,1107,1108,1109,1110,1093,1094,1071,1072,1097,1098,1075,1076,1111,1112,1103,1104,1081,1082,1107,1108,1085,1086,1113,1114,1073,1074,1091,1092,1077,1078,1095,1096,1115,1116,1083,1084,1101,1102,1087,1088,1105,1106]}],["exposed_cut_copper_stairs waxed_exposed_cut_copper_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[1117,1118,1119,1120,1121,1122,1123,1124,1125,1126,1127,1128,1129,1130,1131,1132,1133,1134,1135,1136,1137,1138,1139,1140,1141,1142,1143,1144,1145,1146,1147,1148,1149,1150,1151,1152,1153,1154,1155,1156,1157,1158,1141,1142,1119,1120,1145,1146,1123,1124,1159,1160,1151,1152,1129,1130,1155,1156,1133,1134,1161,1162,1121,1122,1139,1140,1125,1126,1143,1144,1163,1164,1131,1132,1149,1150,1135,1136,1153,1154]}],["weathered_cut_copper_stairs waxed_weathered_cut_copper_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[1165,1166,1167,1168,1169,1170,1171,1172,1173,1174,1175,1176,1177,1178,1179,1180,1181,1182,1183,1184,1185,1186,1187,1188,1189,1190,1191,1192,1193,1194,1195,1196,1197,1198,1199,1200,1201,1202,1203,1204,1205,1206,1189,1190,1167,1168,1193,1194,1171,1172,1207,1208,1199,1200,1177,1178,1203,1204,1181,1182,1209,1210,1169,1170,1187,1188,1173,1174,1191,1192,1211,1212,1179,1180,1197,1198,1183,1184,1201,1202]}],["oxidized_cut_copper_stairs waxed_oxidized_cut_copper_stairs",{"p":{"facing":["north","south","west","east"],"half":["top","bottom"],"shape":["straight","inner_left","inner_right","outer_left","outer_right"],"waterlogged":["true","false"]},"d":["north","bottom","straight","false"],"by":["facing","half","shape","waterlogged"],"f":[1213,1214,1215,1216,1217,1218,1219,1220,1221,1222,1223,1224,1225,1226,1227,1228,1229,1230,1231,1232,1233,1234,1235,1236,1237,1238,1239,1240,1241,1242,1243,1244,1245,1246,1247,1248,1249,1250,1251,1252,1253,1254,1237,1238,1215,1216,1241,1242,1219,1220,1255,1256,1247,1248,1225,1226,1251,1252,1229,1230,1257,1258,1217,1218,1235,1236,1221,1222,1239,1240,1259,1260,1227,1228,1245,1246,1231,1232,1249,1250]}],["cut_copper_slab waxed_cut_copper_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[1261,1262,1263,1264,1265,1065]}],["exposed_cut_copper_slab waxed_exposed_cut_copper_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[1266,1267,1268,1269,1270,1066]}],["weathered_cut_copper_slab waxed_weathered_cut_copper_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[1271,1272,1273,1274,1275,1067]}],["oxidized_cut_copper_slab waxed_oxidized_cut_copper_slab",{"p":{"type":["top","bottom","double"],"waterlogged":["true","false"]},"d":["bottom","false"],"by":["type","waterlogged"],"f":[1276,1277,1278,1279,1280,1068]}],["copper_grate exposed_copper_grate weathered_copper_grate oxidized_copper_grate waxed_copper_grate waxed_exposed_copper_grate waxed_weathered_copper_grate waxed_oxidized_copper_grate",{"p":{"waterlogged":["true","false"]},"d":["false"],"by":["waterlogged"],"f":[1281,1282]}],["copper_bulb exposed_copper_bulb weathered_copper_bulb oxidized_copper_bulb waxed_copper_bulb waxed_exposed_copper_bulb waxed_weathered_copper_bulb waxed_oxidized_copper_bulb",{"p":{"lit":["true","false"],"powered":["true","false"]},"d":["false","false"],"f":1283}],["copper_chest exposed_copper_chest weathered_copper_chest oxidized_copper_chest waxed_copper_chest waxed_exposed_copper_chest waxed_weathered_copper_chest waxed_oxidized_copper_chest",{"p":{"facing":["north","south","west","east"],"type":["single","left","right"],"waterlogged":["true","false"]},"d":["north","single","false"],"by":["facing","type","waterlogged"],"f":[1284,1285,1286,1287,1288,1289,1284,1285,1288,1289,1286,1287,1284,1285,1290,1291,1292,1293,1284,1285,1292,1293,1290,1291]}],["copper_golem_statue exposed_copper_golem_statue weathered_copper_golem_statue oxidized_copper_golem_statue waxed_copper_golem_statue waxed_exposed_copper_golem_statue waxed_weathered_copper_golem_statue waxed_oxidized_copper_golem_statue",{"p":{"copper_golem_pose":["standing","sitting","running","star"],"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["standing","north","false"],"by":["waterlogged"],"f":[1294,1295]}],["lightning_rod exposed_lightning_rod weathered_lightning_rod oxidized_lightning_rod waxed_lightning_rod waxed_exposed_lightning_rod waxed_weathered_lightning_rod waxed_oxidized_lightning_rod",{"p":{"facing":["north","east","south","west","up","down"],"powered":["true","false"],"waterlogged":["true","false"]},"d":["up","false","false"],"by":["facing","waterlogged"],"f":[1296,1297,1298,1299,1296,1297,1298,1299,1300,1301,1300,1301]}],["icicle",{"p":{"attached":["true","false"],"thickness":["tip_merge","tip","frustum","middle","base"],"vertical_direction":["up","down"],"waterlogged":["true","false"]},"d":["false","tip","up","false"],"by":["thickness","vertical_direction","waterlogged"],"f":[1302,1303,1302,1303,1304,1305,1306,1307,1308,1309,1308,1309,1310,1311,1310,1311,1312,1313,1312,1313]}],["pointed_dripstone sulfur_spike",{"p":{"thickness":["tip_merge","tip","frustum","middle","base"],"vertical_direction":["up","down"],"waterlogged":["true","false"]},"d":["tip","up","false"],"by":["thickness","vertical_direction","waterlogged"],"f":[1314,1315,1314,1315,1316,1317,1318,1319,1320,1321,1320,1321,1322,1323,1322,1323,1324,1325,1324,1325]}],["cave_vines",{"p":{"age":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25"],"berries":["true","false"]},"d":["0","false"],"by":["berries"],"f":[4,6]}],["cave_vines_plant",{"p":{"berries":["true","false"]},"d":["false"],"by":["berries"],"f":[4,6]}],["azalea flowering_azalea",{"f":1326}],["moss_carpet",{"f":1327}],["pink_petals wildflowers",{"p":{"facing":["north","south","west","east"],"flower_amount":["1","2","3","4"]},"d":["north","1"],"f":4}],["leaf_litter",{"p":{"facing":["north","south","west","east"],"segment_amount":["1","2","3","4"]},"d":["north","1"],"f":49}],["big_dripleaf",{"p":{"facing":["north","south","west","east"],"tilt":["none","unstable","partial","full"],"waterlogged":["true","false"]},"d":["north","none","false"],"by":["tilt","waterlogged"],"f":[1328,1329,1328,1329,1330,1331,7,4]}],["big_dripleaf_stem",{"p":{"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["north","false"],"by":["waterlogged"],"f":[7,4]}],["small_dripleaf",{"p":{"facing":["north","south","west","east"],"half":["upper","lower"],"waterlogged":["true","false"]},"d":["north","lower","false"],"by":["waterlogged"],"f":[5,6]}],["hanging_roots",{"p":{"waterlogged":["true","false"]},"d":["false"],"by":["waterlogged"],"f":[9,47]}],["mud",{"f":1332}],["infested_deepslate",{"p":{"axis":["x","y","z"]},"d":["y"],"f":462}],["reinforced_deepslate",{"f":1333}],["decorated_pot",{"p":{"cracked":["true","false"],"facing":["north","south","west","east"],"waterlogged":["true","false"]},"d":["false","north","false"],"by":["cracked","waterlogged"],"f":[1334,1335,1336,1337]}],["crafter",{"p":{"crafting":["true","false"],"orientation":["down_east","down_north","down_south","down_west","up_east","up_north","up_south","up_west","west_up","east_up","north_up","south_up"],"triggered":["true","false"]},"d":["false","north_up","false"],"f":1338}],["trial_spawner",{"p":{"ominous":["true","false"],"trial_spawner_state":["inactive","waiting_for_players","active","waiting_for_reward_ejection","ejecting_reward","cooldown"]},"d":["false","inactive"],"f":131}],["vault",{"p":{"facing":["north","south","west","east"],"ominous":["true","false"],"vault_state":["inactive","active","unlocking","ejecting"]},"d":["north","false","inactive"],"f":131}],["heavy_core",{"p":{"waterlogged":["true","false"]},"d":["false"],"by":["waterlogged"],"f":[1339,1340]}],["pale_moss_carpet",{"p":{"bottom":["true","false"],"east":["none","low","tall"],"north":["none","low","tall"],"south":["none","low","tall"],"west":["none","low","tall"]},"d":["true","none","none","none","none"],"by":["bottom"],"f":[1327,6]}],["pale_hanging_moss",{"p":{"tip":["true","false"]},"d":["true"],"f":6}]],"full":"redstone phantom_membrane turtle_scute armadillo_scute bowl apple arrow coal charcoal diamond emerald lapis_lazuli quartz amethyst_shard raw_iron iron_ingot raw_copper copper_ingot raw_gold gold_ingot netherite_ingot netherite_scrap stick string feather gunpowder wheat_seeds bread flint porkchop cooked_porkchop painting golden_apple enchanted_golden_apple leather brick clay_ball paper book slime_ball compass recovery_compass clock glowstone_dust cod salmon tropical_fish pufferfish cooked_cod cooked_salmon ink_sac glow_ink_sac cocoa_beans white_dye orange_dye magenta_dye light_blue_dye yellow_dye lime_dye pink_dye gray_dye light_gray_dye cyan_dye purple_dye blue_dye brown_dye green_dye red_dye black_dye bone_meal bone sugar cookie filled_map ocean_monument_map woodland_mansion_map buried_trial_chambers_map jungle_pyramid_map swamp_hut_map desert_village_map plains_village_map savanna_village_map snowy_village_map taiga_village_map buried_treasure_map buried_ancient_city_map buried_mineshaft_map desert_pyramid_map abandoned_camp_map warm_ocean_ruins_map melon_slice dried_kelp pumpkin_seeds melon_seeds beef cooked_beef chicken cooked_chicken rotten_flesh blaze_rod ghast_tear gold_nugget glass_bottle spider_eye fermented_spider_eye blaze_powder magma_cream ender_eye glistering_melon_slice chicken_spawn_egg cow_spawn_egg pig_spawn_egg sheep_spawn_egg camel_spawn_egg donkey_spawn_egg horse_spawn_egg mule_spawn_egg cat_spawn_egg parrot_spawn_egg wolf_spawn_egg armadillo_spawn_egg bat_spawn_egg bee_spawn_egg fox_spawn_egg goat_spawn_egg llama_spawn_egg ocelot_spawn_egg panda_spawn_egg polar_bear_spawn_egg rabbit_spawn_egg axolotl_spawn_egg cod_spawn_egg dolphin_spawn_egg frog_spawn_egg glow_squid_spawn_egg nautilus_spawn_egg pufferfish_spawn_egg salmon_spawn_egg squid_spawn_egg tadpole_spawn_egg tropical_fish_spawn_egg turtle_spawn_egg allay_spawn_egg mooshroom_spawn_egg sniffer_spawn_egg sulfur_cube_spawn_egg copper_golem_spawn_egg iron_golem_spawn_egg snow_golem_spawn_egg trader_llama_spawn_egg villager_spawn_egg wandering_trader_spawn_egg bogged_spawn_egg camel_husk_spawn_egg drowned_spawn_egg frostbite_spawn_egg husk_spawn_egg parched_spawn_egg skeleton_spawn_egg skeleton_horse_spawn_egg stray_spawn_egg wither_spawn_egg wither_skeleton_spawn_egg zombie_spawn_egg zombie_horse_spawn_egg zombie_nautilus_spawn_egg zombie_villager_spawn_egg cave_spider_spawn_egg spider_spawn_egg breeze_spawn_egg creaking_spawn_egg creeper_spawn_egg elder_guardian_spawn_egg guardian_spawn_egg phantom_spawn_egg silverfish_spawn_egg slime_spawn_egg warden_spawn_egg witch_spawn_egg evoker_spawn_egg pillager_spawn_egg ravager_spawn_egg vindicator_spawn_egg vex_spawn_egg blaze_spawn_egg ghast_spawn_egg happy_ghast_spawn_egg hoglin_spawn_egg magma_cube_spawn_egg piglin_spawn_egg piglin_brute_spawn_egg strider_spawn_egg zoglin_spawn_egg zombified_piglin_spawn_egg ender_dragon_spawn_egg enderman_spawn_egg endermite_spawn_egg shulker_spawn_egg experience_bottle fire_charge wind_charge breeze_rod item_frame glow_item_frame carrot potato baked_potato poisonous_potato map golden_carrot nether_star pumpkin_pie firework_rocket firework_star nether_brick resin_brick prismarine_shard prismarine_crystals rabbit cooked_rabbit rabbit_foot rabbit_hide lead name_tag mutton cooked_mutton end_crystal chorus_fruit popped_chorus_fruit torchflower_seeds pitcher_pod beetroot beetroot_seeds dragon_breath spectral_arrow tipped_arrow shulker_shell iron_nugget copper_nugget disc_fragment_5 nautilus_shell heart_of_the_sea sweet_berries glow_berries honeycomb echo_shard netherite_upgrade_smithing_template sentry_armor_trim_smithing_template dune_armor_trim_smithing_template coast_armor_trim_smithing_template wild_armor_trim_smithing_template ward_armor_trim_smithing_template eye_armor_trim_smithing_template vex_armor_trim_smithing_template tide_armor_trim_smithing_template snout_armor_trim_smithing_template rib_armor_trim_smithing_template spire_armor_trim_smithing_template wayfinder_armor_trim_smithing_template shaper_armor_trim_smithing_template silence_armor_trim_smithing_template raiser_armor_trim_smithing_template host_armor_trim_smithing_template flow_armor_trim_smithing_template bolt_armor_trim_smithing_template angler_pottery_sherd archer_pottery_sherd arms_up_pottery_sherd blade_pottery_sherd brewer_pottery_sherd burn_pottery_sherd danger_pottery_sherd explorer_pottery_sherd flow_pottery_sherd friend_pottery_sherd guster_pottery_sherd heart_pottery_sherd heartbreak_pottery_sherd howl_pottery_sherd miner_pottery_sherd mourner_pottery_sherd plenty_pottery_sherd prize_pottery_sherd scrape_pottery_sherd sheaf_pottery_sherd shelter_pottery_sherd skull_pottery_sherd snort_pottery_sherd trial_key ominous_trial_key ominous_bottle","blocksNoItem":"water lava tall_seagrass piston_head moving_piston wall_torch fire soul_fire redstone_wire oak_wall_sign spruce_wall_sign birch_wall_sign acacia_wall_sign cherry_wall_sign jungle_wall_sign dark_oak_wall_sign pale_oak_wall_sign mangrove_wall_sign poplar_wall_sign bamboo_wall_sign oak_wall_hanging_sign spruce_wall_hanging_sign birch_wall_hanging_sign acacia_wall_hanging_sign cherry_wall_hanging_sign jungle_wall_hanging_sign dark_oak_wall_hanging_sign pale_oak_wall_hanging_sign mangrove_wall_hanging_sign poplar_wall_hanging_sign crimson_wall_hanging_sign warped_wall_hanging_sign bamboo_wall_hanging_sign redstone_wall_torch soul_wall_torch copper_wall_torch nether_portal attached_pumpkin_stem attached_melon_stem pumpkin_stem melon_stem water_cauldron lava_cauldron powder_snow_cauldron end_portal cocoa tripwire potted_torchflower potted_oak_sapling potted_spruce_sapling potted_birch_sapling potted_jungle_sapling potted_acacia_sapling potted_cherry_sapling potted_dark_oak_sapling potted_pale_oak_sapling potted_poplar_sapling potted_mangrove_propagule potted_fern potted_dandelion potted_golden_dandelion potted_poppy potted_blue_orchid potted_allium potted_azure_bluet potted_red_tulip potted_orange_tulip potted_white_tulip potted_pink_tulip potted_oxeye_daisy potted_cornflower potted_lily_of_the_valley potted_wither_rose potted_red_mushroom potted_brown_mushroom potted_dead_bush potted_cactus carrots potatoes skeleton_wall_skull wither_skeleton_wall_skull zombie_wall_head player_wall_head creeper_wall_head dragon_wall_head piglin_wall_head white_wall_banner orange_wall_banner magenta_wall_banner light_blue_wall_banner yellow_wall_banner lime_wall_banner pink_wall_banner gray_wall_banner light_gray_wall_banner cyan_wall_banner purple_wall_banner blue_wall_banner brown_wall_banner green_wall_banner red_wall_banner black_wall_banner torchflower_crop pitcher_crop beetroots end_gateway frosted_ice kelp_plant dead_tube_coral_wall_fan dead_brain_coral_wall_fan dead_bubble_coral_wall_fan dead_fire_coral_wall_fan dead_horn_coral_wall_fan tube_coral_wall_fan brain_coral_wall_fan bubble_coral_wall_fan fire_coral_wall_fan horn_coral_wall_fan bamboo_sapling potted_bamboo void_air cave_air bubble_column sweet_berry_bush weeping_vines_plant twisting_vines_plant crimson_wall_sign warped_wall_sign potted_crimson_fungus potted_warped_fungus potted_crimson_roots potted_warped_roots candle_cake white_candle_cake orange_candle_cake magenta_candle_cake light_blue_candle_cake yellow_candle_cake lime_candle_cake pink_candle_cake gray_candle_cake light_gray_candle_cake cyan_candle_cake purple_candle_cake blue_candle_cake brown_candle_cake green_candle_cake red_candle_cake black_candle_cake powder_snow cave_vines cave_vines_plant big_dripleaf_stem potted_azalea_bush potted_flowering_azalea_bush potted_open_eyeblossom potted_closed_eyeblossom","stacks":{"1":"air shulker_box white_shulker_box orange_shulker_box magenta_shulker_box light_blue_shulker_box yellow_shulker_box lime_shulker_box pink_shulker_box gray_shulker_box light_gray_shulker_box cyan_shulker_box purple_shulker_box blue_shulker_box brown_shulker_box green_shulker_box red_shulker_box black_shulker_box saddle white_harness orange_harness magenta_harness light_blue_harness yellow_harness lime_harness pink_harness gray_harness light_gray_harness cyan_harness purple_harness blue_harness brown_harness green_harness red_harness black_harness minecart chest_minecart furnace_minecart tnt_minecart hopper_minecart carrot_on_a_stick warped_fungus_on_a_stick elytra oak_boat oak_chest_boat spruce_boat spruce_chest_boat birch_boat birch_chest_boat jungle_boat jungle_chest_boat acacia_boat acacia_chest_boat cherry_boat cherry_chest_boat dark_oak_boat dark_oak_chest_boat pale_oak_boat pale_oak_chest_boat mangrove_boat mangrove_chest_boat poplar_boat poplar_chest_boat bamboo_raft bamboo_chest_raft turtle_helmet wolf_armor flint_and_steel bow wooden_sword wooden_shovel wooden_pickaxe wooden_axe wooden_hoe copper_sword copper_shovel copper_pickaxe copper_axe copper_hoe stone_sword stone_shovel stone_pickaxe stone_axe stone_hoe golden_sword golden_shovel golden_pickaxe golden_axe golden_hoe iron_sword iron_shovel iron_pickaxe iron_axe iron_hoe diamond_sword diamond_shovel diamond_pickaxe diamond_axe diamond_hoe netherite_sword netherite_shovel netherite_pickaxe netherite_axe netherite_hoe mushroom_stew leather_helmet leather_chestplate leather_leggings leather_boots copper_helmet copper_chestplate copper_leggings copper_boots chainmail_helmet chainmail_chestplate chainmail_leggings chainmail_boots iron_helmet iron_chestplate iron_leggings iron_boots diamond_helmet diamond_chestplate diamond_leggings diamond_boots golden_helmet golden_chestplate golden_leggings golden_boots netherite_helmet netherite_chestplate netherite_leggings netherite_boots water_bucket lava_bucket powder_snow_bucket milk_bucket pufferfish_bucket salmon_bucket cod_bucket tropical_fish_bucket axolotl_bucket sulfur_cube_bucket tadpole_bucket bundle white_bundle orange_bundle magenta_bundle light_blue_bundle yellow_bundle lime_bundle pink_bundle gray_bundle light_gray_bundle cyan_bundle purple_bundle blue_bundle brown_bundle green_bundle red_bundle black_bundle fishing_rod spyglass cake white_bed orange_bed magenta_bed light_blue_bed yellow_bed lime_bed pink_bed gray_bed light_gray_bed cyan_bed purple_bed blue_bed brown_bed green_bed red_bed black_bed shears potion writable_book mace enchanted_book rabbit_stew copper_horse_armor iron_horse_armor golden_horse_armor diamond_horse_armor netherite_horse_armor leather_horse_armor command_block_minecart beetroot_soup splash_potion lingering_potion shield wooden_spear stone_spear copper_spear iron_spear golden_spear diamond_spear netherite_spear totem_of_undying knowledge_book debug_stick music_disc_13 music_disc_cat music_disc_blocks music_disc_bounce music_disc_chirp music_disc_creator music_disc_creator_music_box music_disc_far music_disc_flurry music_disc_lava_chicken music_disc_mall music_disc_mellohi music_disc_stal music_disc_strad music_disc_ward music_disc_11 music_disc_wait music_disc_otherside music_disc_relic music_disc_5 music_disc_pigstep music_disc_precipice music_disc_tears trident iron_nautilus_armor golden_nautilus_armor diamond_nautilus_armor netherite_nautilus_armor copper_nautilus_armor crossbow suspicious_stew flower_banner_pattern creeper_banner_pattern skull_banner_pattern mojang_banner_pattern globe_banner_pattern piglin_banner_pattern flow_banner_pattern guster_banner_pattern field_masoned_banner_pattern bordure_indented_banner_pattern goat_horn brush","16":"oak_sign spruce_sign birch_sign jungle_sign acacia_sign cherry_sign dark_oak_sign pale_oak_sign mangrove_sign poplar_sign bamboo_sign crimson_sign warped_sign oak_hanging_sign spruce_hanging_sign birch_hanging_sign jungle_hanging_sign acacia_hanging_sign cherry_hanging_sign dark_oak_hanging_sign pale_oak_hanging_sign mangrove_hanging_sign poplar_hanging_sign bamboo_hanging_sign crimson_hanging_sign warped_hanging_sign bucket snowball ice_ball egg blue_egg brown_egg white_cushion orange_cushion magenta_cushion light_blue_cushion yellow_cushion lime_cushion pink_cushion gray_cushion light_gray_cushion cyan_cushion purple_cushion blue_cushion brown_cushion green_cushion red_cushion black_cushion straw_bed ender_pearl written_book armor_stand white_banner orange_banner magenta_banner light_blue_banner yellow_banner lime_banner pink_banner gray_banner light_gray_banner cyan_banner purple_banner blue_banner brown_banner green_banner red_banner black_banner honey_bottle"},"dispense":{"chest":"chest","carved_pumpkin":"carved_pumpkin","glowstone":"glowstone","equipment":"white_carpet orange_carpet magenta_carpet light_blue_carpet yellow_carpet lime_carpet pink_carpet gray_carpet light_gray_carpet cyan_carpet purple_carpet blue_carpet brown_carpet green_carpet red_carpet black_carpet saddle white_harness orange_harness magenta_harness light_blue_harness yellow_harness lime_harness pink_harness gray_harness light_gray_harness cyan_harness purple_harness blue_harness brown_harness green_harness red_harness black_harness elytra turtle_helmet wolf_armor leather_helmet leather_chestplate leather_leggings leather_boots copper_helmet copper_chestplate copper_leggings copper_boots chainmail_helmet chainmail_chestplate chainmail_leggings chainmail_boots iron_helmet iron_chestplate iron_leggings iron_boots diamond_helmet diamond_chestplate diamond_leggings diamond_boots golden_helmet golden_chestplate golden_leggings golden_boots netherite_helmet netherite_chestplate netherite_leggings netherite_boots skeleton_skull player_head zombie_head creeper_head dragon_head piglin_head copper_horse_armor iron_horse_armor golden_horse_armor diamond_horse_armor netherite_horse_armor leather_horse_armor shield iron_nautilus_armor golden_nautilus_armor diamond_nautilus_armor netherite_nautilus_armor copper_nautilus_armor","shulker_box":"shulker_box white_shulker_box orange_shulker_box magenta_shulker_box light_blue_shulker_box yellow_shulker_box lime_shulker_box pink_shulker_box gray_shulker_box light_gray_shulker_box cyan_shulker_box purple_shulker_box blue_shulker_box brown_shulker_box green_shulker_box red_shulker_box black_shulker_box","tnt":"tnt","minecart":"minecart chest_minecart furnace_minecart tnt_minecart hopper_minecart command_block_minecart","boat":"oak_boat oak_chest_boat spruce_boat spruce_chest_boat birch_boat birch_chest_boat jungle_boat jungle_chest_boat acacia_boat acacia_chest_boat cherry_boat cherry_chest_boat dark_oak_boat dark_oak_chest_boat pale_oak_boat pale_oak_chest_boat mangrove_boat mangrove_chest_boat poplar_boat poplar_chest_boat bamboo_raft bamboo_chest_raft","flint_and_steel":"flint_and_steel","default_projectile":"arrow snowball ice_ball egg blue_egg brown_egg spectral_arrow tipped_arrow","empty_bucket":"bucket","filled_bucket":"water_bucket lava_bucket powder_snow_bucket pufferfish_bucket salmon_bucket cod_bucket tropical_fish_bucket axolotl_bucket sulfur_cube_bucket tadpole_bucket","bone_meal":"bone_meal","shears":"shears","glass_bottle":"glass_bottle","potion":"potion","spawn_egg":"chicken_spawn_egg cow_spawn_egg pig_spawn_egg sheep_spawn_egg camel_spawn_egg donkey_spawn_egg horse_spawn_egg mule_spawn_egg cat_spawn_egg parrot_spawn_egg wolf_spawn_egg armadillo_spawn_egg bat_spawn_egg bee_spawn_egg fox_spawn_egg goat_spawn_egg llama_spawn_egg ocelot_spawn_egg panda_spawn_egg polar_bear_spawn_egg rabbit_spawn_egg axolotl_spawn_egg cod_spawn_egg dolphin_spawn_egg frog_spawn_egg glow_squid_spawn_egg nautilus_spawn_egg pufferfish_spawn_egg salmon_spawn_egg squid_spawn_egg tadpole_spawn_egg tropical_fish_spawn_egg turtle_spawn_egg allay_spawn_egg mooshroom_spawn_egg sniffer_spawn_egg sulfur_cube_spawn_egg copper_golem_spawn_egg iron_golem_spawn_egg snow_golem_spawn_egg trader_llama_spawn_egg villager_spawn_egg wandering_trader_spawn_egg bogged_spawn_egg camel_husk_spawn_egg drowned_spawn_egg frostbite_spawn_egg husk_spawn_egg parched_spawn_egg skeleton_spawn_egg skeleton_horse_spawn_egg stray_spawn_egg wither_spawn_egg wither_skeleton_spawn_egg zombie_spawn_egg zombie_horse_spawn_egg zombie_nautilus_spawn_egg zombie_villager_spawn_egg cave_spider_spawn_egg spider_spawn_egg breeze_spawn_egg creaking_spawn_egg creeper_spawn_egg elder_guardian_spawn_egg guardian_spawn_egg phantom_spawn_egg silverfish_spawn_egg slime_spawn_egg warden_spawn_egg witch_spawn_egg evoker_spawn_egg pillager_spawn_egg ravager_spawn_egg vindicator_spawn_egg vex_spawn_egg blaze_spawn_egg ghast_spawn_egg happy_ghast_spawn_egg hoglin_spawn_egg magma_cube_spawn_egg piglin_spawn_egg piglin_brute_spawn_egg strider_spawn_egg zoglin_spawn_egg zombified_piglin_spawn_egg ender_dragon_spawn_egg enderman_spawn_egg endermite_spawn_egg shulker_spawn_egg","thrown_potion":"experience_bottle splash_potion lingering_potion","fire_charge":"fire_charge","wind_charge":"wind_charge","wither_skeleton_skull":"wither_skeleton_skull","firework_rocket":"firework_rocket","armor_stand":"armor_stand","honeycomb":"honeycomb","brush":"brush"},"noDispense":"air"}));
+tester(CORE, FACTS);

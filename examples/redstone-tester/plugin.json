@@ -1,0 +1,18 @@
+{
+  "id": "redstone-tester",
+  "name": "Redstone tester",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "Runs the redstone in your build as Minecraft 26.4 does: flip levers, press buttons, watch pistons move, go tick by tick, and click a block for its signal. Your build stays as it is.",
+  "api": 1,
+  "main": "main.js",
+  "permissions": ["read-build", "read-selection", "read-clicks"],
+  "tags": ["redstone"],
+  "icon": [
+    "M4 15a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z",
+    "M12 13l4 -7",
+    "M15 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0",
+    "M8 16.5l.01 0"
+  ],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/redstone-tester"
+}

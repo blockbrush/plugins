@@ -250,13 +250,13 @@
   const api = {
     BlockbrushError,
     info: () => call("info"),
-    selection: Object.freeze({ read: () => call("selection.read") }),
+    selection: Object.freeze({ read: args => call("selection.read", args) }),
     build: Object.freeze({ read: args => call("build.read", args), change: args => call("build.change", args) }),
     pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
     objects: Object.freeze({ add: args => call("objects.add", args) }),
     shape,
     motion,
-    view: Object.freeze({ mark: args => call("view.mark", args) }),
+    view: Object.freeze({ mark: args => call("view.mark", args), look: args => call("view.look", args) }),
     timeline: Object.freeze({ read: () => call("timeline.read"), change: args => call("timeline.change", args) }),
     panel: Object.freeze({
       show: spec => call("panel.show", spec),

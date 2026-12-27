@@ -1,0 +1,352 @@
+// Runs the redstone in the build: reads the blocks, lets them go in the simulator below, and shows what changes with view.look.
+// The build itself is never touched.
+//   CORE   the simulator, scripts/redstone/core.js: the game's rules, blocks and clicks in, changed blocks out after every tick
+//   FACTS  scripts/redstone/facts.js: what the game says about each block
+// This part is written by hand in scripts/redstone/plugin.js. main.js is made from the three by scripts/redstone/build.js.
+function tester(CORE, FACTS) {
+  "use strict";
+  const DIRS = { down: [0, -1, 0], up: [0, 1, 0], north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
+  const SIX = Object.values(DIRS), BACK = { down: "up", up: "down", north: "south", south: "north", west: "east", east: "west" };
+  const SPEEDS = [["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"]];
+  const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
+  const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
+  const cellOf = k => { const xy = Math.floor(k / 524288); return [Math.floor(xy / 8192) - 262144, xy % 8192 - 4096, k % 524288 - 262144]; };
+  const NAMED = { redstone_wire: "Redstone dust", redstone_wall_torch: "Redstone torch" };
+  const words = name => { if (NAMED[name]) return NAMED[name]; const t = name.replace(/_/g, " "); return t[0].toUpperCase() + t.slice(1); };
+
+  let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
+  let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
+  let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", missing = new Map(), marks0 = "";
+
+  // ---------- reading the build ----------
+  // a block as Blockbrush names it, as the simulator does; null for what it hasn't got
+  function known(text) {
+    const m = /^(?:minecraft:)?([a-z0-9_]+)(?:\[(.*)\])?$/.exec(text);
+    if (!m || !FACTS.has(m[1])) return null;
+    const p = FACTS.props(m[1]), own = {};
+    for (const kv of (m[2] || "").split(",")) { const i = kv.indexOf("="), k = kv.slice(0, i), v = kv.slice(i + 1); if (p[k] && p[k].includes(v)) own[k] = v; }
+    const s = FACTS.str(m[1], own);
+    return FACTS.facts(m[1], own).air ? null : s;
+  }
+  // what a container holds, as the simulator writes it: "stick#2" is a stick with more to it, which stacks only with its like
+  function inside(name, c) {
+    const has = c.items.filter(([, id]) => FACTS.isItem(id.replace("minecraft:", ""))).map(([slot, id, n, more]) => [slot, id.replace("minecraft:", "") + (more ? "#" + more : ""), n]);
+    if (name === "lectern") return has.length ? [[c.page || 0, has[0][1], c.pages || 0]] : [];
+    if (name === "crafter") for (const i of c.shut || []) has.push([i, "shut", 1]);
+    return has;
+  }
+  function toMap({ blocks: b, contents }, keep) {
+    const names = b.palette.map(known), out = new Map(), items = out.items = new Map();   // (items: what each container holds)
+    for (let i = 0; i < b.ids.length; i++) {
+      const s = names[b.ids[i]]; if (!s) continue;
+      const k = keyOf(b.xyz[i * 3], b.xyz[i * 3 + 1], b.xyz[i * 3 + 2]);
+      if (keep(k)) out.set(k, s);
+    }
+    for (const c of contents || []) { const k = keyOf(...c.at), s = out.get(k); if (s) items.set(k, inside(s.split("[")[0], c)); }
+    return out;
+  }
+  async function read(first) {
+    if (first) {
+      outside = new Set(); box = null;
+      if (values.what === "picked") {
+        const got = await blockbrush.selection.read({ allStates: true, contents: true });
+        if (!got.count) return null;
+        const mine = toMap(got, () => true);
+        box = got.bounds;
+        const all = await blockbrush.build.read({ box, allLevels: true, allStates: true, contents: true });
+        for (const k of toMap(all, k => !mine.has(k)).keys()) outside.add(k);
+        return mine;
+      }
+    }
+    const all = await blockbrush.build.read({ ...(box ? { box } : null), allLevels: true, allStates: true, contents: true });
+    return toMap(all, k => !outside.has(k));
+  }
+  // Dust on the open ground, or a lever whose wall wasn't picked, has nothing to hold on to: ice nobody sees goes there. Brittle
+  // ice is the one block that holds things, carries no power and gives way to a piston.
+  const HOLD = FACTS.canon("brittle_ice");
+  function holds(s) {
+    const at = /facing=(\w+)/.exec(s), face = /face=(\w+)/.exec(s);
+    if (/^(lever|\w+_button)\b/.test(s)) return face[1] === "floor" ? DIRS.down : face[1] === "ceiling" ? DIRS.up : DIRS[BACK[at[1]]];
+    if (/wall_torch\b/.test(s)) return DIRS[BACK[at[1]]];
+    return /^(redstone_wire|repeater|comparator|redstone_torch|(\w+_)?rail|\w+_pressure_plate|\w+_door\[.*half=lower.*)(\[|$)/.test(s) ? DIRS.down : null;
+  }
+
+  // ---------- running ----------
+  async function begin() {
+    const got = await read(true);
+    stopWatch();
+    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false;
+    if (!got) { base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
+    base = got;
+    const blocks = [];
+    let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    for (const [k, s] of base) {
+      const c = cellOf(k), d = holds(s);
+      for (let i = 0; i < 3; i++) { if (c[i] < lo[i]) lo[i] = c[i]; if (c[i] > hi[i]) hi[i] = c[i]; }
+      blocks.push(base.items.has(k) ? [...c, s, base.items.get(k)] : [...c, s]);
+      if (d) { const h = keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]); if (!base.has(h)) held.add(h); }
+    }
+    for (const k of held) blocks.push([...cellOf(k), HOLD]);
+    begin.lo = lo; begin.hi = hi;
+    sim = CORE.open({ facts: FACTS });
+    absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
+    sim.settle();
+    absorb(sim.changed());
+    await clear();
+    if (!base.size) return say("There's nothing to run yet. Build a circuit, then press Start over.");
+    next = performance.now();
+    await flush(); await tell(true);
+    wind();
+  }
+  const clear = async () => { await blockbrush.view.look({ fresh: true }).catch(looksOff); marks0 = ""; await blockbrush.view.mark({}); };
+  // what the simulator says has changed
+  function absorb(list) {
+    for (const [x, y, z, text, more] of list) {
+      if (/^(glow_)?item_frame\b/.test(text)) continue;
+      const k = keyOf(x, y, z), was = moving.get(k);
+      dirty.add(k);
+      let now = null;
+      if (more && more[0] === "~") {
+        const [, carries, how] = more.split("~"), d = DIRS[/facing=(\w+)/.exec(text)[1]];
+        now = { carries, d, out: how[0] === "e", own: how[1] === "s", n: +how[2] };
+        moving.set(k, now);
+      } else if (was) moving.delete(k);
+      // a piston coming in draws its head in the places ahead of it
+      for (const f of [was, now]) if (f && f.own && !f.out) for (const n of [1, 2]) dirty.add(keyOf(x + n * f.d[0], y + n * f.d[1], z + n * f.d[2]));
+      for (let i = 0, c = [x, y, z]; i < 3; i++) if (c[i] < begin.lo[i] - FAR || c[i] > begin.hi[i] + FAR) tooFar = true;
+      if (sim && text === "air" && !base.has(k)) continue;
+      if (sim && was === undefined && !now) for (const d of SIX) if (/^(water|lava)\b/.test(sim.raw(x + d[0], y + d[1], z + d[2]).name)) { missed("fluid", "water", "Water and lava stay where they are", k); break; }
+    }
+  }
+  function step() {
+    absorb(sim.tick(1)[0].changed);
+    ticks++;
+    notRun();
+  }
+  // what the game would do from here and this doesn't: once for each place
+  const seenLost = () => (notRun.seen || (notRun.seen = new Set()));
+  function missed(why, block, text, k) {
+    let m = missing.get(why);
+    if (!m) missing.set(why, m = { block, text, at: new Set() });
+    m.at.add(k);
+  }
+  function notRun() {
+    if (sim.unmade.size + sim.unrun.size === seenLost().size) return;
+    for (const [set, made] of [[sim.lost(), false], [sim.unmadeAt(), true]]) for (const [x, y, z] of set) {
+      const k = keyOf(x, y, z), id = (made ? "m" : "l") + k;
+      if (seenLost().has(id)) continue;
+      seenLost().add(id);
+      if (held.has(k)) continue;
+      const name = sim.raw(x, y, z).name;
+      if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
+      else if (/^(dispenser|dropper|crafter)$/.test(name)) missed("throw", name, "What it throws out isn't followed", k);
+      else if (/sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$|^scaffolding$/.test(name)) missed("fall", name, "Falling blocks stay where they are", k);
+      else missed("drop", "air", "Items from broken blocks aren't followed", k);
+    }
+  }
+  // Ticks by the clock. A circuit too big for that runs as fast as it can, and the picture still comes along.
+  let timer = 0;
+  const stopWatch = () => { clearTimeout(timer); timer = 0; };
+  function wind() {
+    stopWatch();
+    if (playing && sim && !tooFar) timer = setTimeout(turn, Math.max(4, Math.min(60, next - performance.now())));
+  }
+  function turn() {
+    const t0 = performance.now(), every = TICK / speed;
+    if (t0 - next > 1000) next = t0;        // the tab was away
+    while (next <= t0 && !tooFar) {
+      step(); next += every;
+      if (performance.now() - t0 > 40) { slow = next < t0 - every; next = Math.max(next, t0); break; }
+    }
+    if (tooFar) playing = false;
+    flush(); tell();
+    if (tooFar) buttons();
+    wind();
+  }
+
+  // ---------- showing it ----------
+  // what stands at a place now, as view.look takes it; null for the build's own block
+  const moved = (name, d, by) => by ? { name: "minecraft:" + name, shift: d.map(v => v * by) } : "minecraft:" + name;
+  function seen(k) {
+    const [x, y, z] = cellOf(k), f = moving.get(k), s = sim.raw(x, y, z);
+    if (f && f.own && !f.out) return moved(f.n < 2 ? f.carries.replace("extended=false", "extended=true") : f.carries, f.d, 0);
+    if (f) return moved(f.carries, f.d, f.out ? f.n / 2 - 1 : 1 - f.n / 2);
+    if (s.air) {
+      const h = head(x, y, z);
+      if (h) return h;
+      return base.has(k) ? "air" : null;
+    }
+    return s.key === base.get(k) || held.has(k) && s.key === HOLD ? null : "minecraft:" + s.key;
+  }
+  // The head of a piston coming in: in the place ahead of it, or, when the block it pulls is on its way there, drawn from one further on
+  function head(x, y, z) {
+    for (const n of [1, 2]) for (const d of SIX) {
+      const f = moving.get(keyOf(x - n * d[0], y - n * d[1], z - n * d[2]));
+      if (!f || !f.own || f.out || f.n > 1 || f.d[0] !== d[0] || f.d[1] !== d[1] || f.d[2] !== d[2]) continue;
+      if (n === 2 && sim.raw(x - d[0], y - d[1], z - d[2]).air) continue;
+      const facing = /facing=(\w+)/.exec(f.carries)[1];
+      return moved(`piston_head[facing=${facing},short=false,type=${f.carries.startsWith("sticky") ? "sticky" : "normal"}]`, d, 1 - n - f.n / 2);
+    }
+    return null;
+  }
+  // only what differs from what's on screen is sent, one message at a time
+  let sending = null, broken = "";
+  function flush() {
+    if (sending || !sim || !dirty.size) return sending || Promise.resolve();
+    const at = new Map(), palette = [], xyz = [], ids = [], was = [];
+    for (const k of dirty) {
+      const v = seen(k), id = v && typeof v === "object" ? v.name + "|" + v.shift : v || "";
+      if ((shown.get(k) || "") === id) continue;
+      was.push([k, shown.get(k)]);
+      if (id) shown.set(k, id); else shown.delete(k);
+      let i = at.get(id); if (i === undefined) { at.set(id, i = palette.length); palette.push(v); }
+      xyz.push(...cellOf(k)); ids.push(i);
+    }
+    dirty = new Set();
+    if (!ids.length) return Promise.resolve();
+    const mine = sim;
+    return sending = blockbrush.view.look({ blocks: { palette, xyz: Int32Array.from(xyz), ids: Uint16Array.from(ids) } }).then(() => { sending = null; if (dirty.size && !playing) return flush(); }, e => {
+      sending = null;
+      if (mine === sim) for (const [k, id] of was) { dirty.add(k); if (id) shown.set(k, id); else shown.delete(k); }
+      if (e.code === "rate-limited" || e.code === "busy") { if (!playing) setTimeout(flush, 50); } else looksOff(e);
+    });
+  }
+  function looksOff(e) {
+    if (e.code === "stopped") return;
+    playing = false; stopWatch(); buttons();
+    broken = e.code === "taken" ? "Another plugin is showing blocks in the view. Stop it, then press Start over." : e.code === "too-big" ? "That's more changing blocks than can be shown at once." : "It can't be shown: " + e.message;
+    tell(true);
+  }
+
+  // ---------- the panel ----------
+  const isUsed = s => /^(lever|target)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
+  async function click(at) {
+    if (!sim) return;
+    const [x, y, z] = at, s = sim.raw(x, y, z);
+    if (isUsed(s.name)) { sim.use(x, y, z); spot = null; }
+    else if (s.name === "observer") { const d = DIRS[s.p.facing], n = [x + d[0], y + d[1], z + d[2]]; sim.fit(Object.keys(DIRS).indexOf(s.p.facing), x, y, z, ...n, sim.get(...n), 2, 512); spot = at; }
+    else spot = at;
+    absorb(sim.changed());
+    if (isUsed(s.name)) spot = at;
+    await flush(); await tell(true);
+  }
+  // the block clicked, in a few words
+  function about([x, y, z]) {
+    const k = keyOf(x, y, z), f = moving.get(k), s = sim.raw(x, y, z), name = f ? f.carries.split("[")[0] : s.name, rows = [];
+    const say = (value, more) => rows.unshift({ ...(FACTS.has(name) && !s.air ? { block: "minecraft:" + name } : null), text: words(name), value }, ...(more || []));
+    if (f) say("on its way");
+    else if (s.air) return [{ text: "Nothing here now" }];
+    else if (s.wire) say("signal " + s.p.power);
+    else if (name === "comparator") say("gives " + (+(sim.moreAt(x, y, z) || "=0").slice(1)));
+    else if (name === "repeater") say(s.v.locked ? "locked, " + (s.v.powered ? "on" : "off") : s.v.powered ? "on" : "off", [{ text: "Delay in game ticks", value: s.v.delay * 2 }]);
+    else if (/torch$/.test(name)) say(s.v.lit ? "on" : "off");
+    else if (s.v.powered !== undefined && s.source) say(s.v.powered ? "on" : "off");
+    else {
+      const p = sim.bestPower(x, y, z), what = sim.moreAt(x, y, z);
+      say(p ? "gets signal " + p : "gets no signal");
+      if (what && what[0] === "{") {
+        const items = what.slice(1, -1).split(",").filter(Boolean).map(t => t.split(":"));
+        for (const [, it, n] of items) { const [id, more] = it.split("#"); rows.push({ ...(FACTS.has(id) ? { block: "minecraft:" + id } : null), text: words(id) + (more ? ", named or changed" : ""), value: +n }); }
+        if (!items.length) rows.push({ text: "Nothing in it" });
+      }
+    }
+    return rows;
+  }
+  function say(text) { broken = text; return tell(true); }
+  function status() {
+    if (broken) return broken;
+    if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
+    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.`;
+    return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
+  }
+  // the panel's words, a few times a second at most, and only when they say something new
+  let told = 0, telling = false, again = false;
+  async function tell(now) {
+    const t = performance.now();
+    if (telling) { again = again || !!now; return; }
+    if (!now && t - told < 250) return;
+    told = t; telling = true;
+    try {
+      const text = status(), here = spot && sim ? about(spot) : [], off = [...missing.values()].map(m => ({ ...(m.block !== "air" ? { block: "minecraft:" + m.block } : null), text: m.text, value: m.at.size }));
+      const rows = JSON.stringify([here, off]), fields = [];
+      if (text !== words0) { words0 = text; fields.push({ id: "status", kind: "note", text }); }
+      if (rows !== rows0) { rows0 = rows; fields.push({ id: "here", kind: "list", rows: here, hidden: !here.length }, { id: "off", kind: "list", rows: off, hidden: !off.length }); }
+      if (fields.length) await blockbrush.panel.update({ fields });
+      await mark();
+    } catch (e) { if (e.code !== "stopped" && e.code !== "rate-limited") throw e; words0 = rows0 = ""; }
+    finally { telling = false; }
+    if (again) { again = false; return tell(true); }
+  }
+  // a frame round the block clicked, amber ones where something isn't run
+  async function mark() {
+    const at = [], ids = [];
+    if (spot && sim) { at.push(...spot); ids.push(0); }
+    for (const [why, m] of missing) if (why !== "empty") for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
+    const id = at.join() + "/" + ids.length;
+    if (id === marks0) return;
+    marks0 = id;
+    await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
+  }
+  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, { id: "one", label: "One tick" }, { id: "over", label: "Start over" }];
+  const buttons = () => blockbrush.panel.update({ buttons: three() }).catch(() => {});
+
+  // ---------- what the player does ----------
+  // one thing at a time, in the order it came
+  let line = Promise.resolve();
+  const then = fn => (line = line.then(fn).catch(e => { if (e.code !== "stopped") { playing = false; stopWatch(); buttons(); return say("Something went wrong: " + e.message); } }));
+  const over = () => { broken = ""; seenLost().clear(); return begin(); };
+  // The player changed the build: the same places change in the circuit, as if the block was put there by hand
+  async function follow() {
+    if (!sim) return;
+    const got = await read(false), change = [];
+    for (const [k, s] of got) if (base.get(k) !== s) change.push([k, s]);
+    for (const k of base.keys()) if (!got.has(k)) change.push([k, "air"]);
+    // what was put into a container or taken out by hand
+    const text = (m, k) => JSON.stringify(m.items.get(k) || []);
+    const filled = [...new Set([...got.items.keys(), ...base.items.keys()])].filter(k => got.has(k) && (got.items.has(k) || base.get(k) === got.get(k)) && ((base.get(k) || "").split("[")[0] !== got.get(k).split("[")[0] || text(base, k) !== text(got, k)));
+    if (!change.length && !filled.length) return;
+    if (change.length > 2000) return over();
+    base = got;
+    for (const [k, s] of change) {
+      const c = cellOf(k), d = s !== "air" && holds(s), h = d && keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]);
+      held.delete(k);
+      if (d && sim.raw(...cellOf(h)).air && !base.has(h)) { held.add(h); sim.put(...cellOf(h), HOLD); }
+      sim.put(...c, s);
+      shown.delete(k); dirty.add(k);
+    }
+    for (const k of filled) { const c = cellOf(k); if (sim.raw(...c).name === base.get(k).split("[")[0]) sim.refill(...c, base.items.get(k) || []); }
+    absorb(sim.changed());
+    await flush(); await tell(true);
+  }
+  blockbrush.on("pick.clicked", h => then(() => click(h.at)));
+  blockbrush.on("build.changed", () => then(follow));
+  blockbrush.on("panel.changed", e => then(() => {
+    values = e.values;
+    if (e.id === "what") return over();
+    speed = +values.speed; next = performance.now(); wind();
+  }));
+  blockbrush.on("panel.pressed", e => then(async () => {
+    if (e.id === "over") { playing = true; await over(); return buttons(); }
+    if (!sim || tooFar) return;
+    playing = e.id === "play" && !playing;
+    if (e.id === "one") { step(); await flush(); await tell(true); } else { next = performance.now(); tell(true); }
+    wind();
+    return buttons();
+  }));
+  then(async () => {
+    values = (await blockbrush.panel.show({
+      title: "Redstone tester",
+      fields: [
+        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it, or an observer to set it off. Any other block tells you its signal." },
+        { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
+        { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
+        { id: "status", kind: "note", text: "Reading the build." },
+        { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
+        { id: "off", kind: "list", label: "Not run here", rows: [], hidden: true }
+      ],
+      buttons: three()
+    })).values;
+    await begin();
+    await blockbrush.pick.start({ hint: "click a lever, button or door" });
+  });
+}
