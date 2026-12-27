@@ -11,7 +11,8 @@ function tester(CORE, FACTS) {
   const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
   const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
   const cellOf = k => { const xy = Math.floor(k / 524288); return [Math.floor(xy / 8192) - 262144, xy % 8192 - 4096, k % 524288 - 262144]; };
-  const words = name => { const t = name.replace(/_/g, " "); return t[0].toUpperCase() + t.slice(1); };
+  const NAMED = { redstone_wire: "Redstone dust", redstone_wall_torch: "Redstone torch" };
+  const words = name => { if (NAMED[name]) return NAMED[name]; const t = name.replace(/_/g, " "); return t[0].toUpperCase() + t.slice(1); };
 
   let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
@@ -79,6 +80,9 @@ function tester(CORE, FACTS) {
     }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
+    // a build keeps no contents, and a sorter or a hopper clock needs its items to work
+    for (const [k, s] of base) if (/^(hopper|dropper|dispenser)\b/.test(s)) missed("empty", "hopper", "Hoppers and chests are empty here", k);
+      else if (/^(barrel|\w*chest|\w*shulker_box)\b/.test(s)) { const c = cellOf(k); if (Object.keys(DIRS).slice(2).some(d => [1, 2].some(n => (base.get(keyOf(c[0] + n * DIRS[d][0], c[1], c[2] + n * DIRS[d][2])) || "").startsWith("comparator[facing=" + BACK[d])))) missed("empty", "hopper", "Hoppers and chests are empty here", k); }
     sim = CORE.open({ facts: FACTS });
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
     sim.settle();
@@ -272,7 +276,7 @@ function tester(CORE, FACTS) {
   async function mark() {
     const at = [], ids = [];
     if (spot && sim) { at.push(...spot); ids.push(0); }
-    for (const m of missing.values()) for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
+    for (const [why, m] of missing) if (why !== "empty") for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
     const id = at.join() + "/" + ids.length;
     if (id === marks0) return;
     marks0 = id;
@@ -324,7 +328,7 @@ function tester(CORE, FACTS) {
     values = (await blockbrush.panel.show({
       title: "Redstone tester",
       fields: [
-        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it. Any other block tells you its signal." },
+        { id: "how", kind: "note", text: "Click a lever, a button, a door or a pressure plate to use it, or an observer to set it off. Any other block tells you its signal." },
         { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "status", kind: "note", text: "Reading the build." },

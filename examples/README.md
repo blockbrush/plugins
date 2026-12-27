@@ -6,6 +6,7 @@ Small plugins of our own, to read and copy. Each folder is a whole plugin: `plug
 |---|---|---|
 | [explosion](explosion/) | a click tool: rings round the block under the pointer, reads the blocks round a click, erases and changes blocks as one undo step, a command to copy | `read-clicks`, `change-blocks` |
 | [who-can-spawn](who-can-spawn/) | a click tool that explains: reads the blocks round a click, works out the light, marks spots in the view, a long list of choices in groups, settings that show only when they matter, follows changes to the build | `read-clicks` |
+| [redstone-tester](redstone-tester/) | a simulation in the view: other blocks shown in place of the build's with `view.look`, a clock of its own, clicks that use what's there, a big table packed into one script. Made from the files in `scripts/redstone` by `node scripts/redstone/build.js` | `read-build`, `read-selection`, `read-clicks` |
 | [spiral-stairs](spiral-stairs/) | a shape for the Shape tool: only settings and the blocks they make, going up or down from the side clicked, clearing its way or filling in only where it's empty | `change-blocks` |
 | [block-stats](block-stats/) | a tool for the selection: reads it, follows its changes, shows the result in a list, and replaces the block picked in it, or takes it out | `read-selection`, `change-blocks` |
 | [build-up](build-up/) | a plugin for Video mode: reads the timeline and its objects, adds motions and camera keys as one undo step, and takes its own away again | `edit-timeline` |
