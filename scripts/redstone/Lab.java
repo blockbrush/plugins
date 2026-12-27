@@ -17,7 +17,7 @@
 //                           nothing hears of it. It's listed as if it were a block, "gone" after it when it has fallen
 //   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing
 //   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
-//   Dropped items are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
+//   Dropped items and experience are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
 //   a lectern's "{page:written_book:pages}", which is how it's filled too), a comparator's in its output, "=n";
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
@@ -228,6 +228,12 @@ public class Lab {
       if (slot < 0 || slot >= items.size()) throw new IllegalArgumentException("no slot " + slot);
       items.set(slot, it);
     }
+    // a furnace's cooking starts as when things are put in by hand; without this it would be done in one tick
+    if (be instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity) {
+      Class<?> c = net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity.class;
+      Method time = c.getDeclaredMethod("getTotalCookTime", net.minecraft.server.level.ServerLevel.class, c); time.setAccessible(true);
+      for (var e : java.util.Map.of("cookingTotalTime", (Integer) time.invoke(null, level, be), "cookingTimer", 0).entrySet()) { Field f = c.getDeclaredField(e.getKey()); f.setAccessible(true); f.setInt(be, e.getValue()); }
+    }
   }
 
   static void run(String[] a) throws Exception {
@@ -298,6 +304,7 @@ public class Lab {
   static void noDrops() {
     BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
     for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b).inflate(8), e -> true)) e.discard();
+    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.ExperienceOrb.class, AABB.of(b).inflate(8), e -> true)) e.discard();
   }
 
   // is there a block in the layer n cells outside the space; with clear, they're taken away
@@ -428,7 +435,7 @@ public class Lab {
     }
     return shapes.computeIfAbsent(b.length() == 0 ? "-" : b.toString(), k -> shapes.size());
   }
-  static void facts() {
+  static void facts() throws Exception {
     var g = net.minecraft.world.level.EmptyBlockGetter.INSTANCE; BlockPos o = BlockPos.ZERO;
     for (Block b : BuiltInRegistries.BLOCK) {
       out.println("b " + BuiltInRegistries.BLOCK.getKey(b).getPath());
@@ -473,13 +480,32 @@ public class Lab {
       if (st.has(net.minecraft.core.component.DataComponents.BREWING_FUEL)) out.println("x is " + name + " brewing_fuel");
       var recipes = level.recipeAccess();
       if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.BREWING_REAGENTS).test(st)) out.println("x is " + name + " brewing_reagents");
-      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.FURNACE_INPUT).test(st)) out.println("x is " + name + " furnace_cooks");
-      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.BLAST_FURNACE_INPUT).test(st)) out.println("x is " + name + " blast_furnace_cooks");
-      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.SMOKER_INPUT).test(st)) out.println("x is " + name + " smoker_cooks");
+      cooking(name, st, "furnace", Blocks.FURNACE, net.minecraft.world.item.crafting.RecipeType.SMELTING);
+      cooking(name, st, "blast_furnace", Blocks.BLAST_FURNACE, net.minecraft.world.item.crafting.RecipeType.BLASTING);
+      cooking(name, st, "smoker", Blocks.SMOKER, net.minecraft.world.item.crafting.RecipeType.SMOKING);
       if (net.minecraft.world.item.crafting.PotionIngredient.isPotionInput(st, recipes)) out.println("x is " + name + " potion_inputs");
       if (st.is(net.minecraft.tags.ItemTags.LECTERN_BOOKS)) out.println("x is " + name + " lectern_books");
       if (st.is(net.minecraft.tags.ItemTags.BOOKSHELF_BOOKS)) out.println("x is " + name + " bookshelf_books");
       if (st.is(net.minecraft.tags.ItemTags.FURNACE_FUEL_BOTTOM_TAKEABLE)) out.println("x is " + name + " furnace_fuel_bottom_takeable");
     }
+  }
+
+  // what a furnace of one kind makes of an item, how long that takes and the experience it leaves; how long the item burns in it,
+  // how many times faster that cooks, and what's left of it
+  static <T extends net.minecraft.world.item.crafting.AbstractCookingRecipe> void cooking(String name, net.minecraft.world.item.ItemStack st, String kind, Block b, net.minecraft.world.item.crafting.RecipeType<T> type) throws Exception {
+    var in = new net.minecraft.world.item.crafting.SingleRecipeInput(st);
+    var found = level.recipeAccess().getRecipeFor(type, in, level);
+    if (found.isPresent()) {
+      var r = found.get().value(); var made = r.assemble(in);
+      if (!made.getComponentsPatch().isEmpty()) throw new IllegalStateException(kind + " makes something out of the ordinary of " + name);
+      out.println("x " + kind + "_makes " + name + " " + BuiltInRegistries.ITEM.getKey(made.getItem()).getPath() + ":" + made.getCount() + ":" + r.cookingTime() + ":" + r.experience());
+    }
+    var be = ((net.minecraft.world.level.block.EntityBlock) b).newBlockEntity(new BlockPos(0, 100, 0), b.defaultBlockState()); be.setLevel(level);
+    Class<?> c = net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity.class;
+    Method burn = c.getDeclaredMethod("getBurnDuration", net.minecraft.server.level.ServerLevel.class, net.minecraft.world.item.ItemStack.class), speed = c.getDeclaredMethod("getSpeedMultiplier", net.minecraft.server.level.ServerLevel.class, net.minecraft.world.item.ItemStack.class);
+    burn.setAccessible(true); speed.setAccessible(true);
+    int n = (Integer) burn.invoke(be, level, st); float f = (Float) speed.invoke(be, level, st);
+    for (int i = 0; i < 20; i++) if ((Integer) burn.invoke(be, level, st) != n || (Float) speed.invoke(be, level, st) != f) throw new IllegalStateException(name + " burns by chance in a " + kind);
+    if (n != 0 || f != 1f) { var left = st.getItem().getCraftingRemainder(); out.println("x " + kind + "_burns " + name + " " + n + ":" + f + ":" + (left == null ? "-" : BuiltInRegistries.ITEM.getKey(left.create().getItem()).getPath() + "*" + left.count())); }
   }
 }

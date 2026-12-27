@@ -6,7 +6,8 @@
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
-//     items: { songs: { disc: [signal, ticks] }, compost: { item: which chance }, lectern_books: [items...], jukebox_containers: [blocks...]... }
+//     items: { songs: { disc: [signal, ticks] }, compost: { item: which chance }, makes: { furnace: { item: [made, how many, ticks, experience] }, ... },
+//              burns: { furnace: [[ticks, times faster, what's left of it or null, [items...]]...], ... }, lectern_books: [items...], jukebox_containers: [blocks...]... }
 //     shapes: [[[x0, y0, z0, x1, y1, z1]...]...] }  every different set of boxes, in sixteenths of a block
 //   p   { prop: [values...] }: the block's properties, names alphabetical, values in the game's order; left out when it has none
 //   d   [values...]: the default state's value of each property, in p's order
@@ -85,7 +86,19 @@ function stack(item) {
 let sets = null;
 function is(what, name) { const d = data(); if (!sets || sets.d !== d) sets = { d, by: {} }; return (sets.by[what] || (sets.by[what] = new Set(d.items[what] || []))).has(name); }
 const song = item => data().items.songs[item] || null, compost = item => data().items.compost[item] || null;
+// what a furnace, blast furnace or smoker makes of an item: { id, n, time, xp }, null for nothing
+const cooks = (kind, item) => { const m = data().items.makes[kind]; if (!Object.prototype.hasOwnProperty.call(m, item)) return null; const [id, n, time, xp] = m[item]; return { id, n, time, xp }; };
+// how an item burns in it: { ticks, speed, left } (left: what stays behind of it, or null), null when it doesn't
+let fuels = null;
+function burns(kind, item) {
+  const d = data();
+  if (!fuels || fuels.d !== d) {
+    fuels = { d, by: {} };
+    for (const k in d.items.burns) { const m = fuels.by[k] = new Map(); for (const [ticks, speed, left, items] of d.items.burns[k]) for (const i of items) m.set(i, { ticks, speed, left }); }
+  }
+  return fuels.by[kind].get(item) || null;
+}
 // the boxes of a shape by its number, in blocks
 let boxes = null;
 function shape(i) { const d = data(); if (!boxes || boxes.d !== d) { boxes = d.shapes.map(l => l.map(b => b.map(v => v / 16))); boxes.d = d; } return boxes[i]; }
-module.exports = { use, shape, is, song, compost, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };
+module.exports = { use, shape, is, song, compost, cooks, burns, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };

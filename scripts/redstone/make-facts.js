@@ -8,6 +8,15 @@ const KEYS = ["conductor", "sturdy", "center", "rigid", "source", "air", "solid"
   try { blocks = await lab.facts(); } finally { await lab.close(); }
   const kinds = [], kindOf = new Map(), kind = f => { const k = f.join(","); if (!kindOf.has(k)) { kindOf.set(k, kinds.length); kinds.push(f); } return kindOf.get(k); };
   const out = { version: lab.version, keys: KEYS, kinds, blocks: {}, stacks: blocks.stacks || {}, dispense: blocks.dispense || {}, lists: blocks.lists || {}, shapes: blocks.shapes, items: blocks.items };
+  // what furnaces make, and what burns in them, the items that burn alike together
+  const I = blocks.items; I.makes = {}; I.burns = {};
+  for (const k of ["furnace", "blast_furnace", "smoker"]) {
+    I.makes[k] = Object.fromEntries(Object.entries(I[k + "_makes"]).map(([i, v]) => { const [id, n, time, xp] = v.split(":"); return [i, [id, +n, +time, +xp]]; }));
+    const alike = new Map();
+    for (const [i, v] of Object.entries(I[k + "_burns"])) { if (!alike.has(v)) alike.set(v, []); alike.get(v).push(i); }
+    I.burns[k] = [...alike].map(([v, items]) => { const [ticks, speed, left] = v.split(":"); if (left !== "-" && !left.endsWith("*1")) throw new Error("more than one left of a fuel"); return [+ticks, +speed, left === "-" ? null : left.slice(0, -2), items]; });
+    delete I[k + "_makes"]; delete I[k + "_burns"];
+  }
   let states = 0;
   for (const b of blocks) {
     states += b.states.length;

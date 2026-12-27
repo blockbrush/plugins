@@ -133,7 +133,7 @@ function tester(CORE, FACTS) {
       seenLost().add(id);
       if (held.has(k)) continue;
       const name = sim.raw(x, y, z).name;
-      if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else if (name === "brewing_stand") missed("brew", name, "Brewing isn't run", k); else missed("cook", name, "Cooking isn't run", k); }
+      if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
       else if (/^(dispenser|dropper|crafter)$/.test(name)) missed("throw", name, "What it throws out isn't followed", k);
       else if (/sand$|gravel$|_concrete_powder$|anvil$|^dragon_egg$|^scaffolding$/.test(name)) missed("fall", name, "Falling blocks stay where they are", k);
       else missed("drop", "air", "Items from broken blocks aren't followed", k);
@@ -230,7 +230,7 @@ function tester(CORE, FACTS) {
     const k = keyOf(x, y, z), f = moving.get(k), s = sim.raw(x, y, z), name = f ? f.carries.split("[")[0] : s.name, rows = [];
     const say = (value, more) => rows.unshift({ ...(FACTS.has(name) && !s.air ? { block: "minecraft:" + name } : null), text: words(name), value }, ...(more || []));
     if (f) say("on its way");
-    else if (s.air) say("nothing here now");
+    else if (s.air) return [{ text: "Nothing here now" }];
     else if (s.wire) say("signal " + s.p.power);
     else if (name === "comparator") say("gives " + (+(sim.moreAt(x, y, z) || "=0").slice(1)));
     else if (name === "repeater") say(s.v.locked ? "locked, " + (s.v.powered ? "on" : "off") : s.v.powered ? "on" : "off", [{ text: "Delay in game ticks", value: s.v.delay * 2 }]);

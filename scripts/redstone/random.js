@@ -85,9 +85,11 @@ const ITEMS = ["cobblestone", "cobblestone", "iron_ingot", "iron_ingot", "redsto
 const D_ITEMS = ["cobblestone", "redstone", "stick", "glowstone", "glass_bottle", "honeycomb", "red_shulker_box", "shulker_box"];
 // with crafters, furnaces, brewing stands about: mostly things nothing is made of, so what isn't run seldom starts
 const DULL = ["ender_pearl", "ender_pearl", "saddle", "rabbit_foot", "stick", "glass_bottle", "blaze_powder", "bucket", "pumpkin_pie", "written_book"], ROTTING = ["oak_leaves", "bread", "melon_slice", "pumpkin_pie", "cake", "apple"];
-const FOR = { brewing_stand: ["glass_bottle", "potion", "blaze_powder"], furnace: ["stick", "saddle", "ender_pearl", "bucket"] }; FOR.blast_furnace = FOR.smoker = FOR.furnace;
+const FOR = { brewing_stand: ["glass_bottle", "potion", "blaze_powder"], furnace: ["stick", "saddle", "bucket", "coal", "bamboo", "lava_bucket", "wet_sponge", "raw_iron", "raw_iron", "cod", "cod", "cobblestone", "oak_log"] }; FOR.blast_furnace = FOR.smoker = FOR.furnace;
+const COOKED = ["raw_iron", "raw_iron", "iron_ore", "cod", "cod", "cobblestone", "oak_log", "wet_sponge", "saddle"], FUELS = [["coal", 2], ["stick", 1], ["stick", 5], ["bamboo", 9], ["oak_planks", 1], ["lava_bucket", 1], ["bucket", 1]];
 function stuff(r, s, items = /^dispenser/.test(s) ? D_ITEMS : ITEMS) {
   const own = HOLDS[F.parse(s).name]; if (own) return own(r, s);
+  if (/furnace|smoker/.test(s) && r.p(0.75)) return [[0, r.pick(COOKED), r.int(1, 6)], [1, ...r.pick(FUELS)], [2, r.pick(["iron_ingot", "cooked_cod", "stone", "charcoal", "sponge"]), r.pick([1, 62, 63, 64])]].filter((_, i) => r.p([0.9, 0.85, 0.25][i]));
   const n = slotsOf(s), used = new Set(), out = [];
   for (let i = r.int(1, Math.min(n, r.p(0.3) ? n : 4)); i--;) {
     const slot = r.int(0, n - 1); if (used.has(slot)) continue; used.add(slot);
@@ -324,6 +326,7 @@ function circuit(seed, opts = {}) {
   for (const f of frames) blocks.push([f[0] + ox, f[1] + oy, f[2] + oz, f[3], f[4]]);
   // what is done to it
   const steps = [], long = r.p(0.08), hung = has("item_frame") ? frames.filter(f => settledFrame(get, f)) : []; let total = 0;
+  const cooks = cells.some(c => /furnace|smoker/.test(c[3])) && r.p(0.7), most = cooks ? 600 : 120;   // long enough for something to be done
   // the steps follow what stands where: a put replaces a block, and what it leaves without a hold falls
   const usable = () => [...g].filter(([, s]) => USABLE.test(s)).map(([k]) => k.split(",").map(Number));
   for (let i = r.int(3, 10); i--;) {
@@ -340,7 +343,7 @@ function circuit(seed, opts = {}) {
       // a frame there or on it falls at its next look, and can't be used after
       for (let j = hung.length - 1; j >= 0; j--) if (key(...hung[j]) === key(...p) || !settledFrame(get, hung[j])) hung.splice(j, 1);
     }
-    const n = Math.min(r.int(1, 40), Math.max(1, 120 - total)); steps.push({ tick: n }); total += n;
+    const n = Math.min(r.int(1, cooks ? 160 : 40), Math.max(1, most - total)); steps.push({ tick: n }); total += n;
   }
   // a long wait, then something changes: a burnt-out torch lights again only when a neighbour changes
   if (long) { const p = spot(); steps.push({ tick: r.int(200, 260) }, { put: [p[0] + ox, p[1] + oy, p[2] + oz, r.pick(["stone", "glass", "air"])] }, { tick: 20 }); }

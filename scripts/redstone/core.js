@@ -26,8 +26,8 @@
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
 // block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
 // bookshelves, shelves (joined rows too), decorated pots, copper chests, crafters, furnaces, brewing stands and composters as
-// containers: filled, emptied, read. Not run: crafting, cooking and brewing themselves (`w.unmade` keeps where one would have
-// started: from there on the game goes another way), other entities a piston would push, dispensers making entities, fluids or
+// containers: filled, emptied, read; furnaces, blast furnaces and smokers cook. Not run: crafting and brewing themselves (`w.unmade`
+// keeps where one would have started: from there on the game goes another way), other entities a piston would push, dispensers making entities, fluids or
 // fire (`w.unrun` keeps where). A comparator reads 0 from what the core has nothing for: a detector rail (its carts aren't run),
 // command blocks, creaking hearts, sculk sensors. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
@@ -183,6 +183,7 @@ class World {
       stackOf(this.T.F, name);
       e.items[slot] = { id: name, n: +n };
     }
+    if (e.kind.filled) e.kind.filled(this, e);
   }
   // a container's contents, a comparator's output or what a moving piston carries, as the lab writes them; undefined for other blocks
   more(k) {
@@ -207,7 +208,7 @@ class World {
     return out;
   }
   // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
-  // (`w.unmade`: where crafting, cooking or brewing would have started, which isn't run either)
+  // (`w.unmade`: where crafting or brewing would have started, which isn't run either)
   lost() { return [...this.unrun].map(unK); }
   unmadeAt() { return [...this.unmade].map(unK); }
   moreAt(x, y, z) { return this.more(K(x, y, z)); }
@@ -1355,23 +1356,68 @@ const crafter = {
 };
 
 // ----- furnaces, blast furnaces, smokers -----
-// What goes in is told to comparators when it's a different thing in the first slot, or when a hopper is done with it. Cooking isn't
-// run (`w.unmade` keeps where it would start).
+// What cooks in the first slot, fuel in the second, what's made in the third. A piece of fuel is used up as cooking starts and burns
+// for its time whether or not there's still something to cook; without fire what was begun goes back two ticks at a time. What
+// each kind makes of an item, how long that takes, how long each fuel burns in it and how much faster it cooks: facts.json.
+// What goes in is told to comparators when it's a different thing in the first slot, or when a hopper is done with it; it's then
+// that cooking starts afresh.
+const cookTime = (w, f) => { const t = f.items[0], r = empty(t) ? null : w.T.F.cooks(f.name, bare(t.id)); return !r ? 200 : f.speed > 0 ? Math.ceil(Math.fround(r.time / f.speed)) : r.time; };
 const furnace = {
-  slots: 3, leaves: spill,
+  slots: 3,
+  // burns: ticks the fire has left; done of total: how far the cooking is; used: what it has cooked, for the experience in it
+  entity: () => ({ burns: 0, done: 0, total: 0, speed: 1, used: new Map() }),
+  // filled as if by hand
+  filled(w, f) { f.total = cookTime(w, f); f.done = 0; },
   box(w, f) {
     const c = boxOf(w, f), is = (what, t) => w.T.F.is(what, bare(t.id));
     return {
       ...c,
-      set(i, t) { const h = f.items[i], same = !empty(t) && !empty(h) && h.id === t.id; f.items[i] = t; if (i === 0 && !same) c.changed(); },
+      set(i, t) { const h = f.items[i], same = !empty(t) && !empty(h) && h.id === t.id; f.items[i] = t; if (i === 0 && !same) { f.total = cookTime(w, f); f.done = 0; c.changed(); } },
       slotsFor: d => d === D ? [2, 1] : d === U ? [0] : [1],
       canPut: (i, t) => i === 0 || i === 1 && (is("cooking_fuel", t) || bare(t.id) === "bucket" && (empty(f.items[1]) || bare(f.items[1].id) !== "bucket")),
       canGive: (to, i, t, face) => face !== D || i !== 1 || is("furnace_fuel_bottom_takeable", t),
     };
   },
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
-  turn(w, f, s) { const [a, b] = f.items; if (!empty(a) && !empty(b) && w.T.F.is(s.name + "_cooks", bare(a.id)) && w.T.F.is("cooking_fuel", bare(b.id))) w.unmade.add(f.k); },
+  // Its experience falls out with what it holds. The orbs aren't run, but they take the level's random numbers: one for the part
+  // of a point left over, one for each orb.
+  leaves(w, x, y, z, f) {
+    spill(w, x, y, z, f);
+    for (const [n, xp] of f.used.values()) {
+      const all = Math.fround(n * Math.fround(xp)), part = Math.fround(all - Math.floor(all));
+      let left = Math.floor(all);
+      if (part !== 0 && w.rand.nextFloat() < part) left++;
+      while (left > 0) { left -= ORBS.find(v => left >= v); w.rand.nextInt(40); }
+    }
+  },
+  turn(w, f, s) {
+    const F = w.T.F, it = f.items, [a, b] = it, was = f.burns > 0;
+    let lit = was && --f.burns > 0, told = false;
+    if (!empty(a) && (lit || !empty(b))) {
+      const r = F.cooks(s.name, bare(a.id)), h = it[2];
+      if (r && (empty(h) || bare(h.id) === r.id && h.n + r.n <= stackOf(F, r.id))) {
+        if (!lit) {
+          const fuel = F.burns(s.name, bare(b.id));
+          f.burns = fuel ? fuel.ticks : 0; f.speed = fuel ? fuel.speed : 1;
+          if (f.total > 0 && f.done < f.total) { const part = Math.fround(f.done / f.total); f.total = cookTime(w, f); f.done = Math.ceil(Math.fround(part * f.total)); }
+          if (f.burns > 0) { b.n--; if (fuel.left && empty(b)) it[1] = { id: fuel.left, n: 1 }; lit = told = true; }
+        }
+        if (!lit) f.done = 0;
+        else if (++f.done >= f.total) {
+          f.done = 0; f.total = cookTime(w, f); told = true;
+          if (empty(h)) it[2] = { id: r.id, n: r.n }; else h.n += r.n;
+          if (bare(a.id) === "wet_sponge" && !empty(it[1]) && bare(it[1].id) === "bucket") it[1] = { id: "water_bucket", n: 1 };
+          const u = f.used.get(bare(a.id)); if (u) u[0]++; else f.used.set(bare(a.id), [1, r.xp]);
+          a.n--;
+        }
+      } else if (r) f.done = 0;
+    } else if (lit) f.done = 0;
+    else if (f.done > 0) f.done = Math.min(Math.max(f.done - 2, 0), Math.max(f.total, 0));
+    if (was !== lit) { told = true; w.set(f.x, f.y, f.z, w.T.with(s, "lit", lit), TELLS | SHOWS); }
+    if (told) f.c.changed();
+  },
 };
+const ORBS = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
 
 // ----- brewing stands -----
 // Bottles in the first three slots (its state shows which), what's brewed in the fourth, blaze powder in the fifth: one is burnt for
