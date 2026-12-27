@@ -135,6 +135,23 @@ add("a copper bulb put beside a redstone block flips at once", [...floor(4), [0,
 add("a copper bulb clock with two observers", [...floor(5, 3, -1, 0), [0, Y, 0, "waxed_copper_bulb"], [1, Y, 0, "observer[facing=west]"], [2, Y, 0, "waxed_oxidized_copper_bulb"], [2, Y, 1, "observer[facing=north]"],
   [2, Y, 2, "redstone_wire"], [1, Y, 2, "redstone_wire"], [0, Y, 2, "redstone_wire"], [0, Y, 1, "repeater[facing=south]"], [-1, Y, 0, "stone_button[face=floor]"], [3, Y, 0, "comparator[facing=west]"]],
   [{ use: [-1, Y, 0] }, { tick: 60 }], "wake");
+// dispensers firing: each fed by a button on top, read by a comparator behind
+const fire = (x, n = 6, every = 12) => Array.from({ length: n }, () => [{ use: [x, Y + 1, 0] }, { tick: every }]).flat();
+const disp = (x, facing, items, front) => [[x, Y, 0, `dispenser[facing=${facing}]`, I(...items)], [x, Y + 1, 0, "stone_button[face=floor]"], [x, Y, -1, "comparator[facing=south]"], ...(front ? [front] : [])];
+add("a dispenser throws what it has nothing else to do with", [...floor(3, 3, 0, -1), ...disp(1, "south", [[0, "cobblestone", 2], [4, "redstone", 1]])], fire(1, 4), "wake");
+add("a dispenser charges a respawn anchor till it's full, then keeps its glowstone", [...floor(3, 3, 0, -1), ...disp(1, "east", [[2, "glowstone", 7]], [2, Y, 0, "respawn_anchor[charges=1]"]), [3, Y, 0, "comparator[facing=west]"], [3, Y - 1, 0, "stone"]], fire(1, 5), "wake");
+add("a dispenser fills bottles at a full beehive", [...floor(5, 3, 0, -1), ...disp(1, "east", [[0, "glass_bottle", 1], [3, "glass_bottle", 2]], [2, Y, 0, "beehive[honey_level=5]"]), [3, Y, 0, "comparator[facing=west]"]],
+  [...fire(1, 2), { put: [2, Y, 0, "bee_nest[honey_level=5]"] }, { tick: 2 }, ...fire(1, 2), { put: [2, Y, 0, "beehive[honey_level=5]"] }, { tick: 2 }, ...fire(1, 2)], "wake");
+add("a dispenser with no room throws the honey bottle", [...floor(3, 3, 0, -1), ...disp(1, "east", [[0, "glass_bottle", 2], [1, "stone", 64], [2, "stone", 64], [3, "dirt", 64], [4, "stone", 64], [5, "stone", 64], [6, "dirt", 64], [7, "stone", 64], [8, "stone", 64]], [2, Y, 0, "bee_nest[honey_level=5]"])],
+  [{ use: [1, Y + 1, 0] }, { tick: 12 }], "wake");
+add("a dispenser places shulker boxes", [...floor(4, 4, 0, -1), ...disp(1, "east", [[0, "shulker_box", 1], [5, "red_shulker_box", 1], [6, "red_shulker_box", 1], [8, "lime_shulker_box", 1]]), [3, Y, 0, "comparator[facing=west]"],
+  [0, Y + 2, 2, "dispenser[facing=up]", I([0, "blue_shulker_box", 1], [4, "blue_shulker_box", 1])], [0, Y + 1, 2, "lever[face=floor]"], [0, Y, 2, "stone"]],
+  [...fire(1, 2), { put: [2, Y, 0, "air"] }, { put: [2, Y - 1, 0, "air"] }, { tick: 2 }, ...fire(1, 2), { put: [2, Y, 0, "redstone_wire"] }, { tick: 2 }, ...fire(1, 2), { use: [0, Y + 1, 2] }, { tick: 10 }], "wake");
+add("a dispenser waxes copper with honeycomb", [...floor(4, 3, 0, -1), ...disp(1, "east", [[1, "honeycomb", 4]], [2, Y, 0, "copper_bulb[lit=true]"]), [3, Y, 0, "comparator[facing=west]"]], fire(1, 3), "wake");
+add("a dispenser waxes one half of a copper door, and the other follows", [...floor(3, 3, 0, -1), ...disp(0, "east", [[0, "honeycomb", 2]], [1, Y, 0, "exposed_copper_door[facing=east,half=lower]"]), [1, Y + 1, 0, "exposed_copper_door[facing=east,half=upper]"],
+  [0, Y, 2, "dispenser[facing=north]", I([3, "honeycomb", 1])], [0, Y + 1, 2, "lever[face=floor]"], [0, Y, 1, "copper_trapdoor[facing=east,half=bottom]"]], [...fire(0, 2), { use: [0, Y + 1, 2] }, { tick: 8 }], "wake");
+add("a dispenser lights candles and candle cakes", [...floor(4, 3, 0, -1), ...disp(1, "east", [[0, "flint_and_steel", 1]], [2, Y, 0, "candle_cake"]), [3, Y, 0, "comparator[facing=west]"]],
+  [...fire(1, 2), { put: [2, Y, 0, "blue_candle[candles=3]"] }, { tick: 2 }, ...fire(1, 2), { put: [2, Y, 0, "stone"] }, { tick: 2 }, ...fire(1, 1)], "wake");
 // the same circuits elsewhere: the order dust updates in depends on the place
 const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name); const s = c.script, mv = p => [p[0] + dx, p[1] + dy, p[2] + dz, ...p.slice(3)];
   cases.push({ name: `${name}, at ${dx} ${Y + dy} ${dz}`, script: { mode: s.mode, blocks: s.blocks.map(mv), steps: s.steps.map(t => t.use ? { use: mv(t.use) } : t.put ? { put: mv(t.put) } : t) } }); };

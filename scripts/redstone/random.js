@@ -39,6 +39,7 @@ const KINDS = [
   { name: "barrel", w: 2, items: true, state: r => `barrel[facing=${r.pick([...H4, "up", "down"])}]` },
   { name: "shulker_box", w: 1, items: true, state: r => r.pick(["shulker_box", "red_shulker_box"]) },
   { name: "hopper", w: 5, items: true, state: r => `hopper[facing=${r.pick([...H4, "down", "down"])}]` },
+  { name: "dispenser", w: 2, items: true, state: r => `dispenser[facing=${r.pick([...H4, "up", "down"])}]` },
   { name: "dropper", w: 2, items: true, state: r => `dropper[facing=${r.pick([...H4, "up", "down"])}]` },
 ];
 // blocks a comparator reads by their state; a composter at 7 becomes 8 a second later, a cake falls without a solid block under it
@@ -49,14 +50,16 @@ function readable(r) {
     () => `respawn_anchor[charges=${r.int(0, 4)}]`, () => `copper_golem_statue[copper_golem_pose=${r.pick(["standing", "sitting", "running", "star"])}]`])();
 }
 // what a container holds: how many slots, and the items given to it (stack sizes from the game)
-const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9 };
+const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9, dispenser: 9 };
 const slotsOf = s => { const n = F.parse(s).name; return SLOTS[n] || (/shulker_box$/.test(n) ? 27 : 0); };
 const ITEMS = ["cobblestone", "cobblestone", "iron_ingot", "iron_ingot", "redstone", "oak_sign", "cake", "stick", "red_shulker_box"];
-function stuff(r, s) {
+// what a dispenser is given: things it throws, and things it uses on a block in front; nothing that makes an entity or fire
+const D_ITEMS = ["cobblestone", "redstone", "stick", "glowstone", "glass_bottle", "honeycomb", "red_shulker_box", "shulker_box"];
+function stuff(r, s, items = /^dispenser/.test(s) ? D_ITEMS : ITEMS) {
   const n = slotsOf(s), used = new Set(), out = [];
   for (let i = r.int(1, Math.min(n, r.p(0.3) ? n : 4)); i--;) {
     const slot = r.int(0, n - 1); if (used.has(slot)) continue; used.add(slot);
-    const id = r.pick(ITEMS), max = F.stack(id);
+    const id = r.pick(items), max = F.stack(id);
     out.push([slot, id, r.p(0.25) ? max : r.int(1, max)]);
   }
   return out.sort((a, b) => a[0] - b[0]);
@@ -140,10 +143,30 @@ function circuit(seed, opts = {}) {
   if (has("dropper")) motifs.push(
     () => { const d = r.pick([...H4, "down"]), p = spot(); set(...p, `dropper[facing=${d}]`);                                                               // a dropper into a container, fired by hand
       set(...(d === "down" ? [p[0], p[1] - 1, p[2]] : step(p, d)), r.pick(["chest", "barrel", "hopper[facing=down]", "dropper[facing=up]"]));
-      set(p[0], p[1] + 1, p[2], r.pick(["lever[face=floor,facing=north]", "stone_button[face=floor,facing=north]"])); });
+      set(p[0], p[1] + 1, p[2], r.pick(["lever[face=floor,facing=north]", "stone_button[face=floor,facing=north]"])); want.push([p[0], p[1] + 1, p[2]]); });
+  if (has("dispenser")) motifs.push(motifs[motifs.length - 1], motifs[motifs.length - 1]);
   if (has("reads")) motifs.push(
     () => { const d = r.pick(H4), p = spot(), q = step(p, d); set(...p, readable(r));                                                                    // a comparator reading one, now and then through a block
       const c = r.p(0.4) && set(...q, solid()) ? step(q, d) : q; onTop(...c, `comparator[facing=${OPP[d]}]`); onTop(...step(c, d), "redstone_wire"); });
+  // a dispenser fired by hand at what its item works on; `given` holds what it has, `keep` the places no put may empty
+  const given = new Map(), keep = new Set(), want = [];
+  if (has("dispenser")) motifs.push(
+    () => { let d, p, f;
+      for (let tries = 0; ; tries++) {
+        if (tries === 8) return;
+        d = r.pick([...H4, "down"]); p = spot(); p[1] = Math.min(p[1], H - 2); f = d === "down" ? [p[0], p[1] - 1, p[2]] : step(p, d);
+        if (inside(...f) && !g.has(key(...f)) && !g.has(key(p[0], p[1] + 1, p[2])) && set(...p, `dispenser[facing=${d}]`)) break;
+      }
+      const [front, item] = r.pick([
+        [`respawn_anchor[charges=${r.int(0, 4)}]`, "glowstone"], [`${r.pick(["beehive", "bee_nest"])}[honey_level=${r.p(0.7) ? 5 : r.int(0, 4)}]`, "glass_bottle"],
+        [r.pick(["copper_bulb", "exposed_copper_bulb", "copper_bulb[lit=true]", "waxed_copper_bulb"]), "honeycomb"],
+        [r.pick(["candle_cake", "red_candle_cake", `candle[candles=${r.int(1, 4)}]`, "candle_cake[lit=true]"]), "flint_and_steel"], [null, r.pick(["red_shulker_box", "shulker_box"])]]);
+      if (front) set(...f, front); else g.delete(key(...f));
+      const n = F.stack(item), out = [[r.int(0, 8), item, Math.min(n, r.int(1, 4))]];
+      if (r.p(0.4)) out.push([(out[0][0] + 1 + r.int(0, 7)) % 9, r.pick(D_ITEMS), 1]);
+      given.set(key(...p), out.sort((a, b) => a[0] - b[0]));
+      if (item === "flint_and_steel") { keep.add(key(...f)); keep.add(key(f[0], f[1] - 1, f[2])); under(...f); }
+      set(p[0], p[1] + 1, p[2], r.pick(["lever[face=floor,facing=north]", "stone_button[face=floor,facing=north]"])); });
   for (let i = r.int(1, has("hopper") ? 5 : 4); i--;) r.pick(motifs)();
   // plain random filling
   const fill = Math.round(W * L * (H - 1) * (0.15 + 0.25 * r.f()));
@@ -156,7 +179,7 @@ function circuit(seed, opts = {}) {
   }
   // a hopper near where a dropper throws would catch the item: thrown items aren't run, so none stands there
   // (only the hopper the dropper faces; a put may take that away, and then it throws too)
-  for (const [k, st] of [...g]) if (/^dropper/.test(st)) {
+  for (const [k, st] of [...g]) if (/^(dropper|dispenser)/.test(st)) {
     const [x, y, z] = k.split(",").map(Number), d = { ...DIRS, up: [0, 1, 0], down: [0, -1, 0] }[F.parse(st).props.facing] || [0, 0, -1];
     const f = [x + d[0], y + d[1], z + d[2]];
     for (let a = -2; a <= 2; a++) for (let b = -3; b <= 1; b++) for (let c = -2; c <= 2; c++) {
@@ -183,16 +206,18 @@ function circuit(seed, opts = {}) {
   const holds = c => needs(c[3], c[0], c[1], c[2]).length === 0 && !/_door/.test(c[3]);
   cells.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);
   if (mode === "put") { const a = cells.filter(holds), b = cells.filter(c => !holds(c)); shuffle(r, b); cells = [...a, ...b.sort((p, q) => /_door/.test(p[3]) && /_door/.test(q[3]) ? p[1] - q[1] : 0)]; }
-  const blocks = cells.map(c => { const b = [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]; if (slotsOf(c[3]) && r.p(0.7)) b.push(stuff(r, c[3])); return b; });
+  const blocks = cells.map(c => { const b = [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]; const k = key(c[0], c[1], c[2]); if (given.has(k) && g.get(k) === c[3]) b.push(given.get(k)); else if (slotsOf(c[3]) && r.p(0.7)) b.push(stuff(r, c[3])); return b; });
   // what is done to it
   const steps = [], long = r.p(0.08); let total = 0;
   // the steps follow what stands where: a put replaces a block, and what it leaves without a hold falls
   const usable = () => [...g].filter(([, s]) => USABLE.test(s)).map(([k]) => k.split(",").map(Number));
   for (let i = r.int(3, 10); i--;) {
     const u = usable();
-    if (u.length && r.p(0.65)) { const c = r.pick(u); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz] }); }
+    const w = want.filter(c => USABLE.test(g.get(key(...c)) || ""));
+    if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz] }); }
     else {
       const p = spot(), b = r.pick(["redstone_block", "redstone_block", "stone", "air"]);
+      if (keep.has(key(...p))) continue;
       steps.push({ put: [p[0] + ox, p[1] + oy, p[2] + oz, b] });
       if (b === "air") g.delete(key(...p)); else g.set(key(...p), b);
       settle(g);
@@ -273,10 +298,12 @@ if (require.main === module) (async () => {
       const s = circuit(seed, { kinds }); run++;
       const d = await compare(core, lab, s);
       if (!d) { agreed++; continue; }
-      console.log(`seed ${seed} differs; shrinking`);
-      const small = await shrink(s, async t => (await compare(core, lab, t)) !== null, m => console.log("  " + m));
+      console.log(`seed ${seed} differs:\n` + explain(s, d).split("\nscript:")[0] + "\nshrinking");
+      let small = await shrink(s, async t => (await compare(core, lab, t)) !== null, m => console.log("  " + m));
       const d2 = await compare(core, lab, small);
-      console.log(explain(small, d2));
+      // agreeing now: the difference came from what ran before, not from this circuit; keep it whole
+      if (!d2) { console.log("It agrees when run again: the lab or the core kept something from an earlier circuit."); small = s; }
+      else console.log(explain(small, d2));
       const dir = path.join(__dirname, "failing"); fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, seed + ".json"), JSON.stringify({ ...small, seed }, null, 1) + "\n");
       console.log(`kept in ${path.join(dir, seed + ".json")}`);

@@ -11,7 +11,8 @@
 // doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers,
 // and what comparators read off a block's state: cake, candle cakes, cauldrons, composters (7 turning 8), end portal frames,
 // beehives, respawn anchors, copper golem statues. Copper bulbs flip on each signal that comes.
-// Not run: dispensers firing and droppers into the open (`w.unrun` keeps where it happened), item frames, and comparators
+// Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed. Not run: item
+// frames, dispensers making entities, fluids or fire (`w.unrun` keeps where), and comparators
 // reading furnaces, brewing stands, jukeboxes, lecterns, bookshelves, shelves, pots, crafters, sculk sensors and other
 // block entities. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
@@ -59,7 +60,7 @@ class States {
     for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
     s = {
       name, p: props, v, key, others: null, kind: kindOf(name),
-      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm,
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0,
       wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
       door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
@@ -205,7 +206,13 @@ class World {
     return true;
   }
   remove(x, y, z) { return this.set(x, y, z, this.AIR, TELLS | SHOWS); }
-  breakAt(x, y, z, depth) { if (this.get(x, y, z).air) return false; return this.set(x, y, z, this.AIR, TELLS | SHOWS, depth); }
+  // A block broken by a shape change drops what it holds first, unless told not to: each stack thrown takes three of the
+  // level's random numbers. The item itself isn't run (a hopper under it could take it), so `unrun` notes where.
+  breakAt(x, y, z, depth, drop) {
+    const s = this.get(x, y, z); if (s.air) return false;
+    if (drop && s.drops) { this.unrun.add(K(x, y, z)); for (let k = 0; k < 3 * Math.max(0, s.drops); k++) this.rand.nextDouble(); }
+    return this.set(x, y, z, this.AIR, TELLS | SHOWS, depth);
+  }
 
   // ----- telling neighbours -----
   // Told while nothing else is being told, a neighbour hears at once. Told from inside another telling, it waits: what one
@@ -243,7 +250,7 @@ class World {
     const s = this.get(u.x, u.y, u.z);
     if (u.flags & NOT_WIRES && s.wire) return false;
     const to = s.kind.shape ? s.kind.shape(this, s, u.x, u.y, u.z, u.dir, u.nx, u.ny, u.nz, u.ns) : s;
-    if (to !== s) { if (to.air) this.breakAt(u.x, u.y, u.z, u.depth); else this.set(u.x, u.y, u.z, to, u.flags & ~NO_DROPS, u.depth); }
+    if (to !== s) { if (to.air) this.breakAt(u.x, u.y, u.z, u.depth, !(u.flags & NO_DROPS)); else this.set(u.x, u.y, u.z, to, u.flags & ~NO_DROPS, u.depth); }
     return false;
   }
   hear(s, x, y, z, by) { if (s.kind.heard) s.kind.heard(this, s, x, y, z, by); }
@@ -476,14 +483,85 @@ function hopperLock(w, s, x, y, z) {
 }
 
 // ----- droppers and dispensers -----
-// Powered, from beside or from the block above, they wait 4 ticks, then a dropper passes one item from a slot picked at random
-// into the container it faces. Into the open the item is gone, not followed; dispensers firing aren't run, their item stays.
-// `unrun` notes the places either happened.
+// Powered, from beside or from the block above, they wait 4 ticks, then use one item from a slot picked at random. A dropper
+// passes it into the container it faces. A dispenser tries the game's list of behaviours for the item in turn (facts.json:
+// dispense): one that stops the list takes the item (success) or keeps it (a stopping failure); when none stops, nothing
+// happens. Run: throwing it into the open (the item is gone, not followed), charging a respawn anchor, a bottle filled at a full
+// beehive, placing a shulker box, honeycomb waxing copper, lighting a candle or candle cake. Anything that would meet an entity
+// finds none. What makes an entity, a fluid or fire, or uses shears, isn't run: `unrun` notes where, and nothing changes.
 function randomSlot(w, f) {
   let at = -1, n = 1;
   for (let i = 0; i < f.items.length; i++) if (!empty(f.items[i]) && w.rand.nextInt(n++) === 0) at = i;
   return at;
 }
+const bare = id => String(id).replace(/^minecraft:/, "");
+// a throw: its item leaves and isn't followed, but takes seven doubles from the level's random numbers
+const thrown = (w, x, y, z) => { w.unrun.add(K(x, y, z)); for (let k = 0; k < 7; k++) w.rand.nextDouble(); };
+// the dispenser's own slots take what a used item leaves (a filled bottle), first the same item, then an empty slot
+function insertBack(w, f, t, x, y, z) {
+  const max = w.T.F.stack(t.id);
+  for (let i = 0; i < f.items.length && t.n > 0; i++) {
+    const h = f.items[i];
+    if (!empty(h) && bare(h.id) !== bare(t.id)) continue;
+    const k = Math.min(t.n, max - (empty(h) ? 0 : h.n));
+    if (k <= 0) continue;
+    if (empty(h)) f.c.set(i, { id: t.id, n: k }); else h.n += k;
+    t = { id: t.id, n: t.n - k };
+  }
+  if (t.n > 0) thrown(w, x, y, z);
+}
+// one item used up, leaving another in its place: the slot takes it when emptied, else the slots or a throw
+function useUp(w, f, t, left, x, y, z) {
+  t.n--;
+  if (t.n <= 0) return left;
+  insertBack(w, f, left, x, y, z);
+  return t;
+}
+const OK = r => ({ stop: true, keep: r }), FAIL = { stop: false }, STOP = { stop: true, keep: null };
+// each behaviour: (w, dispenser's place, its facing, the place in front, the stack) → FAIL, STOP, or OK(the slot's stack after)
+const DISPENSE = {
+  equip_sulfur_cube: () => FAIL, equip: () => FAIL, equip_chest: () => FAIL,
+  drop_item(w, f, d, x, y, z, t) { t.n--; thrown(w, x, y, z); return OK(t); },
+  charge_respawn_anchor(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az);
+    if (a.name !== "respawn_anchor") return FAIL;
+    if (a.v.charges === 4) return STOP;
+    w.set(ax, ay, az, w.T.with(a, "charges", a.v.charges + 1), TELLS | SHOWS); t.n--; return OK(t);
+  },
+  fill_bottle(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az);
+    if ((a.name === "beehive" || a.name === "bee_nest") && a.v.honey_level >= 5) {
+      w.set(ax, ay, az, w.T.with(a, "honey_level", 0), TELLS | SHOWS);
+      return OK(useUp(w, f, t, { id: "honey_bottle", n: 1 }, x, y, z));
+    }
+    if (a.fluid) { w.unrun.add(K(x, y, z)); return STOP; }
+    return FAIL;
+  },
+  // a block item put in front, facing the dispenser's way, or up when nothing is under that place
+  place_block(w, f, d, x, y, z, t, ax, ay, az) {
+    if (!w.T.F.has(bare(t.id)) || !w.get(ax, ay, az).replace) return FAIL;
+    const s = w.T.of(bare(t.id)), face = w.get(ax, ay - 1, az).air ? d : U;
+    w.set(ax, ay, az, s.p.facing ? w.T.with(s, "facing", SIDE[face]) : s, TELLS | SHOWS | 8);
+    t.n--; return OK(t);
+  },
+  transform_block(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az), to = "waxed_" + a.name;
+    if (/^waxed_/.test(a.name) || !/copper/.test(a.name) || !w.T.F.has(to)) return FAIL;
+    w.set(ax, ay, az, w.T.of(w.T.F.str(to, a.p)), TELLS | SHOWS | 8);
+    t.n--; return OK(t);
+  },
+  ignite(w, f, d, x, y, z, t, ax, ay, az) {
+    const a = w.get(ax, ay, az);
+    if (a.air || a.name === "tnt") { w.unrun.add(K(x, y, z)); return STOP; }
+    if ((/candle$/.test(a.name) && a.v.lit === false && !a.v.waterlogged) || (/candle_cake$/.test(a.name) && a.v.lit === false)) {
+      w.set(ax, ay, az, w.T.with(a, "lit", true), TELLS | SHOWS);
+      w.rand.nextFloat(); // the striking sound's pitch
+      return OK(t);
+    }
+    if (/campfire$/.test(a.name)) { w.unrun.add(K(x, y, z)); return STOP; }
+    return FAIL;
+  },
+};
 const dispenserKind = drops => ({
   slots: 9,
   heard(w, s, x, y, z) {
@@ -494,12 +572,23 @@ const dispenserKind = drops => ({
   tick(w, s, x, y, z) {
     const f = w.be.get(K(x, y, z)), i = f ? randomSlot(w, f) : -1;
     if (i < 0) return;
-    const t = f.items[i], d = s.dir, to = drops ? w.containerAt(x + DX[d], y + DY[d], z + DZ[d]) : null;
-    // into the open the item leaves and isn't followed, but its throw takes seven doubles from the level's random numbers;
-    // a dispenser's item isn't run at all
-    if (!to) { w.unrun.add(K(x, y, z)); if (drops) { f.c.set(i, { id: t.id, n: t.n - 1 }); for (let k = 0; k < 7; k++) w.rand.nextDouble(); } return; }
-    const left = addItem(w.T.F, f.c, to, { id: t.id, n: 1 }, OPP[d]);
-    f.c.set(i, left ? t : { id: t.id, n: t.n - 1 });
+    const t = f.items[i], d = s.dir, ax = x + DX[d], ay = y + DY[d], az = z + DZ[d];
+    if (drops) {
+      const to = w.containerAt(ax, ay, az);
+      if (!to) { f.c.set(i, { id: t.id, n: t.n - 1 }); thrown(w, x, y, z); return; }
+      const left = addItem(w.T.F, f.c, to, { id: t.id, n: 1 }, OPP[d]);
+      f.c.set(i, left ? t : { id: t.id, n: t.n - 1 });
+      return;
+    }
+    // the behaviours change the slot's stack where it lies, as the game's do, and the slot is set to what's left at the end
+    for (const b of w.T.F.dispense(bare(t.id))) {
+      const run = DISPENSE[b];
+      if (!run) { w.unrun.add(K(x, y, z)); return; }
+      const r = run(w, f, d, x, y, z, t, ax, ay, az);
+      if (!r.stop) continue;
+      if (r.keep) f.c.set(i, r.keep.n > 0 ? r.keep : null);
+      return;
+    }
   },
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
 });

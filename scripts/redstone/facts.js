@@ -2,7 +2,7 @@
 //
 // facts.json:
 //   { version: "26.4.1",
-//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm"],
+//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops"],
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
@@ -21,6 +21,8 @@
 //   analog     hasAnalogOutputSignal, 0/1: a comparator reads it
 //   instrument the note block instrument it gives, by the game's name ("harp", "basedrum", "zombie"...)
 //   firm       isSolid, 0/1: the game's older idea of solid (glass and slabs count); a cake stands only on one
+//   replace    canBeReplaced, 0/1: a block put there takes its place (air, short grass...)
+//   drops      how many stacks it drops when a change breaks it, -1 when that's left to chance or needs its block entity
 //
 // require("./facts") reads facts.json itself; elsewhere (a web worker) call use(json) first with the parsed file.
 let D = null;
@@ -65,6 +67,8 @@ function facts(name, p = {}) {
   }
   return Object.fromEntries(d.keys.map((key, i) => [key, d.kinds[k][i]]));
 }
+// what a dispenser does with an item: the game's list of behaviours for it, tried in turn
+function dispense(item) { const d = data(); return d.lists[d.dispense[item] || ""] || []; }
 function names() { return Object.keys(data().blocks); }
 // how many of an item one slot holds; throws for an item the game hasn't got
 function stack(item) {
@@ -72,4 +76,4 @@ function stack(item) {
   if (!Object.prototype.hasOwnProperty.call(s, n)) throw new Error(`unknown item "${item}"`);
   return s[n];
 }
-module.exports = { use, parse, str, canon, facts, props, defaults, names, stack };
+module.exports = { use, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };

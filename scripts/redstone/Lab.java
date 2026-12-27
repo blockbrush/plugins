@@ -13,7 +13,7 @@
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty), a comparator's in its output, "=n";
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
-//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm" per state;
+//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops" per state;
 //                           then "i name n" for every item, n how many one slot holds
 import com.mojang.brigadier.StringReader;
 import java.io.*;
@@ -256,6 +256,15 @@ public class Lab {
   static <T extends Comparable<T>> String all(net.minecraft.world.level.block.state.properties.Property<T> q) {
     StringBuilder b = new StringBuilder(); for (T v : q.getPossibleValues()) { if (b.length() > 0) b.append(','); b.append(q.getName(v)); } return b.toString();
   }
+  // how many stacks a block drops when a change breaks it (no tool, no one breaking it): each takes five of the level's random
+  // numbers as it's thrown out; -1 when that isn't one number (loot by chance, or a table that needs its block entity)
+  static int drops(BlockState s) {
+    BlockPos p = new BlockPos(0, 64, 0);
+    try {
+      int a = Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY).size(), b = Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY).size();
+      return a == b ? a : -1;
+    } catch (Exception e) { return -1; }
+  }
   static void facts() {
     var g = net.minecraft.world.level.EmptyBlockGetter.INSTANCE; BlockPos o = BlockPos.ZERO;
     for (Block b : BuiltInRegistries.BLOCK) {
@@ -269,12 +278,22 @@ public class Lab {
         for (var d : net.minecraft.core.Direction.values()) for (int k = 0; k < 3; k++) if (s.isFaceSturdy(g, o, d, t[k])) m[k] |= 1 << d.ordinal();
         out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
-          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0));
+          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0) + " " + (s.canBeReplaced() ? 1 : 0) + " " + drops(s));
       }
     }
+    Set<String> listed = new HashSet<>();
     for (var item : BuiltInRegistries.ITEM) {
-      int n = new net.minecraft.world.item.ItemStack(item).getMaxStackSize();
-      out.println("i " + BuiltInRegistries.ITEM.getKey(item).getPath() + " " + n);
+      var st = new net.minecraft.world.item.ItemStack(item);
+      int n = st.getMaxStackSize();
+      // what a dispenser does with it: the behaviour list it names, by its key, "-" for none
+      var h = st.get(net.minecraft.core.component.DataComponents.DISPENSE_BEHAVIOR);
+      String b = h == null ? "-" : h.unwrapKey().map(k -> k.identifier().getPath()).orElse("?");
+      out.println("i " + BuiltInRegistries.ITEM.getKey(item).getPath() + " " + n + " " + b);
+      if (h != null && listed.add(b)) {
+        StringBuilder t = new StringBuilder();
+        for (var d : h.value()) t.append(t.length() > 0 ? "," : "").append(BuiltInRegistries.DISPENSE_BEHAVIOR_TYPE.getKey(d.codec()).getPath());
+        out.println("l " + b + " " + t);
+      }
     }
   }
 }
