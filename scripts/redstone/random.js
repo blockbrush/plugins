@@ -2,9 +2,10 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items]
+//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
-//   pistons: later's and pistons, slime, honey; all: everything
+//   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
+//   all: everything
 const F = require("./facts");
 
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -47,6 +48,7 @@ const KINDS = [
   { name: "sticky_piston", w: 3, pistons: true, state: r => `sticky_piston[facing=${r.pick(H6)}]` },
   { name: "slime_block", w: 2, pistons: true, state: () => "slime_block" },
   { name: "honey_block", w: 1, pistons: true, state: () => "honey_block" },
+  { name: "item_frame", w: 0, things: true, state: r => `${r.p(0.8) ? "" : "glow_"}item_frame[facing=${r.pick(r.p(0.8) ? H4 : H6)},rotation=${r.int(0, 7)}]` },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 // blocks a comparator reads by their state; a composter at 7 becomes 8 a second later, a cake falls without a solid block under it
@@ -104,7 +106,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -117,7 +119,11 @@ function circuit(seed, opts = {}) {
   const step = (p, d, n = 1) => [p[0] + DIRS[d][0] * n, p[1], p[2] + DIRS[d][2] * n];
   const under = (x, y, z) => { if (y > 1 && get(x, y - 1, z) === "air") set(x, y - 1, z, solid()); };
   const onTop = (x, y, z, s) => { under(x, y, z); return set(x, y, z, s); };
-  const given = new Map(), keep = new Set(), want = [];
+  const given = new Map(), keep = new Set(), want = [], frames = [];   // frames: [x, y, z, state, items], beside what stands there
+  const hang = (p, d, s = KINDS.find(k => k.name === "item_frame").state(r)) => {
+    s = s.replace(/facing=\w+/, "facing=" + d);
+    if (inside(...p) && !frames.some(f => key(...f) === key(...p) && f[3].includes("facing=" + d))) frames.push([...p, s, r.p(0.85) ? [[0, r.pick(ITEMS), 1]] : []]);
+  };
   // hand-shaped motifs
   const motifs = [
     () => { const d = r.pick(H4); let p = spot(); for (let i = r.int(2, 6); i--; p = step(p, d)) onTop(...p, "redstone_wire"); },                          // a line of dust
@@ -157,6 +163,10 @@ function circuit(seed, opts = {}) {
   if (has("reads")) motifs.push(
     () => { const d = r.pick(H4), p = spot(), q = step(p, d); set(...p, readable(r));                                                                    // a comparator reading one, now and then through a block
       const c = r.p(0.4) && set(...q, solid()) ? step(q, d) : q; onTop(...c, `comparator[facing=${OPP[d]}]`); onTop(...step(c, d), "redstone_wire"); });
+  if (has("item_frame")) { const m =
+    () => { const d = r.pick(H4), p = spot(), q = step(p, d); hang(p, OPP[d]); set(...q, r.p(0.8) ? "stone" : solid());                                   // a comparator reading a frame through its block
+      onTop(...step(q, d), `comparator[facing=${OPP[d]}]`); onTop(...step(q, d, 2), "redstone_wire"); if (r.p(0.2)) set(...p, r.pick(["redstone_wire", "stone_slab", "glass"])); };
+    motifs.push(m, m, m); }
   // pistons: with blocks ahead and something to power them, a clock, slime, an observer between two, power from above
   if (has("piston")) {
     const go = (p, d, n = 1) => [p[0] + DIRS6[d][0] * n, p[1] + DIRS6[d][1] * n, p[2] + DIRS6[d][2] * n];
@@ -227,6 +237,11 @@ function circuit(seed, opts = {}) {
     if ([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([a, b, c]) => /^(hopper|dropper)/.test(get(x + a, y + b, z + c)))) g.delete(k);
   }
   settle(g);
+  // frames hung on what's there, some where they can't stay
+  if (has("item_frame")) for (let i = r.int(0, 4); i--;) { const s = KINDS.find(k => k.name === "item_frame").state(r), d = /facing=(\w+)/.exec(s)[1], p = spot(), o = OPP[d], b = [p[0] + DIRS6[o][0], p[1] + DIRS6[o][1], p[2] + DIRS6[o][2]];
+    if (r.p(0.2) || (get(...b) !== "air" && get(...p) === "air")) hang(p, d, s); }
+  // what a frame drops as it falls would go into a hopper by it: none stands there
+  for (const f of frames) for (let a = -1; a <= 1; a++) for (let b = -2; b <= 0; b++) for (let c = -1; c <= 1; c++) { const q = key(f[0] + a, f[1] + b, f[2] + c); if (/^hopper/.test(g.get(q) || "")) g.delete(q); }
   // how dust is given: as a dot, as a cross, or left to the game (wake or put)
   const mode = r.pick(["raw", "raw", "wake", "put"]), cross = r.p(0.5);
   if (mode === "raw") for (const [k, s] of g) {
@@ -241,26 +256,35 @@ function circuit(seed, opts = {}) {
   cells.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);
   if (mode === "put") { const a = cells.filter(holds), b = cells.filter(c => !holds(c)); shuffle(r, b); cells = [...a, ...b.sort((p, q) => /_door/.test(p[3]) && /_door/.test(q[3]) ? p[1] - q[1] : 0)]; }
   const blocks = cells.map(c => { const b = [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]; const k = key(c[0], c[1], c[2]); if (given.has(k) && g.get(k) === c[3]) b.push(given.get(k)); else if (slotsOf(c[3]) && r.p(0.7)) b.push(stuff(r, c[3])); return b; });
+  for (const f of frames) blocks.push([f[0] + ox, f[1] + oy, f[2] + oz, f[3], f[4]]);
   // what is done to it
-  const steps = [], long = r.p(0.08); let total = 0;
+  const steps = [], long = r.p(0.08), hung = has("item_frame") ? frames.filter(f => settledFrame(get, f)) : []; let total = 0;
   // the steps follow what stands where: a put replaces a block, and what it leaves without a hold falls
   const usable = () => [...g].filter(([, s]) => USABLE.test(s)).map(([k]) => k.split(",").map(Number));
   for (let i = r.int(3, 10); i--;) {
     const u = usable();
     const w = want.filter(c => USABLE.test(g.get(key(...c)) || ""));
-    if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz] }); }
+    if (hung.length && r.p(0.35)) { const f = r.pick(hung), d = /facing=(\w+)/.exec(f[3])[1]; steps.push({ use: [f[0] + ox, f[1] + oy, f[2] + oz, d + (r.p(0.5) ? ":" + r.pick(ITEMS) : "")] }); }
+    else if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz] }); }
     else {
       const p = spot(), b = r.pick(["redstone_block", "redstone_block", "stone", "air"]);
       if (keep.has(key(...p))) continue;
       steps.push({ put: [p[0] + ox, p[1] + oy, p[2] + oz, b] });
       if (b === "air") g.delete(key(...p)); else g.set(key(...p), b);
       settle(g);
+      // a frame there or on it falls at its next look, and can't be used after
+      for (let j = hung.length - 1; j >= 0; j--) if (key(...hung[j]) === key(...p) || !settledFrame(get, hung[j])) hung.splice(j, 1);
     }
     const n = Math.min(r.int(1, 40), Math.max(1, 120 - total)); steps.push({ tick: n }); total += n;
   }
   // a long wait, then something changes: a burnt-out torch lights again only when a neighbour changes
   if (long) { const p = spot(); steps.push({ tick: r.int(200, 260) }, { put: [p[0] + ox, p[1] + oy, p[2] + oz, r.pick(["stone", "glass", "air"])] }, { tick: 20 }); }
   return { seed, rand: seed, mode, blocks, steps };
+}
+// has a frame a block to hang on still, and nothing solid in its place
+function settledFrame(get, f) {
+  const d = OPP[/facing=(\w+)/.exec(f[3])[1]], s = get(f[0] + DIRS6[d][0], f[1] + DIRS6[d][1], f[2] + DIRS6[d][2]);
+  return s !== "air" && !!F.facts(F.parse(s)).firm && get(f[0], f[1], f[2]) === "air";
 }
 // take away what can't stay where it is, until nothing changes; a door or trapdoor holds nothing, as it opens (g: Map "x,y,z" → state)
 function settle(g) {
@@ -276,6 +300,9 @@ function settle(g) {
   }
 }
 function shuffle(r, a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r.f() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// the first difference is a hopper beside a place where an item fell: the lab's caught it, the core doesn't run items
+const caught = (core, d) => !!d.pos && /^hopper/.test(d.b || "") && core.lost().some(([x, y, z]) => Math.abs(x - d.pos[0]) <= 2 && Math.abs(z - d.pos[2]) <= 2 && y - d.pos[1] >= -1 && y - d.pos[1] <= 3);
 
 // cut a script down while it still fails; never moves it
 async function shrink(script, fails, log = () => {}) {
@@ -306,7 +333,8 @@ async function shrink(script, fails, log = () => {}) {
     }
     // simpler blocks: plain stone, or the bare block with its default state
     for (let i = 0; i < s.blocks.length; i++) {
-      const b = s.blocks[i], bare = F.parse(b[3]).name;
+      const b = s.blocks[i]; if (/item_frame/.test(b[3])) continue;
+      const bare = F.parse(b[3]).name;
       for (const t of ["stone", bare]) if (t !== b[3] && F.canon(t) !== F.canon(b[3]) && !(t === "stone" && bare === "stone")) {
         const blocks = s.blocks.slice(); blocks[i] = [b[0], b[1], b[2], t];
         if (await attempt({ ...s, blocks })) { progress = true; break; }
@@ -323,18 +351,19 @@ if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
   const names = f => KINDS.filter(f).map(x => x.name);
-  const kinds = k === "later" ? names(x => !x.items && !x.pistons) : k === "items" ? names(x => !x.pistons) : k === "pistons" ? names(x => !x.items) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
+  const kinds = k === "later" ? names(x => !x.items && !x.pistons && !x.things) : k === "items" ? names(x => !x.pistons && !x.things) : k === "pistons" ? names(x => !x.items && !x.things) : k === "things" ? names(x => !x.pistons || /piston$/.test(x.name)) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
-  const lab = await require("./lab").open(), t0 = Date.now(); let run = 0, agreed = 0;
+  const lab = await require("./lab").open(), t0 = Date.now(); let run = 0, agreed = 0, drops = 0;
   try {
     for (let seed = from; seed < from + count; seed++) {
       const s = circuit(seed, { kinds }); run++;
       const d = await compare(core, lab, s);
       if (!d) { agreed++; continue; }
+      if (caught(core, d)) { drops++; continue; }
       console.log(`seed ${seed} differs:\n` + explain(s, d).split("\nscript:")[0] + "\nshrinking");
-      let small = await shrink(s, async t => (await compare(core, lab, t)) !== null, m => console.log("  " + m));
+      let small = await shrink(s, async t => { const e = await compare(core, lab, t); return e !== null && !caught(core, e); }, m => console.log("  " + m));
       const d2 = await compare(core, lab, small);
       // agreeing now: the difference came from what ran before, not from this circuit; keep it whole
       if (!d2) { console.log("It agrees when run again: the lab or the core kept something from an earlier circuit."); small = s; }
@@ -345,6 +374,6 @@ if (require.main === module) (async () => {
       break;
     }
   } finally { await lab.close(); }
-  console.log(`${run} seeds run, ${agreed} agreed, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-  process.exit(run === agreed ? 0 : 1);
+  console.log(`${run} seeds run, ${agreed} agreed, ${drops ? drops + " left out (a hopper caught a dropped item, which isn't run), " : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  process.exit(run === agreed + drops ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -4,6 +4,8 @@
 // A block may have a fifth part, what a container holds: [[slot, "iron_ingot", count], ...]. Cells come back the same way, a
 // container's with what it holds ("{0:iron_ingot:3}", "{}" when empty), a comparator's with its output ("=7"), a moving piston's
 // with the block it carries and how far it is ("~stone~eb1": extending or retracting, a block or the piston's own part, halves done).
+// An item frame is listed like a block, "item_frame[facing=north,rotation=3]" with "{0:stone:1}" or "{}", beside what else is in
+// its place, and as "gone" when it has fallen; use(x, y, z, "north") turns the item in the one facing north.
 // Needs a folder with Mojang's server.jar, started once, and an eula.txt its owner has accepted: REDSTONE_SERVER, else
 // ~/Documents/Projects/redstone-server. Nothing from it belongs in this repository.
 const { spawn, execFileSync } = require("child_process"), fs = require("fs"), os = require("os"), path = require("path");
@@ -11,6 +13,9 @@ const DIR = process.env.REDSTONE_SERVER || path.join(os.homedir(), "Documents/Pr
 const JAVA = ["/opt/homebrew/opt/openjdk/bin/", ""].find(d => !d || fs.existsSync(d + "java"));
 
 function jars(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? jars(path.join(dir, e.name)) : e.name.endsWith(".jar") ? [path.join(dir, e.name)] : []); }
+
+// an item frame is written like a block, "item_frame[facing=north,rotation=3]", and may share its place with one
+const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
 
 async function open() {
   if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
@@ -44,14 +49,17 @@ async function open() {
       const pts = [...blocks, ...room];
       if (!pts.length) throw new Error("load needs at least one block or room position");
       const lo = [0, 1, 2].map(i => Math.min(...pts.map(b => b[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...pts.map(b => b[i])) + 2);
-      const jobs = [say(["box", ...lo, ...hi].join(" ")), say("seed " + this.seed), ...blocks.map(b => say(["raw", ...b.slice(0, 4)].join(" "))),
-        ...blocks.filter(b => b[4]).map(b => say(["fill", ...b.slice(0, 3), held(b[4])].join(" ")))];
+      const real = blocks.filter(b => !isFrame(b[3]));
+      const jobs = [say(["box", ...lo, ...hi].join(" ")), say("seed " + this.seed), ...real.map(b => say(["raw", ...b.slice(0, 4)].join(" "))),
+        ...blocks.filter(b => isFrame(b[3])).map(b => say(["frame", ...b.slice(0, 4), held(b[4])].join(" "))),
+        ...real.filter(b => b[4]).map(b => say(["fill", ...b.slice(0, 3), held(b[4])].join(" ")))];
       if (mode === "wake") jobs.push(say("wake"));
       await Promise.all(jobs); return this.all();
     },
     // the first tick after a load starts the level's random numbers from seed, the next from seed + 1...: the core does the same
     seed: 1,
-    use: (x, y, z) => say(`use ${x} ${y} ${z}`), put: (x, y, z, s) => say(`put ${x} ${y} ${z} ${s}`),
+    use: (x, y, z, how) => say(`use ${x} ${y} ${z}` + (how === undefined ? "" : " " + how)),
+    put: (x, y, z, s, items) => say(isFrame(s) ? `frame ${x} ${y} ${z} ${s} ${held(items)}` : `put ${x} ${y} ${z} ${s}`),
     fill: (x, y, z, items) => say(`fill ${x} ${y} ${z} ${held(items)}`),
     all: async () => (await say("all")).map(cell),
     async tick(n = 1) {
@@ -68,6 +76,7 @@ async function open() {
         else if (a[0] === "p") b.props.push([a[1], a[2].split(",")]);
         else if (a[0] === "d") b.def = a[1] === "-" ? [] : a[1].split(",");
         else if (a[0] === "s") b.states.push([a[1] === "-" ? [] : a[1].split(","), a.slice(2).map(x => isNaN(x) ? x : Number(x))]);
+        else if (a[0] === "h") (out.shapes || (out.shapes = []))[+a[1]] = a[2] === "-" ? [] : a[2].split(";").map(b => b.split(",").map(Number));
         else if (a[0] === "l") (out.lists || (out.lists = {}))[a[1]] = a[2].split(",");
         else if (a[0] === "i") { (out.stacks || (out.stacks = {}))[a[1]] = +a[2]; if (a[3] && a[3] !== "-") (out.dispense || (out.dispense = {}))[a[1]] = a[3]; }
       }

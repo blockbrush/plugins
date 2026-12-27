@@ -2,10 +2,11 @@
 //
 // facts.json:
 //   { version: "26.4.1",
-//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push"],
+//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push", "shape"],
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
+//     shapes: [[[x0, y0, z0, x1, y1, z1]...]...] }  every different set of boxes, in sixteenths of a block
 //   p   { prop: [values...] }: the block's properties, names alphabetical, values in the game's order; left out when it has none
 //   d   [values...]: the default state's value of each property, in p's order
 //   f   a number: every state has kinds[f]; or, with by, a flat table of kind numbers
@@ -25,6 +26,7 @@
 //   drops      how many stacks it drops when a change breaks it, -1 when that's left to chance or needs its block entity
 //   push       what a piston does with it: 0 moves it, 1 only pushes it, 2 breaks it, 3 can't move it, 4 as 0;
 //              plus 8 when nothing can break it, plus 16 when it has a block entity (neither moves)
+//   shape      what things bump into, as its place in shapes
 //
 // require("./facts") reads facts.json itself; elsewhere (a web worker) call use(json) first with the parsed file.
 let D = null;
@@ -78,4 +80,7 @@ function stack(item) {
   if (!Object.prototype.hasOwnProperty.call(s, n)) throw new Error(`unknown item "${item}"`);
   return s[n];
 }
-module.exports = { use, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };
+// the boxes of a shape by its number, in blocks
+let boxes = null;
+function shape(i) { const d = data(); if (!boxes || boxes.d !== d) { boxes = d.shapes.map(l => l.map(b => b.map(v => v / 16))); boxes.d = d; } return boxes[i]; }
+module.exports = { use, shape, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };

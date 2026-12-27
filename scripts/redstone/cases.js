@@ -217,6 +217,39 @@ add("a torch on the back of a piston", [[-1, Y, 0, "redstone_wall_torch[facing=w
 add("a lever on the side of a piston pointing down, dust on its back", [[0, Y, -1, "lever"], [0, Y, 0, "sticky_piston[facing=down]"], [0, Y + 1, 0, "redstone_wire"]],
   [{ use: [0, Y, -1] }, { tick: 8 }]);
 
+// a dispenser that can't place its box still tells the comparators beside it; a statue tells them as it goes (a comparator without a floor falls when told)
+add("a dispenser that does nothing is heard", [[0, Y, 0, "comparator"], [1, Y, 0, "dispenser[facing=south]", [[0, "shulker_box", 1]]], [1, Y, 1, "stone"]], [{ put: [1, Y, -1, "redstone_block"] }, { tick: 5 }]);
+add("a statue taken away is heard", [[0, Y, 0, "comparator"], [1, Y, 0, "stone"], [2, Y, 0, "waxed_oxidized_copper_golem_statue"]], [{ put: [2, Y, 0, "air"] }, { tick: 2 }]);
+// item frames: read through the block they hang on, 1 to 8 by the turn; they look whether they can stay every 101 ticks
+const FR = (x, y, z, facing, turn = 0, item = "stone") => [x, y, z, `item_frame[facing=${facing},rotation=${turn}]`, item ? [[0, item, 1]] : []];
+const reader = (x, z = 0) => [[x, Y, z, "comparator[facing=west]"], [x + 1, Y, z, EW], [x + 2, Y, z, EW]];
+add("a comparator reads a frame through its block, turned all the way round", [...floor(5), [0, Y, 0, "stone"], ...reader(1), FR(-1, Y, 0, "west")],
+  [{ tick: 3 }, ...Array.from({ length: 9 }, () => [{ use: [-1, Y, 0, "west"] }, { tick: 3 }]).flat()]);
+add("an empty frame gives 0 in place of the block's power, an item put in 1", [...floor(5, 2), [0, Y, 0, "stone"], [0, Y, 1, "lever[face=wall,facing=south]"], ...reader(1), FR(-1, Y, 0, "west", 0, null)],
+  [{ use: [0, Y, 1] }, { tick: 4 }, { use: [-1, Y, 0, "west"] }, { tick: 4 }, { use: [-1, Y, 0, "west:iron_ingot"] }, { tick: 4 }, { use: [-1, Y, 0, "west"] }, { tick: 4 }, { use: [0, Y, 1] }, { tick: 4 }]);
+add("frames facing other ways, or right behind the comparator, aren't read", [...floor(5, 3), [0, Y, 0, "stone"], ...reader(1), FR(0, Y, 1, "south", 5), FR(0, Y + 1, 0, "up", 5), [0, Y, 2, "stone"], ...reader(2, 2), FR(1, Y, 2, "east", 3), [4, Y, 2, "air"]],
+  [{ tick: 3 }, { use: [0, Y, 1, "south"] }, { use: [1, Y, 2, "east"] }, { tick: 4 }]);
+add("a glow item frame, and one put up later", [...floor(5, 2), [0, Y, 0, "stone"], ...reader(1), [-1, Y, 0, "glow_item_frame[facing=west,rotation=4]", [[0, "stone", 1]]], [0, Y, 1, "stone"], ...reader(1, 1)],
+  [{ put: [-1, Y, 1, "item_frame[facing=west,rotation=6]", [[0, "stick", 1]]] }, { use: [-1, Y, 0, "west"] }, { tick: 4 }, { use: [-1, Y, 1, "west"] }, { tick: 4 }]);
+add("a frame and a chest in one place: the greater is read, and the frame falls at tick 101", [...floor(5), [0, Y, 0, "stone"], ...reader(1), [-1, Y, 0, "barrel", [[0, "stone", 64], [1, "stone", 64]]], FR(-1, Y, 0, "west", 6)],
+  [{ use: [-1, Y, 0, "west"] }, { tick: 110 }]);
+add("a frame whose block goes falls at its 101st tick, not before", [...floor(5), [0, Y, 0, "stone"], ...reader(1), FR(-1, Y, 0, "west", 4)],
+  [{ use: [-1, Y, 0, "west"] }, { tick: 30 }, { put: [0, Y, 0, "glass"] }, { tick: 5 }, { put: [0, Y, 0, "air"] }, { tick: 80 }]);
+add("what frames can hang on, and what may share their place", [...floor(12, 3, 0, -1),
+  ...["glass", "stone_slab[type=bottom]", "repeater", "redstone_torch", "redstone_wire", "oak_fence", "chest", "oak_leaves", "hopper", "comparator"].flatMap((s, i) => [[i, Y, 0, s], FR(i, Y, 1, "south", i % 8)]),
+  ...["redstone_wire", "repeater", "stone_button[face=floor]", "stone_slab[type=bottom]", "stone_slab[type=top]", "oak_trapdoor[facing=north]", "oak_trapdoor[facing=south,open=true]", "oak_trapdoor[facing=north,open=true]", "oak_fence_gate", "redstone_torch"].map((s, i) => [i, Y, 1, s])],
+  [{ tick: 105 }]);
+add("frames lying and hanging, over a repeater, beside fences", [...floor(8, 2), [0, Y, 0, "repeater"], FR(0, Y + 1, 0, "up"), FR(1, Y, 0, "up"), [1, Y, 0, "repeater"], FR(2, Y, 0, "up"), [2, Y, 0, "redstone_wire"], [3, Y + 1, 0, "stone"], FR(3, Y, 0, "down"),
+  [4, Y, 0, "oak_fence"], [4, Y + 2, 0, "stone"], FR(4, Y + 1, 0, "down"), [5, Y, 0, "oak_fence"], [5, Y + 1, 1, "stone"], FR(5, Y + 1, 0, "north"), [6, Y, 0, "oak_fence"], [6, Y, 1, "stone"], FR(6, Y, 0, "north"), [6, Y + 1, 1, "stone"]],
+  [{ tick: 105 }]);
+add("a piston pushes a block into a frame, pulls another's block away", [...floor(9, 6, -1), [0, Y, 0, "lever[face=floor]"], [1, Y, 0, "piston[facing=east]"], [2, Y, 0, "stone"], [3, Y, 1, "stone"], FR(3, Y, 0, "north", 3), [3, Y, 2, "comparator[facing=north]"], [3, Y, 3, "redstone_wire"],
+  [0, Y, 4, "lever[face=floor]"], [1, Y, 4, "sticky_piston[facing=east]"], [3, Y, 4, "stone"], FR(4, Y, 4, "east", 2), FR(3, Y, 5, "south", 1), [5, Y, 5, "stone"]],
+  [{ tick: 3 }, { use: [0, Y, 0] }, { use: [0, Y, 4] }, { tick: 6 }, { use: [0, Y, 0] }, { use: [0, Y, 4] }, { tick: 100 }]);
+add("a piston's head, a moved slab and end rod past frames", [...floor(9, 8, -1), ...[0, 2, 4, 6].flatMap(z => [[0, Y, z, "lever[face=floor]"], [1, Y, z, "piston[facing=east]"]]), FR(2, Y, 0, "east"), FR(2, Y, 0, "up"),
+  [2, Y, 2, "stone_slab[type=bottom]"], FR(3, Y, 2, "down"), [3, Y + 1, 2, "stone"], FR(3, Y, 2, "up"), [2, Y, 4, "end_rod[facing=up]"], FR(3, Y, 4, "south"), [3, Y, 3, "stone"], FR(4, Y, 4, "west"), [5, Y, 4, "stone"], FR(4, Y, 4, "east"),
+  [2, Y, 6, "stone"], FR(3, Y, 6, "west"), [4, Y, 6, "slime_block"], FR(3, Y, 6, "up"), FR(5, Y, 6, "up"), FR(5, Y, 6, "west"), [6, Y, 6, "stone"]],
+  [{ use: [0, Y, 0] }, { use: [0, Y, 2] }, { use: [0, Y, 4] }, { use: [0, Y, 6] }, { tick: 2 }, { tick: 110 }]);
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?

@@ -1,13 +1,13 @@
 // Asks the real game what it says about every block state and writes facts.json (format: see facts.js).
 //   node scripts/redstone/make-facts.js
 const fs = require("fs"), path = require("path");
-const KEYS = ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push"];
+const KEYS = ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push", "shape"];
 (async () => {
   const lab = await require("./lab").open();
   let blocks;
   try { blocks = await lab.facts(); } finally { await lab.close(); }
   const kinds = [], kindOf = new Map(), kind = f => { const k = f.join(","); if (!kindOf.has(k)) { kindOf.set(k, kinds.length); kinds.push(f); } return kindOf.get(k); };
-  const out = { version: lab.version, keys: KEYS, kinds, blocks: {}, stacks: blocks.stacks || {}, dispense: blocks.dispense || {}, lists: blocks.lists || {} };
+  const out = { version: lab.version, keys: KEYS, kinds, blocks: {}, stacks: blocks.stacks || {}, dispense: blocks.dispense || {}, lists: blocks.lists || {}, shapes: blocks.shapes };
   let states = 0;
   for (const b of blocks) {
     states += b.states.length;

@@ -1,7 +1,7 @@
 // Runs one script on two machines with the lab's interface (the core and the lab) and finds the first point they disagree.
 //   const d = await compare(core, lab, script);   null when they agree everywhere, else the first difference
 //   explain(script, d)                            that difference in words, then the script, ready to paste and run again
-// A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z] } | { put: [x, y, z, state] } | { tick: n }] }
+// A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z, how] } | { put: [x, y, z, state] } | { tick: n }] }
 //   raw and wake: load(blocks, mode, room); put: load([], "raw", room), then put each block in the order listed.
 //   room is every position a block or step names, so the space holds whatever comes later.
 // What is compared: all() once loaded, all() after every use and put, and after every tick its changed list and waiting count;
@@ -14,11 +14,13 @@
 // Only the space the lab watches is compared, the script's places and two blocks round them: a piston can push blocks out of it.
 // Command line:
 //   node scripts/redstone/compare.js file.json   the script, or a list of scripts or of { name, script }, core against lab
-//   node scripts/redstone/compare.js --cases     every case in cases.js
+//   node scripts/redstone/compare.js --cases [word]   every case in cases.js, or those with the word in their name
 const F = require("./facts");
 
 const canon = s => { try { return F.canon(s); } catch { return s; } };
-const byPos = (p, q) => p[1] - q[1] || p[2] - q[2] || p[0] - q[0];
+// item frames share a place with a block, so what stands there decides too
+const byPos = (p, q) => p[1] - q[1] || p[2] - q[2] || p[0] - q[0] || isFrame(p[3]) - isFrame(q[3]) || (isFrame(p[3]) && (p[3] < q[3] ? -1 : p[3] > q[3] ? 1 : 0));
+const isFrame = s => /^(glow_)?item_frame\b/.test(s) ? 1 : 0;
 // what a moving piston carries is a block state too
 const more = m => typeof m === "string" && m[0] === "~" ? m.replace(/^~([^~]*)~/, (_, s) => "~" + canon(s) + "~") : m;
 const tidyAll = cells => cells.map(c => c.length > 4 ? [c[0], c[1], c[2], canon(c[3]), more(c[4])] : [c[0], c[1], c[2], canon(c[3])]).sort(byPos);
@@ -46,15 +48,15 @@ async function trace(m, script) {
   try {
     if (mode === "put") {
       await m.load([], "raw", rm);
-      for (const b of script.blocks) await m.put(...b.slice(0, 3), b[3]);
-      for (const b of script.blocks) if (b[4]) await m.fill(...b.slice(0, 3), b[4]);
+      for (const b of script.blocks) await m.put(...b.slice(0, 3), b[3], b[4]);
+      for (const b of script.blocks) if (b[4] && !isFrame(b[3])) await m.fill(...b.slice(0, 3), b[4]);
     }
     else await m.load(script.blocks, mode, rm);
     out.push({ step, tick, all: tidy(await m.all()) });
     for (step = 0; step < (script.steps || []).length; step++) {
       const s = script.steps[step]; tick = null;
       if (s.use) { await m.use(...s.use); out.push({ step, tick, all: tidy(await m.all()) }); }
-      else if (s.put) { await m.put(...s.put.slice(0, 3), s.put[3]); out.push({ step, tick, all: tidy(await m.all()) }); }
+      else if (s.put) { await m.put(...s.put); out.push({ step, tick, all: tidy(await m.all()) }); }
       else if (s.tick) {
         const T = await m.tick(s.tick);
         if (!Array.isArray(T) || T.length !== s.tick) throw new Error(`tick(${s.tick}) gave ${Array.isArray(T) ? T.length : typeof T} ticks`);
@@ -117,7 +119,7 @@ if (require.main === module) (async () => {
   const arg = process.argv[2];
   if (!arg) { console.log("node compare.js file.json | --cases"); process.exit(2); }
   let list;
-  if (arg === "--cases") list = require("./cases").cases;
+  if (arg === "--cases") list = require("./cases").cases.filter(c => !process.argv[3] || c.name.includes(process.argv[3]));
   else {
     const j = JSON.parse(require("fs").readFileSync(arg, "utf8")), l = Array.isArray(j) ? j : [j];
     list = l.map((s, i) => s.script ? s : { name: `${arg} #${i + 1}`, script: s });

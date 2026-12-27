@@ -4,9 +4,12 @@
 //   raw x y z state         puts a block there as it is: nothing round it notices
 //   put x y z state         puts it there as /setblock does: its neighbours notice
 //   wake                    every block in the box tells its neighbours once, from the bottom up, north to south, west to east
-//   use x y z               a right-click on a lever, button, repeater, comparator, door, trapdoor, fence gate or note block
+//   use x y z [how]         a right-click on a lever, button, repeater, comparator, door, trapdoor, fence gate or note block;
+//                           with how, on what has several uses: "north" turns the item in the frame facing north, "north:stone" puts one in
 //   tick n                  n game ticks, each answered by "t <i> <block ticks waiting>" and "c x y z state" for what changed
 //   all                     "c x y z state" for every block that isn't air
+//   frame x y z state items an item frame hung there, "item_frame[facing=north,rotation=3]" (or glow_item_frame), with "0:stone:1" or "-" in it;
+//                           nothing hears of it. It's listed as if it were a block, "gone" after it when it has fallen
 //   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing
 //   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
 //   Dropped items are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
@@ -14,7 +17,7 @@
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
-//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops" per state;
+//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops push shape" per state;
 //                           then "i name n" for every item, n how many one slot holds
 import com.mojang.brigadier.StringReader;
 import java.io.*;
@@ -26,6 +29,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -41,6 +45,7 @@ public class Lab {
   static int[] box;
   static BlockState[] seen;
   static String[] seenMore;
+  static Map<String, String> seenFrames = new HashMap<>();
   static long seed = Long.MIN_VALUE, steps;
   static boolean escaped;   // a piston pushed something out of the space: the next emptying has to look further
 
@@ -57,7 +62,8 @@ public class Lab {
     tickServer.setAccessible(true);
     pollTask = MinecraftServer.class.getDeclaredMethod("pollTask");
     pollTask.setAccessible(true);
-    server.submit(() -> { server.tickRateManager().setFrozen(true); }).join();
+    // no random ticks: copper would weather now and then
+    server.submit(() -> { server.tickRateManager().setFrozen(true); level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0, server); }).join();
     out.println("ready " + net.minecraft.SharedConstants.getCurrentVersion().name()); out.flush();
     BufferedReader in = new BufferedReader(new InputStreamReader(orders, "UTF-8"));
     List<String> batch = new ArrayList<>();
@@ -125,6 +131,45 @@ public class Lab {
     }
     return b.append('}').toString();
   }
+  // item frames are entities; they're told apart by where they hang and which way they face
+  static List<ItemFrame> frames(BoundingBox b) { return level.getEntitiesOfClass(ItemFrame.class, AABB.of(b), e -> true); }
+  static Map<String, String> frames() {
+    Map<String, String> m = new TreeMap<>();
+    for (ItemFrame f : frames(new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]))) {
+      var p = f.getPos(); var it = f.getItem();
+      m.put(p.getX() + " " + p.getY() + " " + p.getZ() + " " + BuiltInRegistries.ENTITY_TYPE.getKey(f.getType()).getPath() + "[facing=" + f.getDirection().getName(),
+        ",rotation=" + f.getRotation() + "] " + (it.isEmpty() ? "{}" : "{0:" + BuiltInRegistries.ITEM.getKey(it.getItem()).getPath() + ":" + it.getCount() + "}"));
+    }
+    return m;
+  }
+  static ItemFrame frame(BlockPos p, String facing) {
+    ItemFrame got = null;
+    for (ItemFrame f : frames(new BoundingBox(p))) if (f.getPos().equals(p) && f.getDirection().getName().equals(facing)) got = f;
+    if (got == null) throw new IllegalArgumentException("can't use: no frame facing " + facing + " at " + p.toShortString());
+    return got;
+  }
+  static net.minecraft.world.item.ItemStack stack(String id, int n) {
+    var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(id));
+    if (item.isEmpty()) throw new IllegalArgumentException("unknown item " + id);
+    return new net.minecraft.world.item.ItemStack(item.get().value(), n);
+  }
+  static void hang(BlockPos p, String s, String what) throws Exception {
+    var m = java.util.regex.Pattern.compile("(?:minecraft:)?(glow_)?item_frame\\[([^\\]]*)\\]").matcher(s);
+    if (!m.matches()) throw new IllegalArgumentException("can't read the frame " + s);
+    String facing = "north"; int turn = 0;
+    for (String kv : m.group(2).split(",")) if (kv.startsWith("facing=")) facing = kv.substring(7); else if (kv.startsWith("rotation=")) turn = Integer.parseInt(kv.substring(9));
+    var d = net.minecraft.core.Direction.byName(facing);
+    if (d == null) throw new IllegalArgumentException("unknown direction " + facing);
+    ItemFrame f = m.group(1) == null ? new ItemFrame(level, p, d) : new net.minecraft.world.entity.decoration.GlowItemFrame(level, p, d);
+    Method r = ItemFrame.class.getDeclaredMethod("setRotation", int.class, boolean.class); r.setAccessible(true); r.invoke(f, turn, false);
+    level.addFreshEntity(f);
+    fillFrame(f, what);
+  }
+  static void fillFrame(ItemFrame f, String what) {
+    if (what.equals("-")) { f.setItem(net.minecraft.world.item.ItemStack.EMPTY, false); return; }
+    String[] a = what.split(":");
+    f.setItem(stack(a[1], 1), false);
+  }
   // the container's own list, read and written without anything hearing of it
   @SuppressWarnings("unchecked")
   static List<net.minecraft.world.item.ItemStack> items(Object be) throws Exception {
@@ -141,11 +186,10 @@ public class Lab {
     if (what.equals("-")) return;
     for (String part : what.split(",")) {
       String[] a = part.split(":");
-      var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(a[1]));
-      if (item.isEmpty()) throw new IllegalArgumentException("unknown item " + a[1]);
+      var it = stack(a[1], Integer.parseInt(a[2]));
       int slot = Integer.parseInt(a[0]);
       if (slot < 0 || slot >= items.size()) throw new IllegalArgumentException("no slot " + slot);
-      items.set(slot, new net.minecraft.world.item.ItemStack(item.get().value(), Integer.parseInt(a[2])));
+      items.set(slot, it);
     }
   }
 
@@ -168,12 +212,17 @@ public class Lab {
       }
       case "facts" -> facts();
       case "fill" -> fill(at(a, 1), a[4]);
+      case "frame" -> hang(at(a, 1), a[4], a[5]);
       case "seed" -> seed = Long.parseLong(a[1]);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
       case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); watch(); }
       case "wake" -> cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); });
-      case "use" -> { use(at(a, 1)); noDrops(); watch(); }
-      case "all" -> cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
+      case "use" -> { use(at(a, 1), a.length > 4 ? a[4] : null); noDrops(); watch(); }
+      case "all" -> {
+        cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
+        seenFrames = frames();
+        seenFrames.forEach((k, v) -> out.println("c " + k + v));
+      }
       case "tick" -> {
         int n = Integer.parseInt(a[1]);
         for (int t = 1; t <= n; t++) {
@@ -186,6 +235,10 @@ public class Lab {
             BlockState s = level.getBlockState(p); String m = s.isAir() ? null : more(p);
             if (s != seen[i] || !Objects.equals(m, seenMore[i])) { seen[i] = s; seenMore[i] = m; say(p, s, m); }
           });
+          Map<String, String> now = frames();
+          now.forEach((k, v) -> { if (!v.equals(seenFrames.get(k))) out.println("c " + k + v); });
+          seenFrames.forEach((k, v) -> { if (!now.containsKey(k)) out.println("c " + k + "] gone"); });
+          seenFrames = now;
         }
       }
       default -> throw new IllegalArgumentException("unknown order " + a[0]);
@@ -194,7 +247,7 @@ public class Lab {
 
   static boolean ticking() {
     for (int x = box[0] >> 4; x <= box[3] >> 4; x++) for (int z = box[2] >> 4; z <= box[5] >> 4; z++)
-      if (!level.isPositionTickingWithEntitiesLoaded(net.minecraft.world.level.ChunkPos.pack(x, z))) return false;
+      if (!level.isPositionTickingWithEntitiesLoaded(net.minecraft.world.level.ChunkPos.pack(x, z)) || !level.areEntitiesActuallyLoadedAndTicking(new net.minecraft.world.level.ChunkPos(x, z))) return false;
     return true;
   }
 
@@ -236,10 +289,16 @@ public class Lab {
     seen = new BlockState[(box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1)];
     seenMore = new String[seen.length];
     Arrays.fill(seen, air);
+    seenFrames = new HashMap<>();
   }
 
   // what the game does on a right-click, less the player
-  static void use(BlockPos p) throws Exception {
+  static void use(BlockPos p, String how) throws Exception {
+    if (how != null && how.matches("(down|up|north|south|west|east)(:.*)?")) {
+      String[] a = how.split(":"); ItemFrame f = frame(p, a[0]); boolean has = !f.getItem().isEmpty();
+      if (has) f.setRotation(f.getRotation() + 1); else if (a.length > 1) f.setItem(stack(a[1], 1));
+      return;
+    }
     BlockState s = level.getBlockState(p);
     Block b = s.getBlock();
     if (b instanceof LeverBlock l) l.pull(s, level, p, null);
@@ -286,6 +345,17 @@ public class Lab {
       return a == b ? a : -1;
     } catch (Exception e) { return -1; }
   }
+  // the boxes things bump into, in sixteenths of a block: every different shape once, by number
+  static final Map<String, Integer> shapes = new LinkedHashMap<>();
+  static int shape(BlockState s) {
+    StringBuilder b = new StringBuilder();
+    for (AABB a : s.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).toAabbs()) {
+      if (b.length() > 0) b.append(';');
+      double[] v = { a.minX, a.minY, a.minZ, a.maxX, a.maxY, a.maxZ };
+      for (int i = 0; i < 6; i++) b.append(i > 0 ? "," : "").append(Math.round(v[i] * 16e4) / 1e4);
+    }
+    return shapes.computeIfAbsent(b.length() == 0 ? "-" : b.toString(), k -> shapes.size());
+  }
   static void facts() {
     var g = net.minecraft.world.level.EmptyBlockGetter.INSTANCE; BlockPos o = BlockPos.ZERO;
     for (Block b : BuiltInRegistries.BLOCK) {
@@ -300,9 +370,10 @@ public class Lab {
         out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
           + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0) + " " + (s.canBeReplaced() ? 1 : 0) + " " + drops(s)
-          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)));
+          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)) + " " + shape(s));
       }
     }
+    shapes.forEach((k, i) -> out.println("h " + i + " " + k));
     Set<String> listed = new HashSet<>();
     for (var item : BuiltInRegistries.ITEM) {
       var st = new net.minecraft.world.item.ItemStack(item);

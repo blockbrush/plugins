@@ -8,6 +8,8 @@
 // part, what a container holds; cells come back with it, "{slot:item:count,...}", a comparator's with its output, "=n", and a
 // moving piston's with the block it carries, "~state~XYn" (X e extending or r retracting, Y s the piston's own part or b a
 // block, n how many halves of the way it has gone).
+// An item frame is written like a block, "item_frame[facing=north,rotation=3]" with [[0, "stone", 1]] in it, and comes back so,
+// "gone" when it has fallen; use(x, y, z, "north") turns the one facing north, "north:stone" puts an item in.
 // Rules of 26.4.1 only. Run so far: full and see-through blocks, strong and weak power, dust, torches (burning out too),
 // repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power and containers), observers,
 // doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers,
@@ -16,8 +18,9 @@
 // Pistons and sticky pistons: block events, blocks on their way for two ticks, twelve at most, slime and honey taking their
 // neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
-// piston breaks (`w.unrun` keeps where it lay). Not run: entities a piston would push, item
-// frames, dispensers making entities, fluids or fire (`w.unrun` keeps where), and comparators
+// piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
+// block, turned, falling when they can't stay (see "item frames"). Not run: other entities a piston would push,
+// dispensers making entities, fluids or fire (`w.unrun` keeps where), and comparators
 // reading furnaces, brewing stands, jukeboxes, lecterns, bookshelves, shelves, pots, crafters, sculk sensors and other
 // block entities. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
@@ -65,7 +68,7 @@ class States {
     for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
     s = {
       name, p: props, v, key, others: null, kind: kindOf(name),
-      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, boxes: this.F.shape(f.shape), replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
       moving: name === "moving_piston", wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
       door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
@@ -107,13 +110,16 @@ class World {
     this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
     this.rand = new JavaRandom(0); this.unrun = new Set();
     this.events = []; this.asked = new Set(); this.handling = false;
+    this.frames = []; this.seenFrames = new Map();
   }
 
   // ----- the same calls as the lab -----
   load(blocks, mode = "raw") {
     this.clear();
-    for (const [x, y, z, s] of blocks) this.store(x, y, z, this.T.of(s));
-    for (const b of blocks) if (b[4]) this.fill(b[0], b[1], b[2], b[4]);
+    const real = blocks.filter(b => !isFrame(b[3]));
+    for (const [x, y, z, s] of real) this.store(x, y, z, this.T.of(s));
+    for (const [x, y, z, s, items] of blocks) if (isFrame(s)) this.hang(x, y, z, s, items);
+    for (const b of real) if (b[4]) this.fill(b[0], b[1], b[2], b[4]);
     if (mode === "wake") for (const k of [...this.m.keys()].sort((a, b) => a - b)) {
       const s = this.m.get(k);
       if (s) { const [x, y, z] = unK(k); this.tellAround(x, y, z, s.name); }
@@ -121,12 +127,12 @@ class World {
     return this.all();
   }
   all() {
-    this.seen = new Map(this.m); this.dirty.clear(); this.seenMore.clear();
+    this.seen = new Map(this.m); this.dirty.clear(); this.seenMore.clear(); this.seenFrames.clear();
     return [...this.m.keys()].sort((a, b) => a - b).map(k => {
       const c = [...unK(k), this.m.get(k).key], more = this.more(k);
       if (more !== undefined) { c.push(more); this.seenMore.set(k, more); }
       return c;
-    });
+    }).concat(this.framesChanged());
   }
   fill(x, y, z, items) {
     const e = this.be.get(K(x, y, z));
@@ -147,17 +153,21 @@ class World {
     const s = this.m.get(k);
     return s && s.name === "comparator" ? "=" + (this.out.get(k) || 0) : undefined;
   }
-  put(x, y, z, s) { this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
-  use(x, y, z) {
+  put(x, y, z, s, items) { if (isFrame(s)) this.hang(x, y, z, s, items); else this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
+  // how: only for what has more than one use, as text (see each block's `use`); "north" or "north:stone" is the frame facing north
+  use(x, y, z, how) {
+    if (how !== undefined && String(how).split(":")[0] in DIR) { frameUse(this, x, y, z, ...String(how).split(":")); return; }
     const s = this.get(x, y, z);
     if (!s.kind.use) throw new Error("can't use " + s.key);
-    s.kind.use(this, s, x, y, z);
+    s.kind.use(this, s, x, y, z, how);
   }
   tick(n = 1) {
     const out = [];
     for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed() }); }
     return out;
   }
+  // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
+  lost() { return [...this.unrun].map(unK); }
   changed() {
     const out = [];
     for (const k of [...new Set([...this.dirty, ...this.extras])].sort((a, b) => a - b)) {
@@ -170,6 +180,25 @@ class World {
       if (more !== undefined) this.seenMore.set(k, more); else this.seenMore.delete(k);
     }
     this.dirty.clear();
+    return out.concat(this.framesChanged());
+  }
+  hang(x, y, z, text, items) {
+    const m = /^(?:minecraft:)?((?:glow_)?item_frame)(?:\[([^\]]*)\])?$/.exec(text);
+    if (!m) throw new Error("can't read the frame " + text);
+    const p = Object.fromEntries((m[2] || "").split(",").filter(Boolean).map(kv => kv.split("="))), facing = p.facing || "north";
+    if (!(facing in DIR)) throw new Error("unknown direction " + facing);
+    const t = items && items.length ? bare(items[0][1]) : null;
+    if (t) stackOf(this.T.F, t);
+    this.frames.push({ x, y, z, name: m[1], dir: DIR[facing], turn: +(p.rotation || 0) % 8, item: t, since: 0, dead: false });
+  }
+  // the frames that aren't as they were last shown, and those that went
+  framesChanged() {
+    if (!this.frames.length && !this.seenFrames.size) return [];
+    const out = [], now = new Map();
+    for (const f of this.frames) if (!f.dead) now.set(`${f.x} ${f.y} ${f.z} ${f.name}[facing=${SIDE[f.dir]}`, [f, `,rotation=${f.turn}] {${f.item ? `0:${f.item}:1` : ""}}`]);
+    for (const [id, [f, text]] of now) if (this.seenFrames.get(id) !== text) out.push([f.x, f.y, f.z, ...(id.split(" ")[3] + text).split(" ")]);
+    for (const id of this.seenFrames.keys()) if (!now.has(id)) { const a = id.split(" "); out.push([+a[0], +a[1], +a[2], a[3] + "]", "gone"]); }
+    this.seenFrames = new Map([...now].map(([id, v]) => [id, v[1]]));
     return out;
   }
 
@@ -320,6 +349,8 @@ class World {
       if (s.name === e.block && s.kind.event) s.kind.event(this, s, e.x, e.y, e.z, e.a, e.b);
     }
     this.handling = false;
+    // then the entities: only item frames are run
+    if (this.frames.length) { for (const f of [...this.frames]) if (!f.dead) frameTick(this, f); this.frames = this.frames.filter(f => !f.dead); }
     // then the block entities, in the order they were made: hoppers and moving pistons
     this.tickers.push(...this.pending); this.pending = [];
     this.tickers = this.tickers.filter(f => !f.dead);
@@ -629,9 +660,11 @@ const dispenserKind = drops => ({
       if (!run) { w.unrun.add(K(x, y, z)); return; }
       const r = run(w, f, d, x, y, z, t, ax, ay, az);
       if (!r.stop) continue;
-      if (r.keep) f.c.set(i, r.keep.n > 0 ? r.keep : null);
+      const left = r.keep || t;
+      f.c.set(i, left.n > 0 ? left : null);
       return;
     }
+    f.c.set(i, t);   // nothing came of it: the slot is set all the same, and comparators hear
   },
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
 });
@@ -914,7 +947,10 @@ function compIn(w, s, x, y, z) {
   let p = diodeIn(w, s, x, y, z);
   const d = s.dir, bx = x + DX[d], by = y + DY[d], bz = z + DZ[d], b = w.get(bx, by, bz);
   if (b.analog) return w.analog(bx, by, bz, b);
-  if (p < 15 && b.conductor) { const b2 = w.get(bx + DX[d], by, bz + DZ[d]); if (b2.analog) p = w.analog(bx + DX[d], by, bz + DZ[d], b2); }
+  if (p < 15 && b.conductor) {
+    const cx = bx + DX[d], cz = bz + DZ[d], b2 = w.get(cx, by, cz), f = frameRead(w, cx, by, cz, d);
+    if (b2.analog || f !== null) p = Math.max(b2.analog ? w.analog(cx, by, cz, b2) : 0, f || 0);
+  }
   return p;
 }
 function compSides(w, s, x, y, z) {
@@ -971,6 +1007,55 @@ const comparator = {
     if (w.get(x, y, z).name === s.name) compRefresh(w, to, x, y, z);
   },
 };
+
+// ----- item frames -----
+// Not blocks: they hang in a place that may hold a block too, and `w.frames` keeps them. A comparator reads one through the
+// block it hangs on, 1 to 8 by how far its item is turned; only when it's the only one there facing that way. Nothing tells a
+// frame that its block has gone: each looks for itself at every 101st tick of its life, and falls when it can't stay. What a
+// piston moves knocks down at once any frame in its way. What falls isn't followed.
+const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
+const frameAt = (w, x, y, z, d) => w.frames.filter(f => !f.dead && f.x === x && f.y === y && f.z === z && f.dir === d);
+function frameRead(w, x, y, z, d) {
+  if (!w.frames.length) return null;
+  const f = frameAt(w, x, y, z, d);
+  return f.length !== 1 ? null : f[0].item ? f[0].turn + 1 : 0;
+}
+function frameUse(w, x, y, z, side, item) {
+  const f = frameAt(w, x, y, z, DIR[side]).pop();
+  if (!f) throw new Error(`can't use: no frame facing ${side} at ${x} ${y} ${z}`);
+  if (f.item) f.turn = (f.turn + 1) % 8; else if (item) { stackOf(w.T.F, item); f.item = item; } else return;
+  w.outputs(x, y, z, "air");
+}
+function frameFalls(w, f) {
+  f.dead = true;
+  w.unrun.add(K(f.x, f.y, f.z));
+  w.outputs(f.x, f.y, f.z, "air");
+}
+// the space it takes: a sixteenth deep on the block it hangs on, twelve sixteenths across
+function frameBox(f) {
+  const o = [f.x, f.y, f.z], n = [DX[f.dir], DY[f.dir], DZ[f.dir]], b = [];
+  for (let i = 0; i < 3; i++) { const c = o[i] + 0.5 - 0.46875 * n[i], h = n[i] ? 0.03125 : 0.375; b[i] = c - h; b[i + 3] = c + h; }
+  return b;
+}
+const meet = (a, b) => a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2];
+const shifted = (b, x, y, z) => [b[0] + x, b[1] + y, b[2] + z, b[3] + x, b[4] + y, b[5] + z];
+function frameTick(w, f) {
+  if (f.since++ < 100) return;
+  f.since = 0;
+  if (!frameStays(w, f)) frameFalls(w, f);
+}
+function frameStays(w, f) {
+  const box = frameBox(f), lo = box.slice(0, 3).map(v => Math.floor(v - 1e-7) - 1), hi = box.slice(3).map(v => Math.floor(v + 1e-7) + 1);
+  for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+    // blocks further off count when they reach out of their own place: a fence is one and a half high
+    const s = w.raw(x, y, z), out = (x === lo[0] || x === hi[0]) + (y === lo[1] || y === hi[1]) + (z === lo[2] || z === hi[2]);
+    if (s.air || out > 2 || out === 2 && !s.moving) continue;
+    if ((s.moving ? moverBoxes(w, x, y, z) : s.boxes).some(b => meet(shifted(b, x, y, z), box))) return false;
+  }
+  const s = w.raw(f.x - DX[f.dir], f.y - DY[f.dir], f.z - DZ[f.dir]);
+  if (!s.firm && !(f.dir > 1 && s.diode)) return false;
+  return !w.frames.some(o => o !== f && !o.dead && o.dir === f.dir && meet(frameBox(o), box));
+}
 
 // ----- observers -----
 // `facing` is the side it watches; the pulse comes out of its back.
@@ -1197,10 +1282,30 @@ function moverSeen(w, s, k) {
   if (!v) all.set(id, v = Object.assign(Object.create(s), { sturdy: st, center: ce, rigid: ri, others: null }));
   return v;
 }
+// what a moving piston's block bumps into things with, where it has got to, within its own place
+function moverBoxes(w, x, y, z) {
+  const f = w.be.get(K(x, y, z));
+  if (!f || !f.mover) return [];
+  const back = !f.extending && f.source && isBase(f.moved), short = f.extending !== (1 - f.progress < 0.25), at = f.extending ? f.progress - 1 : 1 - f.progress;
+  const s = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]},short=${short}]`) : f.moved;
+  return (back ? w.T.with(f.moved, "extended", true).boxes : []).concat(s.boxes.map(b => shifted(b, DX[f.dir] * at, DY[f.dir] * at, DZ[f.dir] * at)));
+}
+// the half block it goes next, ahead of each of its boxes: a frame there falls
+function moverKnocks(w, f) {
+  const md = f.extending ? f.dir : OPP[f.dir], at = f.extending ? f.progress - 1 : 1 - f.progress, step = Math.min(1, f.progress + 0.5) - f.progress;
+  const s = !f.extending && f.source && isBase(f.moved) ? w.T.of(`piston_head[facing=${f.moved.p.facing},short=${f.progress > 0.25}]`) : f.moved;
+  const n = [DX[md], DY[md], DZ[md]];
+  const ahead = s.boxes.map(b => {
+    b = shifted(b, f.x + DX[f.dir] * at, f.y + DY[f.dir] * at, f.z + DZ[f.dir] * at);
+    for (let i = 0; i < 3; i++) if (n[i] > 0) { b[i] = b[i + 3]; b[i + 3] += step; } else if (n[i] < 0) { b[i + 3] = b[i]; b[i] -= step; }
+    return b;
+  });
+  for (const o of [...w.frames]) if (!o.dead && ahead.some(b => meet(b, frameBox(o)))) frameFalls(w, o);
+}
 // a moving piston's turn among the block entities: half a block a tick, and at the third tick the block it carried
 function moverTick(w, f) {
   f.lastTicked = w.time; f.progressO = f.progress;
-  if (f.progressO < 1) { f.progress = Math.min(1, f.progress + 0.5); return; }
+  if (f.progressO < 1) { if (w.frames.length) moverKnocks(w, f); f.progress = Math.min(1, f.progress + 0.5); return; }
   const { x, y, z } = f;
   w.dropEntity(f);
   if (w.get(x, y, z).name !== "moving_piston") return;
@@ -1278,7 +1383,7 @@ const composter = {
 };
 const hive = { reads: s => s.v.honey_level };
 const STATUE_POSES = ["standing", "sitting", "running", "star"];
-const statue = { reads: s => STATUE_POSES.indexOf(s.p.copper_golem_pose) + 1 };
+const statue = { reads: s => STATUE_POSES.indexOf(s.p.copper_golem_pose) + 1, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name) };
 // a copper bulb flips when a signal comes, not when it goes
 function bulbFlip(w, s, x, y, z) {
   const on = w.powered(x, y, z);
