@@ -8,6 +8,7 @@
     title: "Take apart",
     fields: [
       { id: "said", kind: "note", text: "" },
+      { id: "what", kind: "choice", label: "What comes apart", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's picked in Scene" }] },
       { id: "how", kind: "choice", label: "Goes apart", value: "out", options: [{ value: "out", label: "Every way" }, { value: "up", label: "Upwards" }, { value: "side", label: "Sideways" }] },
       { id: "far", kind: "slider", label: "How far (%)", min: 20, max: 300, step: 10, value: 100 },
       { id: "start", kind: "number", label: "Starts at (s)", min: 0, max: 500, step: 0.5, value: 1 },
@@ -40,11 +41,14 @@
     return { look, eye: [look[0] + far * Math.cos(up) * Math.sin(side), look[1] + far * Math.sin(up), look[2] + far * Math.cos(up) * Math.cos(side)] };
   }
 
+  // The picked objects: the ones attached to another of them come along with it.
+  const pickedOf = now => { const ids = new Set(now.picked ? now.picked.uids : []); return now.objects.filter(o => o.box && ids.has(o.uid) && !ids.has(o.attachedTo)); };
   async function make() {
     const now = await blockbrush.timeline.read(), { limits } = await blockbrush.info(), v = values;
     if (!now.open) return say("Open Video mode first.");
     // attached objects come with the one they hang from
-    const objects = now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
+    const picked = v.what === "picked", objects = picked ? pickedOf(now) : now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
+    if (picked && objects.length < 2) return say(objects.length ? `${now.picked.name} is one object, so there's nothing to take apart. Pick a layer with several.` : "Pick a layer in the Scene panel first.");
     if (objects.length < 2) return say(objects.length ? "Your build is one object, so there's nothing to take apart. Build it from several, or split it up." : "The build is empty or hidden.");
     const by = ways(objects, v), mine = now.motions.concat(now.keys).filter(x => x.mine).map(x => x.id), theirs = now.keys.some(k => !k.mine);
     // the ones that go, the farthest first when they take turns; the biggest ones when a timeline can't hold them all
@@ -65,7 +69,7 @@
       if (turned) keys.push({ time: tenth(home), camera: camera(objects, moved, now, turned), ease: "smooth" });
       if (v.back) keys.push({ time: tenth(end), camera: near });
     }
-    const did = await blockbrush.timeline.change({ remove: mine, motions, keys, say: mine.length ? "Take it apart another way" : "Take the build apart" });
+    const did = await blockbrush.timeline.change({ remove: mine, motions, keys, say: mine.length ? "Take it apart another way" : picked ? `Take ${now.picked.name} apart`.slice(0, 60) : "Take the build apart" });
     await say([
       left ? `The ${go.length} biggest objects: a timeline has no room for more.` : `${go.length} of ${objects.length} objects move.`,
       v.camera && theirs ? "The camera is left to your own keys." : "",

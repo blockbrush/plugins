@@ -479,7 +479,7 @@ seconds.
 | `frame` | `{ aspect, fov }`: the picture's width over its height, and the degrees it shows from top to bottom with the lens as it is. |
 | `camera` | `{ eye, look, lens, roll }` as the player sees it now: where it stands, the spot it looks at, the lens in degrees (15–100) and its roll (±30). |
 | `objects` | `[{ uid, name, box, hidden, attachedTo, actor? }]`: the build's objects and the timeline's actors. `box` is `[[x, y, z], [x, y, z]]`, its first and last block, `null` while none of it shows. One that's `attachedTo` another moves with it. |
-| `picked` | the `uid` of the object picked there, or `null`. |
+| `picked` | what's picked in the Scene panel: `{ name, uids }`, an object and its one `uid`, or a layer and all of its objects'. `null` when nothing is. |
 | `keys` | `[{ id, time, camera, ease, hold, mine }]`, in order. |
 | `motions` | `[{ id, object, kind, start, end, mine, … }]`: as `timeline.change` takes them, with `kind: "other"` and nothing more for the kinds it doesn't. |
 

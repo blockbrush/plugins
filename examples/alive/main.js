@@ -9,7 +9,7 @@
   let { values } = await blockbrush.panel.show({
     title: "Alive",
     fields: [
-      { id: "said", kind: "note", text: "Pick an object in the Scene panel." },
+      { id: "said", kind: "note", text: "Pick an object or a layer in the Scene panel." },
       { id: "how", kind: "choice", label: "It", value: "bob", options: [
         { value: "bob", label: "Bobs up and down" }, { value: "rock", label: "Rocks, like a ship" }, { value: "hang", label: "Swings, hanging" }, { value: "turn", label: "Turns round" }, { value: "breathe", label: "Grows and shrinks" }] },
       { id: "who", kind: "choice", label: "What moves", value: "picked", options: [{ value: "picked", label: "What's picked in Scene" }, { value: "all", label: "Everything, each in its time" }] },
@@ -43,12 +43,14 @@
     return list;
   }
 
-  const targets = now => values.who === "picked" ? now.objects.filter(o => o.uid === now.picked && o.box) : now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
+  // The picked objects: the ones attached to another of them come along with it.
+  const pickedOf = now => { const ids = new Set(now.picked ? now.picked.uids : []); return now.objects.filter(o => o.box && ids.has(o.uid) && !ids.has(o.attachedTo)); };
+  const targets = now => values.who === "picked" ? pickedOf(now) : now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
   async function make() {
     const now = await blockbrush.timeline.read(), v = values;
     if (!now.open) return say("Open Video mode first.");
     let who = targets(now);
-    if (!who.length) return say(v.who === "picked" ? "Pick an object in the Scene panel first." : "There's nothing to move: the build is empty or hidden.");
+    if (!who.length) return say(v.who === "picked" ? "Pick an object or a layer in the Scene panel first." : "There's nothing to move: the build is empty or hidden.");
     if (v.start + v.lasts > limits.maxLength) return say(`A video is ${limits.maxLength / 60} minutes at most: start it earlier.`);
     // the same movement made again takes the place of the one before; another one is added to it
     const ids = new Set(who.map(o => o.uid)), remove = now.motions.filter(m => m.mine && ids.has(m.object) && m.kind === KINDS[v.how]).map(m => m.id), all = who.length;
@@ -66,7 +68,7 @@
 
   async function takeOut() {
     const now = await blockbrush.timeline.read(), ids = new Set(targets(now).map(o => o.uid)), mine = now.motions.filter(m => m.mine && ids.has(m.object)).map(m => m.id);
-    if (!ids.size) return say("Pick an object in the Scene panel first.");
+    if (!ids.size) return say("Pick an object or a layer in the Scene panel first.");
     if (!mine.length) return say("There's nothing of it there that you haven't changed yourself.");
     await blockbrush.timeline.change({ remove: mine, say: "Take it out" });
     await say("It's out. What you changed yourself stayed.");

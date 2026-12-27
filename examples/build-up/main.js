@@ -63,16 +63,18 @@
     return [{ time: from, camera: at(turn - Math.PI / 4), ease: "smooth" }, { time: to, camera: at(turn + Math.PI / 4) }];
   }
 
+  // The picked objects: the ones attached to another of them come along with it.
+  const pickedOf = now => { const ids = new Set(now.picked ? now.picked.uids : []); return now.objects.filter(o => o.box && ids.has(o.uid) && !ids.has(o.attachedTo)); };
   let whole = false; // whether what's on the timeline was made for the whole build
   async function make() {
     const now = await blockbrush.timeline.read();
     if (!now.open) return say("Open Video mode first: Photo and Video are under the view.");
     const picked = values.what === "picked";
     // attached objects come with the one they hang from
-    let objects = now.objects.filter(o => o.box && (picked ? o.uid === now.picked : !o.hidden && !o.actor && o.attachedTo === null));
-    if (!objects.length) return say(picked ? "Pick an object in the Scene panel first." : "There's nothing to show: the build is empty or hidden.");
-    // one picked object after another adds up: only what this one had goes, unless the whole build was made to come
-    const stays = picked && !whole ? now.motions.filter(m => m.mine && m.object !== now.picked) : [], kept = new Set(stays.map(m => m.id)), also = new Set(stays.map(m => m.object));
+    let objects = picked ? pickedOf(now) : now.objects.filter(o => o.box && !o.hidden && !o.actor && o.attachedTo === null);
+    if (!objects.length) return say(picked ? "Pick an object or a layer in the Scene panel first." : "There's nothing to show: the build is empty or hidden.");
+    // one pick after another adds up: only what these had goes, unless the whole build was made to come
+    const these = new Set(objects.map(o => o.uid)), stays = picked && !whole ? now.motions.filter(m => m.mine && !these.has(m.object)) : [], kept = new Set(stays.map(m => m.id)), also = new Set(stays.map(m => m.object));
     const box = around(objects.concat(now.objects.filter(o => o.box && also.has(o.uid)))), all = objects.length, { limits } = await blockbrush.info();
     const mine = now.motions.concat(now.keys).filter(x => x.mine && !kept.has(x.id)).map(x => x.id), theirs = now.keys.filter(k => !k.mine);
     const each = values.how === "drop" ? 3 : 1, room = Math.floor((limits.maxMotions - now.motions.filter(m => !m.mine || kept.has(m.id)).length) / each);
@@ -84,13 +86,12 @@
     if (!objects.length) return say("The timeline is full of motions already.");
     const start = Math.max(values.start, values.how === "drop" ? LIFT : 0), gap = objects.length > 1 ? Math.max(0, values.takes - values.each) / (objects.length - 1) : 0;
     const motions = objects.flatMap((o, i) => comes(o.uid, round(start + i * gap), values));
-    const last = Math.max(start + (picked ? values.each : Math.max(values.takes, values.each)), ...stays.map(m => m.end));
+    const last = Math.max(start + (picked && all === 1 ? values.each : Math.max(values.takes, values.each)), ...stays.map(m => m.end));
     const end = Math.ceil((last + 1) * 10) / 10, camera = values.camera && !theirs.length;
-    const did = await blockbrush.timeline.change({ remove: mine, motions, keys: camera ? orbit(box, now, 0, end) : [], say: picked ? `Bring in ${objects[0].name}`.slice(0, 60) : mine.length ? "Bring them in another way" : "Bring the objects in one by one" });
+    const did = await blockbrush.timeline.change({ remove: mine, motions, keys: camera ? orbit(box, now, 0, end) : [], say: picked ? `Bring in ${now.picked.name}`.slice(0, 60) : mine.length ? "Bring them in another way" : "Bring the objects in one by one" });
     whole = !picked;
     await say([
-      picked ? `${objects[0].name} comes at ${start} s. Pick another and make it too, or start it later.` :
-      objects.length < all ? `The ${objects.length} biggest of ${all} objects: a timeline has no room for more.` : all === 1 ? "Your build is one object, so it comes as a whole. Split it up for more." : `${many(all, "object")}, one after another.`,
+      objects.length < all ? `The ${objects.length} biggest of ${all} objects: a timeline has no room for more.` : picked ? `${now.picked.name}: ${all === 1 ? "" : all + " objects, one after another, "}from ${start} s. Pick another and make it too.` : all === 1 ? "Your build is one object, so it comes as a whole. Split it up for more." : `${many(all, "object")}, one after another.`,
       values.camera && !camera ? "The camera is left to your own keys." : "",
       did.removed.length < mine.length ? "What's on a locked lane stayed." : "Space plays it."
     ].filter(Boolean).join(" "));
@@ -113,9 +114,6 @@
       else if (err.code !== "stopped") await say(`That didn't work: ${err.message}`);
     } finally { busy = false; }
   }
-  blockbrush.on("panel.changed", e => {
-    const was = values.what; values = e.values;
-    if (values.what !== was) blockbrush.panel.update({ fields: ["order", "takes"].map(id => ({ id, hidden: values.what === "picked" })) }).catch(() => {}); // (one object has no order)
-  });
+  blockbrush.on("panel.changed", e => { values = e.values; });
   blockbrush.on("panel.pressed", e => { values = e.values; go(e.id === "make" ? make : takeOut); });
 })();

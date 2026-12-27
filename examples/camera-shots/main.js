@@ -67,8 +67,8 @@
   async function add() {
     const now = await blockbrush.timeline.read(), { limits } = await blockbrush.info();
     if (!now.open) return say("Open Video mode first.");
-    const v = values, only = v.what === "picked" ? now.objects.filter(o => o.uid === now.picked) : now.objects.filter(o => !o.hidden && !o.actor), objects = only.filter(o => o.box);
-    if (!objects.length) return say(v.what === "picked" ? "Pick an object in the Scene panel first." : "There's nothing to film: the build is empty or hidden.");
+    const v = values, only = v.what === "picked" ? now.objects.filter(o => now.picked && now.picked.uids.includes(o.uid)) : now.objects.filter(o => !o.hidden && !o.actor), objects = only.filter(o => o.box);
+    if (!objects.length) return say(v.what === "picked" ? "Pick an object or a layer in the Scene panel first." : "There's nothing to film: the build is empty or hidden.");
     const keys = [], remove = [], last = now.keys[now.keys.length - 1];
     let start = 0;
     if (last) { // the key before says how the camera gets here: cut, or glide

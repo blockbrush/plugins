@@ -1,9 +1,9 @@
 {
   "id": "camera-shots",
   "name": "Camera shots",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Kuues",
-  "description": "In Video mode: ready camera moves round your build or one object. Circle it, rise over it, fly past, push in, pull back or look straight down, one shot after another.",
+  "description": "In Video mode: ready camera moves round your build, a layer or one object. Circle it, rise over it, fly past, push in, pull back or look straight down, one shot after another.",
   "api": 1,
   "permissions": ["edit-timeline"],
   "tags": ["video"],
