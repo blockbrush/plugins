@@ -1,0 +1,50 @@
+// The real game as a function: put a circuit in, step it, get back what changed at every tick.
+//   const lab = await require("./lab").open();
+//   await lab.load([[x, y, z, "lever[face=floor]"], ...]);  await lab.use(x, y, z);  const ticks = await lab.tick(20);
+// Needs a folder with Mojang's server.jar, started once, and an eula.txt its owner has accepted: REDSTONE_SERVER, else
+// ~/Documents/Projects/redstone-server. Nothing from it belongs in this repository.
+const { spawn, execFileSync } = require("child_process"), fs = require("fs"), os = require("os"), path = require("path");
+const DIR = process.env.REDSTONE_SERVER || path.join(os.homedir(), "Documents/Projects/redstone-server");
+const JAVA = ["/opt/homebrew/opt/openjdk/bin/", ""].find(d => !d || fs.existsSync(d + "java"));
+
+function jars(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? jars(path.join(dir, e.name)) : e.name.endsWith(".jar") ? [path.join(dir, e.name)] : []); }
+
+async function open() {
+  if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
+  const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java"), cls = path.join(DIR, "lab-classes");
+  if (!fs.existsSync(cls + "/Lab.class") || fs.statSync(cls + "/Lab.class").mtimeMs < fs.statSync(src).mtimeMs) execFileSync(JAVA + "javac", ["-nowarn", "-d", cls, "-cp", cp, src], { stdio: "inherit" });
+  const log = fs.openSync(DIR + "/lab.log", "w");
+  const p = spawn(JAVA + "java", ["-Xmx1G", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED", "-cp", cls + ":" + cp, "Lab"], { cwd: DIR, stdio: ["pipe", "pipe", log] });
+  let rest = "", lines = [], ready, dead = null; const waits = [], started = new Promise((a, b) => { ready = a; p.on("exit", c => { dead = new Error(`The server stopped (${c}), see ${DIR}/lab.log`); b(dead); for (const w of waits.splice(0)) w.no(dead); }); });
+  p.stdout.setEncoding("utf8").on("data", d => {
+    const all = (rest + d).split("\n"); rest = all.pop();
+    for (const l of all) {
+      if (l.startsWith("ready ")) ready(l.slice(6));
+      else if (l === "ok") { waits.shift().yes(lines); lines = []; }
+      else if (l.startsWith("err ")) { waits.shift().no(new Error(l.slice(4))); lines = []; }
+      else lines.push(l);
+    }
+  });
+  const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no }); p.stdin.write(s + "\n"); });
+  const cell = l => { const a = l.split(" "); return [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; };
+  const version = await started;
+  return {
+    version, say,
+    // an emptied space with room round the circuit; mode "raw" leaves it as it is, "wake" has every block look round once
+    async load(blocks, mode = "raw") {
+      const lo = [0, 1, 2].map(i => Math.min(...blocks.map(b => b[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...blocks.map(b => b[i])) + 2);
+      const jobs = [say(["box", ...lo, ...hi].join(" ")), ...blocks.map(b => say(["raw", ...b].join(" ")))];
+      if (mode === "wake") jobs.push(say("wake"));
+      await Promise.all(jobs); return this.all();
+    },
+    use: (x, y, z) => say(`use ${x} ${y} ${z}`), put: (x, y, z, s) => say(`put ${x} ${y} ${z} ${s}`),
+    all: async () => (await say("all")).map(cell),
+    async tick(n = 1) {
+      const out = [];
+      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [] }); else out[out.length - 1].changed.push(cell(l));
+      return out;
+    },
+    close: () => new Promise(r => { p.on("exit", r); p.stdin.end(); }),
+  };
+}
+module.exports = { open };
