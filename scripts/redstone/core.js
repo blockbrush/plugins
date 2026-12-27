@@ -336,6 +336,7 @@ class JavaRandom {
     return v;
   }
   nextFloat() { return this.next(24) / 16777216; }
+  nextDouble() { return (this.next(26) * 134217728 + this.next(27)) / 9007199254740992; }
 }
 
 // ---------- containers ----------
@@ -490,8 +491,9 @@ const dispenserKind = drops => ({
     const f = w.be.get(K(x, y, z)), i = f ? randomSlot(w, f) : -1;
     if (i < 0) return;
     const t = f.items[i], d = s.dir, to = drops ? w.containerAt(x + DX[d], y + DY[d], z + DZ[d]) : null;
-    // into the open the item leaves and isn't followed; a dispenser's item isn't run at all
-    if (!to) { w.unrun.add(K(x, y, z)); if (drops) f.c.set(i, { id: t.id, n: t.n - 1 }); return; }
+    // into the open the item leaves and isn't followed, but its throw takes seven doubles from the level's random numbers;
+    // a dispenser's item isn't run at all
+    if (!to) { w.unrun.add(K(x, y, z)); if (drops) { f.c.set(i, { id: t.id, n: t.n - 1 }); for (let k = 0; k < 7; k++) w.rand.nextDouble(); } return; }
     const left = addItem(w.T.F, f.c, to, { id: t.id, n: 1 }, OPP[d]);
     f.c.set(i, left ? t : { id: t.id, n: t.n - 1 });
   },

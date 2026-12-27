@@ -2,7 +2,8 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later]
+//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items]
+//   later: every kind but containers; items: every kind, containers with items in them too
 const F = require("./facts");
 
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -10,7 +11,7 @@ const DIRS = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 
 const BIT = { down: 1, up: 2, north: 4, south: 8, west: 16, east: 32 };
 const OPP = { north: "south", south: "north", west: "east", east: "west", up: "down", down: "up" };
 
-// the parts a circuit is made of; scope "first" is on by default, "later" with --kinds later (or by name)
+// the parts a circuit is made of; scope "first" is on by default, "later" with --kinds later, "items" with --kinds items (or by name)
 // state(r) gives a state string; a block that needs something to stand on says so in need (see supported())
 const KINDS = [
   { name: "stone", w: 6, state: () => "stone" },
@@ -31,7 +32,25 @@ const KINDS = [
   { name: "trapdoor", w: 1, later: true, state: r => `${r.pick(["oak_trapdoor", "iron_trapdoor"])}[facing=${r.pick(H4)},half=${r.pick(["top", "bottom"])}]` },
   { name: "note_block", w: 1, later: true, state: () => "note_block" },
   { name: "target", w: 1, later: true, state: () => "target" },
+  { name: "chest", w: 2, items: true, state: r => `${r.p(0.75) ? "chest" : "trapped_chest"}[facing=${r.pick(H4)}]` },
+  { name: "barrel", w: 2, items: true, state: r => `barrel[facing=${r.pick([...H4, "up", "down"])}]` },
+  { name: "shulker_box", w: 1, items: true, state: r => r.pick(["shulker_box", "red_shulker_box"]) },
+  { name: "hopper", w: 5, items: true, state: r => `hopper[facing=${r.pick([...H4, "down", "down"])}]` },
+  { name: "dropper", w: 2, items: true, state: r => `dropper[facing=${r.pick([...H4, "up", "down"])}]` },
 ];
+// what a container holds: how many slots, and the items given to it (stack sizes from the game)
+const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9 };
+const slotsOf = s => { const n = F.parse(s).name; return SLOTS[n] || (/shulker_box$/.test(n) ? 27 : 0); };
+const ITEMS = ["cobblestone", "cobblestone", "iron_ingot", "iron_ingot", "redstone", "oak_sign", "cake", "stick", "red_shulker_box"];
+function stuff(r, s) {
+  const n = slotsOf(s), used = new Set(), out = [];
+  for (let i = r.int(1, Math.min(n, r.p(0.3) ? n : 4)); i--;) {
+    const slot = r.int(0, n - 1); if (used.has(slot)) continue; used.add(slot);
+    const id = r.pick(ITEMS), max = F.stack(id);
+    out.push([slot, id, r.p(0.25) ? max : r.int(1, max)]);
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
 function face(r, name) {
   const f = r.pick(["floor", "floor", "wall", "wall", "ceiling"]);
   return `${name}[face=${f},facing=${r.pick(H4)}]`;
@@ -64,7 +83,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -96,7 +115,23 @@ function circuit(seed, opts = {}) {
       onTop(...p, `repeater[facing=${d}]`); onTop(...step(p, side), `repeater[facing=${side}]`); onTop(...step(step(p, side), side), "redstone_wire"); },
     () => { const p = spot(); set(...p, "redstone_lamp"); const d = r.pick(H4); set(...step(p, d), r.p(0.5) ? "redstone_block" : `lever[face=wall,facing=${d}]`); },
   ];
-  for (let i = r.int(1, 4); i--;) r.pick(motifs)();
+  // with containers: hoppers into chests read by comparators, a hopper clock, a double chest, a dropper fed and fired
+  const pipe = d => `hopper[facing=${d}]`;
+  if (has("hopper")) motifs.push(
+    () => { const d = r.pick(H4); let p = spot(); set(p[0], p[1] + 1, p[2], "chest");                                                                       // a chest, hoppers and a barrel, a comparator on it
+      for (let i = r.int(1, 3); i--; p = step(p, d)) set(...p, pipe(d)); set(...p, "barrel"); onTop(...step(p, d), `comparator[facing=${OPP[d]}]`); },
+    () => { const d = r.pick(H4), p = spot(), q = step(p, d), side = r.pick(H4.filter(e => e !== d && e !== OPP[d]));                                       // a hopper clock
+      set(...p, pipe(d)); set(...q, pipe(OPP[d])); onTop(...step(p, side), `comparator[facing=${OPP[side]}]`); onTop(...step(step(p, side), side), "redstone_wire");
+      onTop(...step(q, side), `comparator[facing=${OPP[side]}]`); },
+    () => { const p = spot(); set(p[0], p[1] + 1, p[2], pipe("down")); set(...p, pipe(r.pick(H4))); });                                                      // a hopper fed from one above
+  if (has("chest")) motifs.push(
+    () => { const f = r.pick(H4), p = spot(), cw = { north: "east", east: "south", south: "west", west: "north" }[f], q = step(p, cw);                      // a double chest
+      set(...p, `chest[facing=${f},type=left]`); set(...q, `chest[facing=${f},type=right]`); onTop(...step(p, f), `comparator[facing=${OPP[f]}]`); });
+  if (has("dropper")) motifs.push(
+    () => { const d = r.pick([...H4, "down"]), p = spot(); set(...p, `dropper[facing=${d}]`);                                                               // a dropper into a container, fired by hand
+      set(...(d === "down" ? [p[0], p[1] - 1, p[2]] : step(p, d)), r.pick(["chest", "barrel", "hopper[facing=down]", "dropper[facing=up]"]));
+      set(p[0], p[1] + 1, p[2], r.pick(["lever[face=floor,facing=north]", "stone_button[face=floor,facing=north]"])); });
+  for (let i = r.int(1, has("hopper") ? 5 : 4); i--;) r.pick(motifs)();
   // plain random filling
   const fill = Math.round(W * L * (H - 1) * (0.15 + 0.25 * r.f()));
   for (let i = 0; i < fill; i++) {
@@ -105,6 +140,16 @@ function circuit(seed, opts = {}) {
     if (!set(...p, s)) continue;
     // give it something to stand on now and then
     for (const [x, y, z] of needs(s, ...p)) if (get(x, y, z) === "air" && r.p(0.7)) set(x, y, z, r.p(0.8) ? solid() : "stone_slab[type=top]");
+  }
+  // a hopper near where a dropper throws would catch the item: thrown items aren't run, so none stands there
+  // (only the hopper the dropper faces; a put may take that away, and then it throws too)
+  for (const [k, st] of [...g]) if (/^dropper/.test(st)) {
+    const [x, y, z] = k.split(",").map(Number), d = { ...DIRS, up: [0, 1, 0], down: [0, -1, 0] }[F.parse(st).props.facing] || [0, 0, -1];
+    const f = [x + d[0], y + d[1], z + d[2]];
+    for (let a = -2; a <= 2; a++) for (let b = -3; b <= 1; b++) for (let c = -2; c <= 2; c++) {
+      const q = key(f[0] + a, f[1] + b, f[2] + c);
+      if (/^hopper/.test(g.get(q) || "") && (a || b || c)) g.delete(q);
+    }
   }
   settle(g);
   // how dust is given: as a dot, as a cross, or left to the game (wake or put)
@@ -120,7 +165,7 @@ function circuit(seed, opts = {}) {
   const holds = c => needs(c[3], c[0], c[1], c[2]).length === 0 && !/_door/.test(c[3]);
   cells.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);
   if (mode === "put") { const a = cells.filter(holds), b = cells.filter(c => !holds(c)); shuffle(r, b); cells = [...a, ...b.sort((p, q) => /_door/.test(p[3]) && /_door/.test(q[3]) ? p[1] - q[1] : 0)]; }
-  const blocks = cells.map(c => [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]);
+  const blocks = cells.map(c => { const b = [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]; if (slotsOf(c[3]) && r.p(0.7)) b.push(stuff(r, c[3])); return b; });
   // what is done to it
   const steps = [], long = r.p(0.08); let total = 0;
   // the steps follow what stands where: a put replaces a block, and what it leaves without a hold falls
@@ -138,7 +183,7 @@ function circuit(seed, opts = {}) {
   }
   // a long wait, then something changes: a burnt-out torch lights again only when a neighbour changes
   if (long) { const p = spot(); steps.push({ tick: r.int(200, 260) }, { put: [p[0] + ox, p[1] + oy, p[2] + oz, r.pick(["stone", "glass", "air"])] }, { tick: 20 }); }
-  return { seed, mode, blocks, steps };
+  return { seed, rand: seed, mode, blocks, steps };
 }
 // take away what can't stay where it is, until nothing changes; a door or trapdoor holds nothing, as it opens (g: Map "x,y,z" → state)
 function settle(g) {
@@ -177,6 +222,11 @@ async function shrink(script, fails, log = () => {}) {
         if (await attempt({ ...s, steps })) { progress = true; break; }
       }
     }
+    // fewer items: none in a container, or only its first stack
+    for (let i = 0; i < s.blocks.length; i++) if (s.blocks[i][4]) for (const t of [null, s.blocks[i][4].slice(0, 1)]) if (!t || s.blocks[i][4].length > 1) {
+      const blocks = s.blocks.slice(); blocks[i] = t ? [...blocks[i].slice(0, 4), t] : blocks[i].slice(0, 4);
+      if (await attempt({ ...s, blocks })) { progress = true; break; }
+    }
     // simpler blocks: plain stone, or the bare block with its default state
     for (let i = 0; i < s.blocks.length; i++) {
       const b = s.blocks[i], bare = F.parse(b[3]).name;
@@ -195,7 +245,7 @@ module.exports = { circuit, shrink, KINDS, needs, mulberry32 };
 if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
-  const kinds = k === "later" ? KINDS.map(x => x.name) : k ? k.split(",") : undefined;
+  const kinds = k === "later" ? KINDS.filter(x => !x.items).map(x => x.name) : k === "items" ? KINDS.map(x => x.name) : k ? k.split(",") : undefined;
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
