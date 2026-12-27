@@ -33,12 +33,20 @@ const KINDS = [
   { name: "note_block", w: 1, later: true, state: () => "note_block" },
   { name: "target", w: 1, later: true, state: () => "target" },
   { name: "fence_gate", w: 1, later: true, state: r => `${r.pick(["oak_fence_gate", "spruce_fence_gate"])}[facing=${r.pick(H4)}${r.p(0.3) ? ",open=true" : ""}]` },
+  { name: "reads", w: 2, later: true, state: r => readable(r) },
   { name: "chest", w: 2, items: true, state: r => `${r.p(0.75) ? "chest" : "trapped_chest"}[facing=${r.pick(H4)}]` },
   { name: "barrel", w: 2, items: true, state: r => `barrel[facing=${r.pick([...H4, "up", "down"])}]` },
   { name: "shulker_box", w: 1, items: true, state: r => r.pick(["shulker_box", "red_shulker_box"]) },
   { name: "hopper", w: 5, items: true, state: r => `hopper[facing=${r.pick([...H4, "down", "down"])}]` },
   { name: "dropper", w: 2, items: true, state: r => `dropper[facing=${r.pick([...H4, "up", "down"])}]` },
 ];
+// blocks a comparator reads by their state; a composter at 7 becomes 8 a second later, a cake falls without a solid block under it
+function readable(r) {
+  return r.pick([() => `composter[level=${r.p(0.4) ? 7 : r.int(0, 8)}]`, () => `cake[bites=${r.int(0, 6)}]`, () => r.pick(["candle_cake", "lime_candle_cake[lit=true]"]),
+    () => r.pick(["cauldron", "lava_cauldron", `water_cauldron[level=${r.int(1, 3)}]`, `powder_snow_cauldron[level=${r.int(1, 3)}]`]),
+    () => `end_portal_frame[eye=${r.p(0.5)},facing=${r.pick(H4)}]`, () => `${r.pick(["beehive", "bee_nest"])}[honey_level=${r.int(0, 5)}]`,
+    () => `respawn_anchor[charges=${r.int(0, 4)}]`, () => `copper_golem_statue[copper_golem_pose=${r.pick(["standing", "sitting", "running", "star"])}]`])();
+}
 // what a container holds: how many slots, and the items given to it (stack sizes from the game)
 const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9 };
 const slotsOf = s => { const n = F.parse(s).name; return SLOTS[n] || (/shulker_box$/.test(n) ? 27 : 0); };
@@ -132,6 +140,9 @@ function circuit(seed, opts = {}) {
     () => { const d = r.pick([...H4, "down"]), p = spot(); set(...p, `dropper[facing=${d}]`);                                                               // a dropper into a container, fired by hand
       set(...(d === "down" ? [p[0], p[1] - 1, p[2]] : step(p, d)), r.pick(["chest", "barrel", "hopper[facing=down]", "dropper[facing=up]"]));
       set(p[0], p[1] + 1, p[2], r.pick(["lever[face=floor,facing=north]", "stone_button[face=floor,facing=north]"])); });
+  if (has("reads")) motifs.push(
+    () => { const d = r.pick(H4), p = spot(), q = step(p, d); set(...p, readable(r));                                                                    // a comparator reading one, now and then through a block
+      const c = r.p(0.4) && set(...q, solid()) ? step(q, d) : q; onTop(...c, `comparator[facing=${OPP[d]}]`); onTop(...step(c, d), "redstone_wire"); });
   for (let i = r.int(1, has("hopper") ? 5 : 4); i--;) r.pick(motifs)();
   // plain random filling
   const fill = Math.round(W * L * (H - 1) * (0.15 + 0.25 * r.f()));
@@ -151,6 +162,11 @@ function circuit(seed, opts = {}) {
       const q = key(f[0] + a, f[1] + b, f[2] + c);
       if (/^hopper/.test(g.get(q) || "") && (a || b || c)) g.delete(q);
     }
+  }
+  // hoppers and droppers put items into a composter, which isn't run: none stands beside one
+  for (const [k, st] of [...g]) if (/^composter/.test(st)) {
+    const [x, y, z] = k.split(",").map(Number);
+    if ([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([a, b, c]) => /^(hopper|dropper)/.test(get(x + a, y + b, z + c)))) g.delete(k);
   }
   settle(g);
   // how dust is given: as a dot, as a cross, or left to the game (wake or put)

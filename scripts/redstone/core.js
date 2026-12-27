@@ -8,9 +8,12 @@
 // part, what a container holds; cells come back with it, "{slot:item:count,...}", and a comparator's with its output, "=n".
 // Rules of 26.4.1 only. Run so far: full and see-through blocks, strong and weak power, dust, torches (burning out too),
 // repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power and containers), observers,
-// doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers.
-// Not run: dispensers firing and droppers into the open (`w.unrun` keeps where it happened), item frames, other blocks a
-// comparator reads. Anything else stands there and does nothing.
+// doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers,
+// and what comparators read off a block's state: cake, candle cakes, cauldrons, composters (7 turning 8), end portal frames,
+// beehives, respawn anchors, copper golem statues.
+// Not run: dispensers firing and droppers into the open (`w.unrun` keeps where it happened), item frames, and comparators
+// reading furnaces, brewing stands, jukeboxes, lecterns, bookshelves, shelves, pots, crafters, sculk sensors and other
+// block entities. Anything else stands there and does nothing.
 // Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
 // every tick (the lab does the same to the game), and doors, trapdoors and fence gates draw one when they open or shut.
 "use strict";
@@ -56,7 +59,7 @@ class States {
     for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
     s = {
       name, p: props, v, key, others: null, kind: kindOf(name),
-      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air,
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm,
       wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
       door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
@@ -192,7 +195,7 @@ class World {
     if (this.get(x, y, z).name !== s.name) return false;
     if (!(flags & NO_PLACE) && s.kind.placed) s.kind.placed(this, s, x, y, z, old);
     if (this.get(x, y, z) !== s) return true;
-    if (flags & TELLS) this.tellAround(x, y, z, old.name);
+    if (flags & TELLS) { this.tellAround(x, y, z, old.name); if (s.analog) this.outputs(x, y, z, s.name); }
     if (!(flags & KNOWN_SHAPE) && depth > 0) {
       const f = flags & ~(TELLS | NO_DROPS);
       if (old.kind.farShapes) old.kind.farShapes(this, old, x, y, z, f, depth - 1);
@@ -299,6 +302,7 @@ class World {
   }
   // what a comparator reads from a block
   analog(x, y, z, s) {
+    if (s.kind.reads) return s.kind.reads(s);
     if (!s.kind.slots) return 0;
     return signalOf(this.T.F, s.kind.chest ? chestBox(this, s, x, y, z, false) : this.be.get(K(x, y, z)).c);
   }
@@ -917,7 +921,28 @@ const noteBlock = {
   use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "note", (s.v.note + 1) % 25), TELLS | SHOWS); },
 };
 
+// ----- blocks a comparator reads by their state alone -----
+// cake stands only on a solid block
+const onSolid = (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !ns.firm ? w.AIR : s;
+const cake = { reads: s => (7 - s.v.bites) * 2, shape: onSolid }, candleCake = { reads: () => 14, shape: onSolid };
+const layered = { reads: s => s.v.level };
+// a composter filled to 7 is ready a second later
+const composter = {
+  reads: s => s.v.level,
+  placed(w, s, x, y, z) { if (s.v.level === 7) w.later(x, y, z, s.name, 20); },
+  tick(w, s, x, y, z) { if (s.v.level === 7) w.set(x, y, z, w.T.with(s, "level", 8), TELLS | SHOWS); },
+};
+const hive = { reads: s => s.v.honey_level };
+const STATUE_POSES = ["standing", "sitting", "running", "star"];
+const statue = { reads: s => STATUE_POSES.indexOf(s.p.copper_golem_pose) + 1 };
+const READS = {
+  cake, water_cauldron: layered, powder_snow_cauldron: layered, lava_cauldron: { reads: () => 3 }, cauldron: { reads: () => 0 },
+  end_portal_frame: { reads: s => s.v.eye ? 15 : 0 }, composter, beehive: hive, bee_nest: hive,
+  respawn_anchor: { reads: s => Math.floor(s.v.charges / 4 * 15) },
+};
+
 const KINDS = {
+  ...READS,
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
   hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
@@ -925,7 +950,7 @@ const KINDS = {
 const shulker = store(27);
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
-    /_fence_gate$/.test(name) ? gate : /shulker_box$/.test(name) ? shulker : PLAIN);
+    /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /shulker_box$/.test(name) ? shulker : PLAIN);
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file

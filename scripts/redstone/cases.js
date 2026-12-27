@@ -115,6 +115,16 @@ add("a hopper into a shulker box and out of it", [...floor(3), [0, Y + 1, 0, "ho
 // a hopper clock: two hoppers passing a stack back and forth, each locked while the other's comparator sees anything
 add("a hopper clock", [...floor(2, 4), [0, Y, 0, "hopper[facing=south]", I([0, "cobblestone", 3])], [0, Y, 1, "hopper[facing=north]"], [1, Y, 0, "comparator[facing=west]"], [1, Y, 1, "comparator[facing=west]"],
   [2, Y, 0, "redstone_wire"], [2, Y, 1, "redstone_wire"], [2, Y - 1, 0, "stone"], [2, Y - 1, 1, "stone"]], [{ tick: 120 }], "wake");
+// blocks a comparator reads by their state alone: each read straight and through a block of stone
+const READ = ["cake", "cake[bites=3]", "cake[bites=6]", "white_candle_cake", "candle_cake[lit=true]", "cauldron", "water_cauldron[level=2]", "powder_snow_cauldron[level=3]",
+  "lava_cauldron", "end_portal_frame[eye=true]", "end_portal_frame", "composter[level=5]", "composter[level=8]", "beehive[honey_level=4]", "bee_nest[honey_level=5]",
+  "respawn_anchor[charges=1]", "respawn_anchor[charges=3]", "copper_golem_statue[copper_golem_pose=running]", "oxidized_copper_golem_statue[copper_golem_pose=star]"];
+add("comparators read blocks by their state", [...floor(READ.length * 2, 5, 0, -2), ...READ.flatMap((b, i) => [[2 * i, Y, 0, b], [2 * i, Y, 1, "comparator[facing=north]"], [2 * i, Y, 2, "redstone_lamp"]])], [{ tick: 6 }], "wake");
+add("comparators read blocks by their state through a block", [...floor(READ.length * 2, 5, 0, -2), ...READ.flatMap((b, i) => [[2 * i, Y, -1, b], [2 * i, Y, 0, "stone"], [2 * i, Y, 1, "comparator[facing=north]"], [2 * i, Y, 2, "redstone_lamp"]])], [{ tick: 6 }], "wake");
+add("a composter filled to 7 is ready a second later, read through a block", [...floor(3, 4, 0, -2), [0, Y, 0, "stone"], [0, Y, 1, "comparator[facing=north]"], [0, Y, 2, "redstone_wire"]],
+  [{ put: [0, Y, -1, "composter[level=7]"] }, { tick: 25 }, { put: [0, Y, -1, "composter[level=3]"] }, { tick: 5 }, { put: [0, Y, -1, "composter[level=7]"] }, { tick: 10 }, { put: [0, Y, -1, "composter[level=6]"] }, { tick: 15 }]);
+add("cake stands only on something solid", [...floor(6), [0, Y, 0, "glass"], [1, Y, 0, "stone_slab[type=bottom]"], [2, Y, 0, "stone_slab[type=top]"], [3, Y, 0, "redstone_lamp"], [4, Y, 0, "oak_trapdoor"], [5, Y, 0, "stone"],
+  ...[0, 1, 2, 3, 4, 5].map(x => [x, Y + 1, 0, x % 2 ? "cake" : "red_candle_cake"])], [{ tick: 2 }, { put: [5, Y, 0, "air"] }, { tick: 2 }, { put: [3, Y, 0, "redstone_block"] }, { tick: 4 }], "put");
 // the same circuits elsewhere: the order dust updates in depends on the place
 const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name); const s = c.script, mv = p => [p[0] + dx, p[1] + dy, p[2] + dz, ...p.slice(3)];
   cases.push({ name: `${name}, at ${dx} ${Y + dy} ${dz}`, script: { mode: s.mode, blocks: s.blocks.map(mv), steps: s.steps.map(t => t.use ? { use: mv(t.use) } : t.put ? { put: mv(t.put) } : t) } }); };

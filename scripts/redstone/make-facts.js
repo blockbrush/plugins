@@ -1,7 +1,7 @@
 // Asks the real game what it says about every block state and writes facts.json (format: see facts.js).
 //   node scripts/redstone/make-facts.js
 const fs = require("fs"), path = require("path");
-const KEYS = ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument"];
+const KEYS = ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm"];
 (async () => {
   const lab = await require("./lab").open();
   let blocks;

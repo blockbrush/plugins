@@ -13,7 +13,7 @@
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty), a comparator's in its output, "=n";
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
-//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid" per state;
+//                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm" per state;
 //                           then "i name n" for every item, n how many one slot holds
 import com.mojang.brigadier.StringReader;
 import java.io.*;
@@ -269,7 +269,7 @@ public class Lab {
         for (var d : net.minecraft.core.Direction.values()) for (int k = 0; k < 3; k++) if (s.isFaceSturdy(g, o, d, t[k])) m[k] |= 1 << d.ordinal();
         out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
-          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName());
+          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0));
       }
     }
     for (var item : BuiltInRegistries.ITEM) {

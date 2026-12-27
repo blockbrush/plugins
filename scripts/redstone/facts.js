@@ -2,7 +2,7 @@
 //
 // facts.json:
 //   { version: "26.4.1",
-//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument"],
+//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm"],
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
@@ -20,6 +20,7 @@
 //   air        isAir, 0/1;  solid  isSolidRender, 0/1;  fluid  1 when its fluid state isn't empty
 //   analog     hasAnalogOutputSignal, 0/1: a comparator reads it
 //   instrument the note block instrument it gives, by the game's name ("harp", "basedrum", "zombie"...)
+//   firm       isSolid, 0/1: the game's older idea of solid (glass and slabs count); a cake stands only on one
 //
 // require("./facts") reads facts.json itself; elsewhere (a web worker) call use(json) first with the parsed file.
 let D = null;
