@@ -1,0 +1,12 @@
+{
+  "id": "take-apart",
+  "name": "Take apart",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "In Video mode: the objects of your build slide away from each other so you can see how it's put together, wait there, and come back.",
+  "api": 1,
+  "permissions": ["edit-timeline"],
+  "tags": ["video"],
+  "icon": ["M12 9v-6", "M9 6l3 -3l3 3", "M12 15v6", "M15 18l-3 3l-3 -3", "M9 12h-6", "M6 9l-3 3l3 3", "M15 12h6", "M18 15l3 -3l-3 -3"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/take-apart"
+}

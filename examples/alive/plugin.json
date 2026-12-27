@@ -1,0 +1,12 @@
+{
+  "id": "alive",
+  "name": "Alive",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "In Video mode: small movements that go on and on. Islands bob, ships rock, signs swing, windmills turn. Pick an object, or let everything move.",
+  "api": 1,
+  "permissions": ["edit-timeline"],
+  "tags": ["video"],
+  "icon": ["M3 7c3 -2 6 -2 9 0s6 2 9 0", "M3 17c3 -2 6 -2 9 0s6 2 9 0", "M3 12c3 -2 6 -2 9 0s6 2 9 0"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/alive"
+}

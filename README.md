@@ -4,7 +4,7 @@ Plugins add tools to [Blockbrush](https://blockbrush.app), the Minecraft build p
 write one: a new shape for the Shape tool, a counter for what a build needs, a tool for a kind of build Blockbrush
 doesn't know yet.
 
-This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, five plugins of our own and the list of
+This repo holds the plugin API ([docs/api.md](docs/api.md)), a template, eight plugins of our own and the list of
 reviewed plugins, which is the shelf you see in Blockbrush.
 
 ## Using one

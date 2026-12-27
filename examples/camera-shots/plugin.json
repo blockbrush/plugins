@@ -1,0 +1,12 @@
+{
+  "id": "camera-shots",
+  "name": "Camera shots",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "In Video mode: ready camera moves round your build or one object. Circle it, rise over it, fly past, push in, pull back or look straight down, one shot after another.",
+  "api": 1,
+  "permissions": ["edit-timeline"],
+  "tags": ["video"],
+  "icon": ["M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4", "M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/camera-shots"
+}
