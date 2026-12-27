@@ -55,6 +55,7 @@
     }
     if (m.event === "ping") { port.postMessage({ bb: 1, call: "pong", args: { n: m.data && m.data.n } }); return; }
     if (m.event === "shape.make") { if (maker) make(m.data); return; }
+    if (m.event === "motion.make") { if (mover) makeMotion(m.data); return; }
     if (typeof m.event === "string") {
       for (const fn of [...(listeners.get(m.event) || [])]) {
         try { const r = fn(m.data); if (r && typeof r.catch === "function") r.catch(report); }
@@ -150,6 +151,100 @@
     }
   }
 
+  // ---- A plugin that is a motion ("kind": "motion" in plugin.json) ----
+  // motion({ fields, seconds, about, make }): the settings, and the function from settings to movement. Blockbrush asks with
+  // "motion.make", one question at a time, and is answered with "motion.made".
+  // What make gives back: { whole, block, note }. whole is one track for the object; block(b) gives a track for each block
+  // (or nothing: it stays). A track is a function of time, or a list of moments { at, move, turn, size, show, pace }.
+  // Either way it's sent as moments of twelve numbers: at, move x y z, turn x y z, size x y z, show, pace.
+  const PACES = ["steady", "in", "out", "smooth", "hold"], WIDE = 12, NEAR = [0, 0.01, 0.01, 0.01, 0.4, 0.4, 0.4, 0.004, 0.004, 0.004, 0.008];
+  let mover = null;
+  function motion(spec) {
+    if (!spec || typeof spec.make !== "function") throw new TypeError("motion() needs { fields, make }, make being a function");
+    if (mover) throw new Error("motion() can only be called once");
+    mover = spec.make;
+    const args = { fields: spec.fields || [] };
+    for (const k of ["seconds", "about"]) if (spec[k] !== undefined) args[k] = spec[k];
+    return call("motion.define", args);
+  }
+  function moment(p, at) {
+    if (p == null) p = {};
+    if (typeof p !== "object") throw new TypeError("a moment must be an object: { move, turn, size, show }");
+    const k = [at];
+    for (const [name, rest] of [["move", 0], ["turn", 0], ["size", 1]]) {
+      let v = p[name];
+      if (v == null) v = [rest, rest, rest]; else if (name === "size" && typeof v === "number") v = [v, v, v];
+      if (!Array.isArray(v) || v.length !== 3) throw new TypeError(name + " must be [x, y, z]");
+      k.push(+v[0], +v[1], +v[2]);
+    }
+    k.push(p.show == null ? 1 : +p.show, 0);
+    for (const v of k) if (!Number.isFinite(v)) throw new TypeError("a moment holds something that isn't a number");
+    return k;
+  }
+  // the moments of a sampled track that matter: the rest lie on the lines between them
+  function thin(S, most) {
+    for (let loose = 1; ; loose *= 2) {
+      const keep = new Uint8Array(S.length), todo = [[0, S.length - 1]];
+      let n = 2;
+      keep[0] = keep[S.length - 1] = 1;
+      while (todo.length && n <= most) {
+        const [a, b] = todo.pop(), A = S[a], B = S[b];
+        let far = 1, at = -1;
+        for (let i = a + 1; i < b; i++) {
+          const f = (S[i][0] - A[0]) / (B[0] - A[0]);
+          for (let c = 1; c < 11; c++) { const d = Math.abs(S[i][c] - A[c] - (B[c] - A[c]) * f) / (NEAR[c] * loose); if (d > far) { far = d; at = i; } }
+        }
+        if (at > 0) { keep[at] = 1; n++; todo.push([a, at], [at, b]); }
+      }
+      if (n <= most) return S.filter((k, i) => keep[i]);
+    }
+  }
+  function track(t, seconds, perSecond, samples, most) {
+    if (t == null) return [];
+    if (typeof t === "function") {
+      const n = Math.max(1, Math.min(samples, Math.ceil(seconds * perSecond))), S = [];
+      for (let i = 0; i <= n; i++) { const at = seconds * i / n; S.push(moment(t(at), at)); }
+      return thin(S, most);
+    }
+    if (!Array.isArray(t)) throw new TypeError("a track must be a function of time or a list of moments");
+    if (t.length > most) throw new RangeError("a track holds at most " + most + " moments");
+    const out = t.map(p => {
+      const k = moment(p, p && p.at != null ? +p.at : 0), pace = p && p.pace != null ? PACES.indexOf(p.pace) : 0;
+      if (pace < 0) throw new TypeError("pace must be one of: " + PACES.join(", "));
+      k[11] = pace;
+      return k;
+    });
+    return out.sort((a, b) => a[0] - b[0]);
+  }
+  const still = T => T.every(k => k.every((v, c) => c === 0 || c === 11 || v === (c > 6 ? 1 : 0)));
+  const flat = L => { const out = new Float32Array(L.length * WIDE); L.forEach((k, i) => out.set(k, i * WIDE)); return out; };
+  async function makeMotion({ n, values, seconds, object, point, blocks: B, limits }) {
+    try {
+      const out = await mover(values, { seconds, object, point });
+      if (!out || typeof out !== "object" || (out.whole == null && out.block == null)) throw new Error("make() gave back no movement: it needs whole, block or both");
+      const args = { n, whole: flat(track(out.whole, seconds, 30, 1800, limits.whole)), blocks: null }, give = [args.whole.buffer];
+      if (out.block != null) {
+        if (typeof out.block !== "function") throw new TypeError("block must be a function");
+        if (!B) throw new Error(object.noBlocks || "This has no blocks to move one by one.");
+        const counts = new Uint16Array(B.kinds.length), all = [];
+        for (let i = 0; i < counts.length; i++) {
+          const T = track(out.block({ i, x: B.xyz[i * 3], y: B.xyz[i * 3 + 1], z: B.xyz[i * 3 + 2], size: B.size, name: B.palette[B.kinds[i]] }), seconds, 20, 240, limits.each);
+          if (still(T)) continue;
+          counts[i] = T.length;
+          for (const k of T) all.push(k);
+          if (all.length > limits.blocks) throw new Error("That's too much movement to keep. Try simpler settings or a smaller object.");
+        }
+        args.blocks = { counts, keys: flat(all) };
+        give.push(counts.buffer, args.blocks.keys.buffer);
+      }
+      if (out.note !== undefined) args.note = String(out.note);
+      send({ bb: 1, call: "motion.made", args }, give);
+    } catch (err) {
+      report(err, "note");
+      send({ bb: 1, call: "motion.made", args: { n, error: String((err && err.message) || err).slice(0, 500) } });
+    }
+  }
+
   const api = {
     BlockbrushError,
     info: () => call("info"),
@@ -158,6 +253,7 @@
     pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
     objects: Object.freeze({ add: args => call("objects.add", args) }),
     shape,
+    motion,
     view: Object.freeze({ mark: args => call("view.mark", args) }),
     timeline: Object.freeze({ read: () => call("timeline.read"), change: args => call("timeline.change", args) }),
     panel: Object.freeze({

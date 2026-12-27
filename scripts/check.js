@@ -33,7 +33,7 @@ function checkManifest(m, where, bad = msg => problems.push(`${where}: ${msg}`))
   if (!isText(m.author, 1, 40)) bad('"author" must be 1–40 characters');
   if (m.description != null && !isText(m.description, 0, 200)) bad('"description" must be up to 200 characters');
   if (m.api !== 1) bad('"api" must be 1');
-  if (m.kind !== undefined && m.kind !== "shape") bad('"kind" must be "shape", or left out');
+  if (m.kind !== undefined && m.kind !== "shape" && m.kind !== "motion") bad('"kind" must be "shape" or "motion", or left out');
   if (m.main !== undefined && (typeof m.main !== "string" || !MAIN.test(m.main) || m.main.startsWith("."))) bad('"main" must be a .js file name in the same folder');
   if (m.permissions !== undefined && !Array.isArray(m.permissions)) bad('"permissions" must be a list');
   else if (m.permissions) {

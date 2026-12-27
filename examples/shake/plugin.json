@@ -1,0 +1,17 @@
+{
+  "id": "shake",
+  "name": "Shake",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "A motion for videos: it trembles, dying away after a hit or getting worse until something gives. For an engine, a landing, a boss or a build about to go off.",
+  "api": 1,
+  "kind": "motion",
+  "permissions": [],
+  "tags": [
+    "video"
+  ],
+  "icon": [
+    "M3 12h4.5l1.5 -6l4 12l2 -9l1.5 3h4.5"
+  ],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/shake"
+}

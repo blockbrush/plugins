@@ -41,6 +41,9 @@ and blocks outside your selection are left alone, as your own tools leave them.
 
 ## What is kept
 
+What a motion plugin works out for a video is kept in the build as plain numbers, checked when they're made and again when the build is opened. Playing
+it runs none of the plugin's code.
+
 Blockbrush keeps a copy of a plugin's two files in your browser, so it works offline. What runs is that copy, checked
 against the SHA-256 it was listed with. A reviewed plugin moves to a newer version once that version is reviewed and
 listed too. One loaded by its address changes only when you check it for an update and say yes; your

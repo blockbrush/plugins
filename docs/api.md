@@ -5,6 +5,7 @@ Blockbrush keeps plugins sealed off.
 
 - [Your first plugin](#your-first-plugin)
 - [Shapes](#shapes)
+- [Motions](#motions)
 - [Tools](#tools)
 - [How a plugin runs](#how-a-plugin-runs)
 - [The manifest](#the-manifest-pluginjson)
@@ -109,6 +110,81 @@ permissions; it has no panel, clicks or marks of its own. A plugin that needs th
 
 [Spiral stairs](../examples/spiral-stairs/main.js) is a bigger one: up or down, round a pillar, clearing its way.
 
+## Motions
+
+A motion is a new way for things to move in Video mode, beside Move, Spin and the others. It's the same bargain as a shape: its
+settings and one function, here from settings to movement. With `"kind": "motion"` in `plugin.json`, Blockbrush does:
+
+- its place wherever motions are added: the Inspector's list, the right-click menu in the picture, ⌘K, the plugin's tile;
+- one bar on the timeline, dragged, trimmed, cut, copied, given to another object and undone like any other;
+- its settings in the Inspector while the bar is picked, now or a week later;
+- playing it: with other motions, attached objects, lamps, frozen and slowed stretches, in the view and in the video.
+
+Your function is asked when the bar is made and when something about it changes, never while it plays. What it gave back is
+kept in the build, so a video plays the same for someone without your plugin; they only can't change its settings.
+
+```js
+blockbrush.motion({
+  seconds: 3,
+  fields: [{ id: "high", kind: "slider", label: "How high", min: 1, max: 40, value: 6 }],
+  make: ({ high }, { seconds }) => ({
+    whole: t => ({ move: [0, high * Math.sin(Math.PI * t / seconds), 0] })
+  })
+});
+```
+
+### `blockbrush.motion({ fields, seconds, about, make })`
+
+- **`fields`** are the settings, as in a [panel](#panels) (no `list` or `copy`).
+- **`seconds`** is how long a new bar is: 0.1 to 600, 3 unless said.
+- **`about`** is what it turns and grows about: its `"middle"` unless said, or its `"feet"`, so that something squashed stays on
+  the ground. The player can set another point with the red dot in the view.
+- **`make(values, { seconds, object, point })`** gives back `{ whole, block, note }`, or a promise of it.
+  - `seconds` is how long the bar is now. The player pulls it longer or shorter and you're asked again.
+  - `object` is `{ name, size: [x, y, z], count, noBlocks }`: its size and how many blocks it has. `noBlocks` says why its blocks can't
+    move one by one (a player or mob, a playing video, too many blocks), or is `""`.
+  - `point` is the point the player set, counted from the object's middle, or `null`.
+
+**What it gives back:** `whole`, `block`, or both.
+
+- `whole` is the movement of the object as one: a track.
+- `block(b)` is asked once for each block and gives that block's track; nothing given back means it stays. `b` is
+  `{ i, x, y, z, size, name }`, with `x, y, z` counted from the object's lowest corner (`y` 0 is its bottom row). They come from the bottom row up.
+- `note` is a line shown by the settings.
+
+**A track** is one of two things. Every time is in seconds from the start of the bar.
+
+- A function of time: `t => ({ move, turn, size, show })`. It's looked at 30 times a second (20 for a block).
+- A list of moments: `[{ at: 0 }, { at: 1, move: [0, -5, 0], pace: "in" }]`, with a `pace` for how it gets to a moment from the one before:
+  `"steady"` (unless said), `"in"` (faster and faster, as a fall), `"out"` (slower and slower), `"smooth"`, or `"hold"` (it waits, then jumps).
+  For many blocks this is smaller and sharper than a function.
+
+What a moment holds, each left out when it's as at rest:
+
+| | | |
+|---|---|---|
+| `move` | `[x, y, z]` | blocks from where it stands: east, up, south |
+| `turn` | `[x, y, z]` | degrees round each axis. `y` is applied last, so a block with quarter turns in `x` and `z` lies flat however `y` turns it |
+| `size` | a number, or `[x, y, z]` | 1 is its own size |
+| `show` | 0 to 1 | how visible. A block is there or not: under 0.5 it's gone |
+
+It's all counted from rest, not from the moment before. After the last moment it stays as it ended.
+
+**With other motions:** movement of the whole object adds up with the object's other motions. Block by block, the bar that started last is
+the one that counts, so a tower can crumble and be put together again later.
+
+**Big objects:** over 20,000 blocks they come in cubes of 2, 3 or more blocks: `b.size` is how big, and `x, y, z` its low corner. Up to 200,000 blocks; over
+that, `noBlocks` says so and only `whole` works.
+
+**When it can't be made:** `throw new Error("Set a point beside the object first.")`. The text is shown by the settings, and the bar stays as it was.
+
+**Speed:** as for shapes: while a slider is dragged only the newest values are asked for, and after 15 seconds it's given up on.
+
+A motion needs no permission. It's told about the object it's given to and nothing else, and of the calls it may use only `info` and `notify`.
+
+[Bounce](../examples/bounce/main.js), [Shake](../examples/shake/main.js) and [Orbit](../examples/orbit/main.js) move the whole object,
+[Crumble](../examples/crumble/main.js) each block.
+
 ## Tools
 
 Without `kind`, a plugin is a tool: it shows a [panel](#panels), and makes [calls](#calls) to read the selection, take clicks,
@@ -142,7 +218,7 @@ A plugin is two files, on your computer or at an https address: `plugin.json` (w
    says what each may do. Or they paste the address of any `plugin.json`, or pick a plugin's two files on their computer; Blockbrush then shows what it asks for and
    loads it only if the player says yes. Either way it keeps a copy, so the plugin works offline. A newer version
    comes once it's reviewed and listed here; for one loaded by its address, once the player checks for an update.
-2. When the player uses it (a shape also when one it made is selected), Blockbrush starts the script in a **Worker inside a sandboxed, hidden frame**:
+2. When the player uses it (a shape also when one it made is selected, a motion when its bar is picked), Blockbrush starts the script in a **Worker inside a sandboxed, hidden frame**:
    - It has no access to the page, the player's saved builds, cookies or storage (the frame has an origin of its own
      that matches nothing: `sandbox="allow-scripts"` without `allow-same-origin`).
    - It can't reach the network. `fetch`, `XMLHttpRequest`, `WebSocket`, `importScripts` from a URL all fail (the
@@ -153,7 +229,8 @@ A plugin is two files, on your computer or at an https address: `plugin.json` (w
 3. Blockbrush puts a small client in front of the plugin's code. It gives the plugin one global, `blockbrush`,
    whose calls send [messages](#messages) and return promises. Its full source is [client.js](client.js).
 4. The plugin runs until it calls `blockbrush.close()`, the player closes its panel or presses Stop, or the player
-   switches to another build. At most three tools and three shapes run at once; one more stops the one started first.
+   switches to another build. At most three tools, three shapes and three motions run at once; one more
+   stops the one started first of its kind.
 
 A plugin's script is a classic script, not a module: there's no `import` and no top-level `await`, so async code
 goes in a function as above.
@@ -182,7 +259,7 @@ goes in a function as above.
 | `author` | 1–40 characters, plain text. |
 | `description` | up to 200 characters, plain text. |
 | `api` | the API version it was written for: `1`. |
-| `kind` | optional: `"shape"` for a [shape](#shapes). Left out, it's a [tool](#tools). |
+| `kind` | optional: `"shape"` for a [shape](#shapes), `"motion"` for a [motion](#motions). Left out, it's a [tool](#tools). |
 | `main` | optional, `main.js` if left out: the script's file name, in the same folder as `plugin.json` (no `/`, no `..`), ending `.js`. |
 | `permissions` | optional: a list of [permissions](#permissions), each at most once. |
 | `icon` | optional, its icon on its tab and panel: a list of up to 12 SVG paths (what goes in `d="…"`, starting with `M`), 1,500 characters in all, on a 24 × 24 grid. Blockbrush draws them as lines 2 wide in the text's own colour, never filled. [Tabler Icons](https://tabler.io/icons) (outline) fit as they are. Without one it's a puzzle piece. |
@@ -241,7 +318,7 @@ hands to the Worker when it starts. Data is copied (structured clone); typed arr
 { bb: 1, id: 7, ok: false, error: { code: "denied", message: "The player didn't allow reading the whole build" } }
 ```
 
-**Notes**, plugin to Blockbrush, with no `id` and no answer: `ready`, `pong`, `log` (below), `close` and `shape.made`.
+**Notes**, plugin to Blockbrush, with no `id` and no answer: `ready`, `pong`, `log` (below), `close`, `shape.made` and `motion.made`.
 
 **Events**, Blockbrush to plugin, with no answer:
 
@@ -282,6 +359,13 @@ responding: Stop / Wait". A plugin busy with a long loop is never stopped withou
 **Shapes:** `blockbrush.shape` sends the call `shape.define` with `{ fields }`. Blockbrush asks for blocks with the event
 `{ event: "shape.make", data: { n, values, face } }`, one at a time, and the client answers with the note
 `{ call: "shape.made", args: { n, blocks, name, note } }`, or `{ n, error }` when `make` threw.
+
+**Motions:** `blockbrush.motion` sends the call `motion.define` with `{ fields, seconds, about }`. Blockbrush asks with the event
+`{ event: "motion.make", data: { n, values, seconds, point, object, blocks, limits } }`, one at a time, `blocks` being
+`{ palette, kinds: Uint16Array, xyz: Int32Array, size }` or `null`. The client answers with the note
+`{ call: "motion.made", args: { n, whole: Float32Array, blocks: { counts: Uint16Array, keys: Float32Array } | null, note } }`, or `{ n, error }`. A
+moment is twelve numbers: `at`, `move` × 3, `turn` × 3, `size` × 3, `show`, and the `pace` it's reached with (0 to 4, in the order above). `keys` has the blocks' moments one block after
+another, `counts` how many each has.
 
 **Errors in the plugin:** the client sends uncaught errors as the note `{ call: "log", args: { level: "error", text } }`.
 Blockbrush shows the first one to the player ("<name> hit an error: …") and the rest only with `?debug`.
@@ -655,6 +739,9 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxLength` | 600 | seconds a timeline can be long |
 | `maxText` | 200 | characters in a note, a text field or a message |
 | `maxCopy` | 1,000 | characters in a `copy` field |
+
+A motion holds at most 2,000 moments for the whole object, 64 for each block and 400,000 for all of them, over at most 20,000 blocks or cubes of an object of up to
+200,000 blocks. A function's samples are thinned to what's needed, so it rarely comes near.
 
 Timeouts: `ready` within 5 s of starting; 30 s without a `pong` asks the player; the Worker ends 1 s after `stopping`.
 Questions to the player have no timeout. One question is open at a time per plugin (a second fails with `busy`), and
