@@ -28,30 +28,38 @@ function tester(CORE, FACTS) {
     const s = FACTS.str(m[1], own);
     return FACTS.facts(m[1], own).air ? null : s;
   }
-  function toMap(b, keep) {
-    const names = b.palette.map(known), out = new Map();
+  // what a container holds, as the simulator writes it: "stick#2" is a stick with more to it, which stacks only with its like
+  function inside(name, c) {
+    const has = c.items.filter(([, id]) => FACTS.isItem(id.replace("minecraft:", ""))).map(([slot, id, n, more]) => [slot, id.replace("minecraft:", "") + (more ? "#" + more : ""), n]);
+    if (name === "lectern") return has.length ? [[c.page || 0, has[0][1], c.pages || 0]] : [];
+    if (name === "crafter") for (const i of c.shut || []) has.push([i, "shut", 1]);
+    return has;
+  }
+  function toMap({ blocks: b, contents }, keep) {
+    const names = b.palette.map(known), out = new Map(), items = out.items = new Map();   // (items: what each container holds)
     for (let i = 0; i < b.ids.length; i++) {
       const s = names[b.ids[i]]; if (!s) continue;
       const k = keyOf(b.xyz[i * 3], b.xyz[i * 3 + 1], b.xyz[i * 3 + 2]);
       if (keep(k)) out.set(k, s);
     }
+    for (const c of contents || []) { const k = keyOf(...c.at), s = out.get(k); if (s) items.set(k, inside(s.split("[")[0], c)); }
     return out;
   }
   async function read(first) {
     if (first) {
       outside = new Set(); box = null;
       if (values.what === "picked") {
-        const got = await blockbrush.selection.read({ allStates: true });
+        const got = await blockbrush.selection.read({ allStates: true, contents: true });
         if (!got.count) return null;
-        const mine = toMap(got.blocks, () => true);
+        const mine = toMap(got, () => true);
         box = got.bounds;
-        const all = await blockbrush.build.read({ box, allLevels: true, allStates: true });
-        for (const k of toMap(all.blocks, k => !mine.has(k)).keys()) outside.add(k);
+        const all = await blockbrush.build.read({ box, allLevels: true, allStates: true, contents: true });
+        for (const k of toMap(all, k => !mine.has(k)).keys()) outside.add(k);
         return mine;
       }
     }
-    const all = await blockbrush.build.read({ ...(box ? { box } : null), allLevels: true, allStates: true });
-    return toMap(all.blocks, k => !outside.has(k));
+    const all = await blockbrush.build.read({ ...(box ? { box } : null), allLevels: true, allStates: true, contents: true });
+    return toMap(all, k => !outside.has(k));
   }
   // Dust on the open ground, or a lever whose wall wasn't picked, has nothing to hold on to: ice nobody sees goes there. Brittle
   // ice is the one block that holds things, carries no power and gives way to a piston.
@@ -68,21 +76,18 @@ function tester(CORE, FACTS) {
     const got = await read(true);
     stopWatch();
     sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false;
-    if (!got) { base = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
+    if (!got) { base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
     base = got;
     const blocks = [];
     let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (const [k, s] of base) {
       const c = cellOf(k), d = holds(s);
       for (let i = 0; i < 3; i++) { if (c[i] < lo[i]) lo[i] = c[i]; if (c[i] > hi[i]) hi[i] = c[i]; }
-      blocks.push([...c, s]);
+      blocks.push(base.items.has(k) ? [...c, s, base.items.get(k)] : [...c, s]);
       if (d) { const h = keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]); if (!base.has(h)) held.add(h); }
     }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
-    // a build keeps no contents, and a sorter or a hopper clock needs its items to work
-    for (const [k, s] of base) if (/^(hopper|dropper|dispenser)\b/.test(s)) missed("empty", "hopper", "Hoppers and chests are empty here", k);
-      else if (/^(barrel|\w*chest|\w*shulker_box)\b/.test(s)) { const c = cellOf(k); if (Object.keys(DIRS).slice(2).some(d => [1, 2].some(n => (base.get(keyOf(c[0] + n * DIRS[d][0], c[1], c[2] + n * DIRS[d][2])) || "").startsWith("comparator[facing=" + BACK[d])))) missed("empty", "hopper", "Hoppers and chests are empty here", k); }
     sim = CORE.open({ facts: FACTS });
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
     sim.settle();
@@ -241,8 +246,8 @@ function tester(CORE, FACTS) {
       say(p ? "gets signal " + p : "gets no signal");
       if (what && what[0] === "{") {
         const items = what.slice(1, -1).split(",").filter(Boolean).map(t => t.split(":"));
-        for (const [, id, n] of items) rows.push({ ...(FACTS.has(id) ? { block: "minecraft:" + id } : null), text: words(id), value: +n });
-        if (!items.length) rows.push({ text: "Empty here: a build doesn't say what it holds" });
+        for (const [, it, n] of items) { const [id, more] = it.split("#"); rows.push({ ...(FACTS.has(id) ? { block: "minecraft:" + id } : null), text: words(id) + (more ? ", named or changed" : ""), value: +n }); }
+        if (!items.length) rows.push({ text: "Nothing in it" });
       }
     }
     return rows;
@@ -296,7 +301,10 @@ function tester(CORE, FACTS) {
     const got = await read(false), change = [];
     for (const [k, s] of got) if (base.get(k) !== s) change.push([k, s]);
     for (const k of base.keys()) if (!got.has(k)) change.push([k, "air"]);
-    if (!change.length) return;
+    // what was put into a container or taken out by hand
+    const text = (m, k) => JSON.stringify(m.items.get(k) || []);
+    const filled = [...new Set([...got.items.keys(), ...base.items.keys()])].filter(k => got.has(k) && (got.items.has(k) || base.get(k) === got.get(k)) && ((base.get(k) || "").split("[")[0] !== got.get(k).split("[")[0] || text(base, k) !== text(got, k)));
+    if (!change.length && !filled.length) return;
     if (change.length > 2000) return over();
     base = got;
     for (const [k, s] of change) {
@@ -306,6 +314,7 @@ function tester(CORE, FACTS) {
       sim.put(...c, s);
       shown.delete(k); dirty.add(k);
     }
+    for (const k of filled) { const c = cellOf(k); if (sim.raw(...c).name === base.get(k).split("[")[0]) sim.refill(...c, base.items.get(k) || []); }
     absorb(sim.changed());
     await flush(); await tell(true);
   }

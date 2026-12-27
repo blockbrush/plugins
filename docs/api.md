@@ -444,7 +444,7 @@ Each is shown as the client call, then the raw `call` name. Every call returns a
 
 ### `selection.read`
 
-`blockbrush.selection.read()` → `call: "selection.read"`. Needs `read-selection`. `allStates: true` works as in `build.read`.
+`blockbrush.selection.read()` → `call: "selection.read"`. Needs `read-selection`. `allStates: true` and `contents: true` work as in `build.read`.
 
 ```js
 {
@@ -475,6 +475,20 @@ its roof. Hidden objects and layers stay left out.
 
 `allStates: true` gives every property a block has. Without it, names leave out the ones that don't change how a block looks, such as a
 note block's `note`.
+
+`contents: true` also gives what containers hold, beside `blocks`. A container with nothing in it isn't listed.
+
+```js
+contents: [
+  { at: [4, 1, -2], items: [[0, "minecraft:iron_ingot", 41, 0], [1, "minecraft:stick", 1, 2]] },
+  { at: [6, 1, -2], items: [[0, "minecraft:written_book", 1, 1]], page: 3, pages: 15 },   // a lectern: the page it's open at, from 0
+  { at: [8, 1, -2], items: [], shut: [1, 2] }                                             // a crafter's shut slots
+]
+```
+
+An item is `[slot, name, count, more]`. `more` is 0 for a plain one. A name, enchantments or anything else on it give it a number, the same for
+items that are alike in all of that, so two stacks go together when both name and `more` are equal. What it is isn't said, and the numbers
+mean something only within one answer. Items from mods keep the names their file gave them. At most `maxContents` stacks.
 
 ### `build.change`
 
@@ -799,6 +813,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxRows` | 500 | rows in a `list` field |
 | `maxOptions` | 100 | options in a `choice` field |
 | `maxMarks` | 50,000 | marks in one `view.mark` |
+| `maxContents` | 200,000 | stacks in the containers of one `build.read`, each container counted as one more |
 | `maxLook` | 100,000 | places shown by `view.look`, in one call and in all |
 | `looksPerSecond` | 60 | calls of `view.look`, on average |
 | `maxKeys` | 60 | camera keys on a timeline, the player's included |

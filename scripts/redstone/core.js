@@ -3,7 +3,8 @@
 //   const sim = require("./core").open();
 //   sim.load([[x, y, z, "lever[face=floor]"], ...], "raw" | "wake");  sim.use(x, y, z);  sim.put(x, y, z, state);
 //   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...] }...], one per tick;  sim.all() → every block that isn't air
-//   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it
+//   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it ("stick#1" is a stick
+// that only stacks with others of the same number, named or enchanted say; [3, "shut", 1] a crafter's shut slot)
 //   sim.settle() after a raw load: a saved build has its signals written in it already, so only what goes by them without having
 // been told (a lamp, a hopper, a torch...) looks again; the build stays at rest where a "wake" would knock doors over.
 // The same calls as lab.js, which runs the real game, so compare.js can hold one against the other. A block may have a fifth
@@ -185,6 +186,8 @@ class World {
     }
     if (e.kind.filled) e.kind.filled(this, e);
   }
+  // the same by hand: the comparators round it hear of it
+  refill(x, y, z, items) { this.fill(x, y, z, items); this.outputs(x, y, z, this.raw(x, y, z).name); }
   // a container's contents, a comparator's output or what a moving piston carries, as the lab writes them; undefined for other blocks
   more(k) {
     const e = this.be.get(k);
@@ -484,14 +487,17 @@ class JavaRandom {
 // ---------- containers ----------
 // A stack is { id, n }; a slot is null or a stack, and a stack whose n has fallen to 0 counts as nothing, as in the game.
 const empty = t => !t || t.n <= 0;
-const stackOf = (F, id) => F.stack(id);
+const stackOf = (F, id) => F.stack(bare(id));
+// An item with more to it than its kind (a name, enchantments...) is written "stick#2": what follows the # says which, and only
+// equal ones stack. bare: the kind alone; plain: with the #.
+const bare = id => String(id).replace(/^minecraft:|#.*$/g, ""), plain = id => String(id).replace(/^minecraft:/, "");
 // One container's slots as the game's code sees them. Hoppers change their slots quietly; every other container tells the
 // comparators round it of each change, taking out included. Where a container is choosy: canPut(i, t) may this stack go in slot i,
 // canGive(to, i, t, face) may it be taken out into `to`, slotsFor(face) the slots reached from that side (-1: from none).
 function boxOf(w, f) {
   const told = () => { if (w.be.get(f.k) === f) w.outputs(f.x, f.y, f.z, f.name); };
   return {
-    size: f.items.length, hopper: f.hopper ? f : null, canPut: /shulker_box$/.test(f.name) ? (i, t) => !/shulker_box$/.test(t.id) : null,
+    size: f.items.length, hopper: f.hopper ? f : null, canPut: /shulker_box$/.test(f.name) ? (i, t) => !/shulker_box$/.test(bare(t.id)) : null,
     get: i => f.items[i],
     set(i, t) { f.items[i] = t; if (!f.hopper) told(); },
     remove(i, n) {
@@ -627,15 +633,14 @@ function randomSlot(w, f) {
   for (let i = 0; i < f.items.length; i++) if (!empty(f.items[i]) && w.rand.nextInt(n++) === 0) at = i;
   return at;
 }
-const bare = id => String(id).replace(/^minecraft:/, "");
 // a throw: its item leaves and isn't followed, but takes seven doubles from the level's random numbers
 const thrown = (w, x, y, z) => { w.unrun.add(K(x, y, z)); for (let k = 0; k < 7; k++) w.rand.nextDouble(); };
 // the dispenser's own slots take what a used item leaves (a filled bottle), first the same item, then an empty slot
 function insertBack(w, f, t, x, y, z) {
-  const max = w.T.F.stack(t.id);
+  const max = stackOf(w.T.F, t.id);
   for (let i = 0; i < f.items.length && t.n > 0; i++) {
     const h = f.items[i];
-    if (!empty(h) && bare(h.id) !== bare(t.id)) continue;
+    if (!empty(h) && plain(h.id) !== plain(t.id)) continue;
     const k = Math.min(t.n, max - (empty(h) ? 0 : h.n));
     if (k <= 0) continue;
     if (empty(h)) f.c.set(i, { id: t.id, n: k }); else h.n += k;
@@ -675,6 +680,7 @@ const DISPENSE = {
     if (!w.T.F.has(bare(t.id)) || !w.get(ax, ay, az).replace) return FAIL;
     const s = w.T.of(bare(t.id)), face = w.get(ax, ay - 1, az).air ? d : U;
     w.set(ax, ay, az, s.p.facing ? w.T.with(s, "facing", SIDE[face]) : s, TELLS | SHOWS | 8);
+    if (/#/.test(t.id)) w.unrun.add(K(x, y, z));   // (what's in a box isn't known, only that there's more to it)
     t.n--; return OK(t);
   },
   transform_block(w, f, d, x, y, z, t, ax, ay, az) {
@@ -1170,7 +1176,7 @@ const jukebox = {
     canPut: (i, t) => isDisc(w, t) && empty(f.items[0]),
     canGive: to => [...Array(to.size).keys()].some(i => empty(to.get(i))),
   }),
-  more: e => `{${empty(e.items[0]) ? "" : `0:${bare(e.items[0].id)}:1`}}` + (e.song ? "*" : ""),
+  more: e => `{${empty(e.items[0]) ? "" : `0:${plain(e.items[0].id)}:1`}}` + (e.song ? "*" : ""),
   reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)), t = e && e.items[0]; return isDisc(w, t) ? w.T.F.song(bare(t.id))[0] : 0; },
   power(w, s, x, y, z) { const e = w.be.get(K(x, y, z)); return e && e.song ? 15 : 0; },
   heard(w, s, x, y, z) { w.set(x, y, z, jukeMode(w, s, x, y, z), SHOWS); },
@@ -1219,7 +1225,7 @@ const bookshelf = {
     canGive: (to, i, t) => roomFor(w, to, t),
   }),
   reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)); return e ? e.last + 1 : 0; },
-  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${bare(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.last >= 0 ? "last" + e.last : ""),
+  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${plain(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.last >= 0 ? "last" + e.last : ""),
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
   leaves: spill,
   use(w, s, x, y, z, how) {
@@ -1311,7 +1317,7 @@ const pot = {
     const f = w.be.get(K(x, y, z)), t = f.items[0];
     if (how === undefined) return;
     const max = stackOf(w.T.F, how);
-    if (empty(t)) f.items[0] = { id: how, n: 1 }; else if (bare(t.id) === how && t.n < max) t.n++; else return;
+    if (empty(t)) f.items[0] = { id: how, n: 1 }; else if (plain(t.id) === how && t.n < max) t.n++; else return;
     f.c.changed();
   },
 };
@@ -1335,7 +1341,12 @@ const crafter = {
       },
     };
   },
-  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${bare(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.off.some(Boolean) ? "shut" + e.off.map((o, i) => o ? i : "").join("") : ""),
+  // [3, "shut", 1] among its items: slot 3 is shut
+  fill(w, e, items) {
+    e.items.fill(null); e.off.fill(false);
+    for (const [i, id, n] of items) { if (!(i >= 0 && i < 9)) throw new Error("no slot " + i); if (id === "shut") e.off[i] = true; else { stackOf(w.T.F, id); e.items[i] = { id: plain(id), n: +n }; } }
+  },
+  more: e => "{" + e.items.map((t, i) => empty(t) ? "" : `${i}:${plain(t.id)}:${t.n}`).filter(Boolean).join(",") + "}" + (e.off.some(Boolean) ? "shut" + e.off.map((o, i) => o ? i : "").join("") : ""),
   reads(s, w, x, y, z) { const e = w.be.get(K(x, y, z)); return e ? e.items.filter((t, i) => !empty(t) || e.off[i]).length : 0; },
   heard(w, s, x, y, z) {
     const on = w.powered(x, y, z);
@@ -1395,7 +1406,7 @@ const furnace = {
     let lit = was && --f.burns > 0, told = false;
     if (!empty(a) && (lit || !empty(b))) {
       const r = F.cooks(s.name, bare(a.id)), h = it[2];
-      if (r && (empty(h) || bare(h.id) === r.id && h.n + r.n <= stackOf(F, r.id))) {
+      if (r && (empty(h) || plain(h.id) === r.id && h.n + r.n <= stackOf(F, r.id))) {
         if (!lit) {
           const fuel = F.burns(s.name, bare(b.id));
           f.burns = fuel ? fuel.ticks : 0; f.speed = fuel ? fuel.speed : 1;

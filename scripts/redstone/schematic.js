@@ -20,7 +20,9 @@ function nbt(b) {
   return of[t]();
 }
 const bare = s => String(s).replace(/^minecraft:/, "");
-const stackIn = i => [Number(i.Slot || 0), bare(i.id), Number(i.count ?? i.Count ?? 1)];
+// (an item with a name, enchantments or the like: "stick#2", the same number for equal ones)
+const kinds = [], more = i => { const c = i.components || i.tag, t = c && Object.keys(c).length ? JSON.stringify(c, (k, v) => typeof v === "bigint" ? String(v) : v) : ""; if (!t) return ""; let n = kinds.indexOf(t); if (n < 0) n = kinds.push(t) - 1; return "#" + (n + 1); };
+const stackIn = i => [Number(i.Slot || 0), bare(i.id) + more(i), Number(i.count ?? i.Count ?? 1)];
 const FACE = ["down", "up", "north", "south", "west", "east"];
 
 function read(file) {

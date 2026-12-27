@@ -15,7 +15,8 @@
 //   all                     "c x y z state" for every block that isn't air
 //   frame x y z state items an item frame hung there, "item_frame[facing=north,rotation=3]" (or glow_item_frame), with "0:stone:1" or "-" in it;
 //                           nothing hears of it. It's listed as if it were a block, "gone" after it when it has fallen
-//   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing
+//   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing;
+//                           "stick#2" is a stick named 2, "3:shut:1" a crafter's shut slot
 //   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
 //   Dropped items and experience are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
@@ -136,7 +137,7 @@ public class Lab {
       var it = box.getItem(i);
       if (it.isEmpty()) continue;
       if (b.length() > 1) b.append(',');
-      b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(':').append(it.getCount());
+      b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(name(it)).append(':').append(it.getCount());
     }
     b.append('}');
     if (be instanceof CrafterBlockEntity c) { StringBuilder shut = new StringBuilder(); for (int i = 0; i < 9; i++) if (c.isSlotDisabled(i)) shut.append(i); if (shut.length() > 0) b.append("shut").append(shut); }
@@ -144,6 +145,7 @@ public class Lab {
     if (be instanceof JukeboxBlockEntity j && j.getSongPlayer().isPlaying()) b.append('*');
     return b.toString();
   }
+  static String name(net.minecraft.world.item.ItemStack it) { var n = it.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME); return n == null ? "" : "#" + n.getString(); }
   static Object field(Object o, String name) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(o); }
   static void field(Object o, String name, Object v) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); f.set(o, v); }
   static int pages(LecternBlockEntity l) throws Exception { return (Integer) field(l, "pageCount"); }
@@ -178,9 +180,13 @@ public class Lab {
     return got;
   }
   static net.minecraft.world.item.ItemStack stack(String id, int n) {
-    var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(id));
+    // "stick#2": a stick named 2
+    String[] a = id.split("#");
+    var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(a[0]));
     if (item.isEmpty()) throw new IllegalArgumentException("unknown item " + id);
-    return new net.minecraft.world.item.ItemStack(item.get().value(), n);
+    var it = new net.minecraft.world.item.ItemStack(item.get().value(), n);
+    if (a.length > 1) it.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal(a[1]));
+    return it;
   }
   static void hang(BlockPos p, String s, String what) throws Exception {
     var m = java.util.regex.Pattern.compile("(?:minecraft:)?(glow_)?item_frame\\[([^\\]]*)\\]").matcher(s);
@@ -223,6 +229,7 @@ public class Lab {
     if (what.equals("-")) return;
     for (String part : what.split(",")) {
       String[] a = part.split(":");
+      if (be instanceof CrafterBlockEntity c && a[1].equals("shut")) { ((net.minecraft.world.inventory.ContainerData) field(c, "containerData")).set(Integer.parseInt(a[0]), 1); continue; }
       var it = stack(a[1], Integer.parseInt(a[2]));
       int slot = Integer.parseInt(a[0]);
       if (slot < 0 || slot >= items.size()) throw new IllegalArgumentException("no slot " + slot);

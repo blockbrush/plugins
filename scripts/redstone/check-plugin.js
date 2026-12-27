@@ -1,7 +1,7 @@
 // The Redstone tester's own part against the simulator: every hand-made case is played through examples/redstone-tester/main.js with
 // a stand-in for Blockbrush, tick by tick, and the build with its look on top must be what core.js has at every step.
 //   node scripts/redstone/check-plugin.js [word]
-// Left out: contents, item frames, and uses a click in the tester doesn't make.
+// Contents too, as build.read hands them over. Left out: item frames, and uses a click in the tester doesn't make.
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const { cases } = require("./cases"), core = require("./core"), F = require("./facts");
 const code = new vm.Script(fs.readFileSync(path.join(__dirname, "../../examples/redstone-tester/main.js"), "utf8"));
@@ -9,9 +9,14 @@ const at = (x, y, z) => x + "," + y + "," + z, bare = s => s.replace(/^minecraft
 const quiet = async () => { for (let i = 0; i < 60; i++) await null; };
 
 // Blockbrush, as far as this plugin sees it
-function stand(build) {
+const given = (k, items) => {
+  const at = k.split(",").map(Number), name = P => bare(P).split("[")[0];
+  return s => name(s) === "lectern" ? { at, items: items.map(([, id]) => [0, "minecraft:" + id, 1, 0]), page: items[0][0], pages: items[0][2] }
+    : { at, items: items.filter(i => i[1] !== "shut").map(([slot, id, n]) => [slot, "minecraft:" + bare(id).split("#")[0], n, +(id.split("#")[1] || 0)]), ...(items.some(i => i[1] === "shut") ? { shut: items.filter(i => i[1] === "shut").map(i => i[0]) } : null) };
+};
+function stand(build, held) {
   const on = {}, look = new Map(), P = { look, build, problems: [], fields: {}, sent: 0, fire: async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); } };
-  const read = () => { const palette = [], xyz = [], ids = []; for (const [k, s] of build) { let i = palette.indexOf(s); if (i < 0) i = palette.push(s) - 1; xyz.push(...k.split(",").map(Number)); ids.push(i); } return { count: ids.length, blocks: { palette, xyz: Int32Array.from(xyz), ids: Uint16Array.from(ids) } }; };
+  const read = () => { const palette = [], xyz = [], ids = []; for (const [k, s] of build) { let i = palette.indexOf(s); if (i < 0) i = palette.push(s) - 1; xyz.push(...k.split(",").map(Number)); ids.push(i); } return { count: ids.length, blocks: { palette, xyz: Int32Array.from(xyz), ids: Uint16Array.from(ids) }, contents: [...held].filter(([k]) => build.has(k)).map(([k, i]) => given(k, i)(build.get(k))) }; };
   const take = f => { for (const g of f || []) P.fields[g.id] = { ...P.fields[g.id], ...g }; };
   P.api = {
     on: (n, f) => (on[n] || (on[n] = [])).push(f), notify: async () => {},
@@ -29,11 +34,11 @@ function stand(build) {
   const word = process.argv[2] || "", list = cases.filter(c => c.name.includes(word));
   let good = 0, cut = 0, ticks = 0, bad = 0;
   for (const c of list) {
-    const blocks = c.script.blocks.filter(b => !/item_frame/.test(b[3]) && F.canon(b[3]) !== "air").map(b => [b[0], b[1], b[2], F.canon(b[3])]);
+    const blocks = [...new Map(c.script.blocks.map(b => [at(b[0], b[1], b[2]), b])).values()].filter(b => !/item_frame/.test(b[3]) && F.canon(b[3]) !== "air").map(b => [b[0], b[1], b[2], F.canon(b[3]), ...(b[4] ? [b[4]] : [])]);
     // what hangs in the air in a case gets glass under it here too: the tester holds such blocks up, the simulator alone wouldn't
     const first = core.open(), there = new Set(blocks.map(b => at(b[0], b[1], b[2]))); first.load(blocks, "raw"); first.settle();
     for (const b of blocks.slice()) if (first.raw(b[0], b[1], b[2]).air && !there.has(at(b[0], b[1] - 1, b[2]))) blocks.push([b[0], b[1] - 1, b[2], "glass"]);
-    const build = new Map(blocks.map(b => [at(b[0], b[1], b[2]), "minecraft:" + b[3]])), P = stand(build);
+    const build = new Map(blocks.map(b => [at(b[0], b[1], b[2]), "minecraft:" + b[3]])), held = new Map(blocks.filter(b => b[4]).map(b => [at(b[0], b[1], b[2]), b[4]])), P = stand(build, held);
     code.runInNewContext({ blockbrush: P.api, performance: { now: () => 0 }, setTimeout: () => 0, clearTimeout: () => {}, console });
     await quiet();
     await P.fire("panel.pressed", { id: "play" });
@@ -63,6 +68,7 @@ function stand(build) {
         if (/item_frame/.test(s)) { stopped = true; break; }
         const k = at(x, y, z), to = "minecraft:" + F.canon(s), was = build.get(k) || "minecraft:air";
         if (to === was || st.put[4]) { stopped = true; break; }
+        if (to.split("[")[0] !== was.split("[")[0]) held.delete(k);
         if (to === "minecraft:air") build.delete(k); else build.set(k, to);
         P.look.delete(k); sim.put(x, y, z, s); await P.fire("build.changed", {}); ok = check(`step ${i}`);
       }

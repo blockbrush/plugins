@@ -82,6 +82,7 @@ function stack(item) {
   if (!Object.prototype.hasOwnProperty.call(s, n)) throw new Error(`unknown item "${item}"`);
   return s[n];
 }
+const isItem = n => Object.prototype.hasOwnProperty.call(data().stacks, n);
 // is an item or block one of a kind ("bookshelf_books", "cooking_fuel"...); a disc's song, [signal, ticks]; an item's composting chance
 let sets = null;
 function is(what, name) { const d = data(); if (!sets || sets.d !== d) sets = { d, by: {} }; return (sets.by[what] || (sets.by[what] = new Set(d.items[what] || []))).has(name); }
@@ -101,4 +102,4 @@ function burns(kind, item) {
 // the boxes of a shape by its number, in blocks
 let boxes = null;
 function shape(i) { const d = data(); if (!boxes || boxes.d !== d) { boxes = d.shapes.map(l => l.map(b => b.map(v => v / 16))); boxes.d = d; } return boxes[i]; }
-module.exports = { use, shape, is, song, compost, cooks, burns, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };
+module.exports = { use, shape, is, song, compost, cooks, burns, parse, str, canon, facts, props, defaults, names, isItem, stack, dispense, has: n => !!data().blocks[n] };

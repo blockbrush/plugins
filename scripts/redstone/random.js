@@ -96,6 +96,7 @@ function stuff(r, s, items = /^dispenser/.test(s) ? D_ITEMS : ITEMS) {
     const id = r.pick(items), max = F.stack(id);
     out.push([slot, id, r.p(0.25) ? max : r.int(1, max)]);
   }
+  for (const t of out) if ((t[0] + t[2]) % 9 === 4) t[1] += "#" + (1 + t[2] % 2);   // now and then a named one, which stacks only with its like
   return out.sort((a, b) => a[0] - b[0]);
 }
 function face(r, name) {
