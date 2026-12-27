@@ -6,22 +6,21 @@
       "id": "explosion",
       "name": "Explosion",
       "author": "Kuues",
-      "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT. In Video mode: + Motion, Explodes.",
-      "version": "1.0.2",
+      "description": "Click your build and it blows a crater there, by the game's own rules: obsidian holds, glass doesn't, TNT sets off TNT.",
+      "version": "1.0.4",
       "api": 1,
       "permissions": [
         "read-clicks",
         "change-blocks"
       ],
       "tags": [
-        "terrain",
-        "video"
+        "terrain"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/2e6d3462ab1dd2d61906c024be8c6fc8dd4f8b53/examples/explosion/plugin.json",
-      "sha256": "8e68e448c2b2731d363f8a89e184b07a3a8810cbeea4dd75ceded0fd7048aaea",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/8049c00d9e900eab3642af2231ad00dcc3b72a99/examples/explosion/plugin.json",
+      "sha256": "bd2aef2aade01c95ca39678f976bb792565817c9fe0c88694c71a907f86d6eae",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/explosion",
       "picture": "preview.jpg",
-      "added": "2026-12-26"
+      "added": "2026-12-27"
     },
     {
       "id": "spiral-stairs",
@@ -69,7 +68,7 @@
       "name": "Who can spawn",
       "author": "Kuues",
       "description": "Click a floor or a pond: which monsters, animals or fish can spawn there and why the others can't, by night or day, in any weather, counted and marked over the whole platform.",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "api": 1,
       "permissions": [
         "read-clicks"
@@ -77,11 +76,11 @@
       "tags": [
         "farms"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/45cce934c204a3f71c26968b96ae2a890db64dbe/examples/who-can-spawn/plugin.json",
-      "sha256": "398034bf439bdfa27ee808a2624f1ff75968004dafbe8d2211c7fb1279077957",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/8049c00d9e900eab3642af2231ad00dcc3b72a99/examples/who-can-spawn/plugin.json",
+      "sha256": "fc356fcce84e31b9f0eea42870a664f3e3de6f3f9ff6e781b74249f5bcf1fb39",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
       "picture": "preview.jpg",
-      "added": "2026-12-26"
+      "added": "2026-12-27"
     }
   ]
 }
