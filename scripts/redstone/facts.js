@@ -2,7 +2,7 @@
 //
 // facts.json:
 //   { version: "26.4.1",
-//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops"],
+//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push"],
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
@@ -23,6 +23,8 @@
 //   firm       isSolid, 0/1: the game's older idea of solid (glass and slabs count); a cake stands only on one
 //   replace    canBeReplaced, 0/1: a block put there takes its place (air, short grass...)
 //   drops      how many stacks it drops when a change breaks it, -1 when that's left to chance or needs its block entity
+//   push       what a piston does with it: 0 moves it, 1 only pushes it, 2 breaks it, 3 can't move it, 4 as 0;
+//              plus 8 when nothing can break it, plus 16 when it has a block entity (neither moves)
 //
 // require("./facts") reads facts.json itself; elsewhere (a web worker) call use(json) first with the parsed file.
 let D = null;

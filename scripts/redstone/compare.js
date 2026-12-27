@@ -11,6 +11,7 @@
 //   "missing": b has a block (or a change) there and a hasn't; "extra": a has one b hasn't; "state": both, different;
 //   "contents": the same state, but a container holds something else or a comparator gives out another strength;
 //   "waiting": the number of block ticks waiting differs; "error": one side threw (both throwing the same kind of error agrees).
+// Only the space the lab watches is compared, the script's places and two blocks round them: a piston can push blocks out of it.
 // Command line:
 //   node scripts/redstone/compare.js file.json   the script, or a list of scripts or of { name, script }, core against lab
 //   node scripts/redstone/compare.js --cases     every case in cases.js
@@ -18,7 +19,9 @@ const F = require("./facts");
 
 const canon = s => { try { return F.canon(s); } catch { return s; } };
 const byPos = (p, q) => p[1] - q[1] || p[2] - q[2] || p[0] - q[0];
-const tidy = cells => cells.map(c => c.length > 4 ? [c[0], c[1], c[2], canon(c[3]), c[4]] : [c[0], c[1], c[2], canon(c[3])]).sort(byPos);
+// what a moving piston carries is a block state too
+const more = m => typeof m === "string" && m[0] === "~" ? m.replace(/^~([^~]*)~/, (_, s) => "~" + canon(s) + "~") : m;
+const tidyAll = cells => cells.map(c => c.length > 4 ? [c[0], c[1], c[2], canon(c[3]), more(c[4])] : [c[0], c[1], c[2], canon(c[3])]).sort(byPos);
 const shown = c => c[3] + (c[4] === undefined ? "" : " " + c[4]);
 function errKind(e) {
   const m = String(e && e.message || e);
@@ -34,7 +37,10 @@ function room(script) {
 
 // one machine through the script: a list of observations, ending at the first error
 async function trace(m, script) {
-  const out = [], rm = room(script), mode = script.mode || "raw";
+  const rm = room(script), mode = script.mode || "raw";
+  const lo = [0, 1, 2].map(i => Math.min(...rm.map(p => p[i])) - 2), hi = [0, 1, 2].map(i => Math.max(...rm.map(p => p[i])) + 2);
+  const tidy = cells => tidyAll(cells.filter(c => c[0] >= lo[0] && c[0] <= hi[0] && c[1] >= lo[1] && c[1] <= hi[1] && c[2] >= lo[2] && c[2] <= hi[2]));
+  const out = [];
   let step = -1, tick = null;
   m.seed = script.rand || 1;
   try {

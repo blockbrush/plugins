@@ -2,7 +2,8 @@
 //   const lab = await require("./lab").open();
 //   await lab.load([[x, y, z, "lever[face=floor]"], ...]);  await lab.use(x, y, z);  const ticks = await lab.tick(20);
 // A block may have a fifth part, what a container holds: [[slot, "iron_ingot", count], ...]. Cells come back the same way, a
-// container's with what it holds ("{0:iron_ingot:3}", "{}" when empty), a comparator's with its output ("=7").
+// container's with what it holds ("{0:iron_ingot:3}", "{}" when empty), a comparator's with its output ("=7"), a moving piston's
+// with the block it carries and how far it is ("~stone~eb1": extending or retracting, a block or the piston's own part, halves done).
 // Needs a folder with Mojang's server.jar, started once, and an eula.txt its owner has accepted: REDSTONE_SERVER, else
 // ~/Documents/Projects/redstone-server. Nothing from it belongs in this repository.
 const { spawn, execFileSync } = require("child_process"), fs = require("fs"), os = require("os"), path = require("path");
@@ -32,7 +33,7 @@ async function open() {
     }
   });
   const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no }); p.stdin.write(s + "\n"); });
-  const cell = l => { const a = l.split(" "), c = [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; if (a[5] !== undefined) c.push(a[5]); return c; };
+  const cell = l => { const a = l.split(" "), c = [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; if (a[5] !== undefined) c.push(a[5].replace(/minecraft:/g, "")); return c; };
   const held = items => items && items.length ? items.map(([slot, id, n]) => `${slot}:${String(id).replace(/^minecraft:/, "")}:${n}`).join(",") : "-";
   const version = await started;
   return {

@@ -3,11 +3,13 @@
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
 //   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items]
-//   later: every kind but containers; items: every kind, containers with items in them too
+//   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
+//   pistons: later's and pistons, slime, honey; all: everything
 const F = require("./facts");
 
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const DIRS = { north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] }, H4 = Object.keys(DIRS);
+const H6 = [...H4, "up", "down"], DIRS6 = { ...DIRS, up: [0, 1, 0], down: [0, -1, 0] };
 const BIT = { down: 1, up: 2, north: 4, south: 8, west: 16, east: 32 };
 const OPP = { north: "south", south: "north", west: "east", east: "west", up: "down", down: "up" };
 
@@ -41,13 +43,19 @@ const KINDS = [
   { name: "hopper", w: 5, items: true, state: r => `hopper[facing=${r.pick([...H4, "down", "down"])}]` },
   { name: "dispenser", w: 2, items: true, state: r => `dispenser[facing=${r.pick([...H4, "up", "down"])}]` },
   { name: "dropper", w: 2, items: true, state: r => `dropper[facing=${r.pick([...H4, "up", "down"])}]` },
+  { name: "piston", w: 3, pistons: true, state: r => `piston[facing=${r.pick(H6)}]` },
+  { name: "sticky_piston", w: 3, pistons: true, state: r => `sticky_piston[facing=${r.pick(H6)}]` },
+  { name: "slime_block", w: 2, pistons: true, state: () => "slime_block" },
+  { name: "honey_block", w: 1, pistons: true, state: () => "honey_block" },
+  { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 // blocks a comparator reads by their state; a composter at 7 becomes 8 a second later, a cake falls without a solid block under it
 function readable(r) {
   return r.pick([() => `composter[level=${r.p(0.4) ? 7 : r.int(0, 8)}]`, () => `cake[bites=${r.int(0, 6)}]`, () => r.pick(["candle_cake", "lime_candle_cake[lit=true]"]),
     () => r.pick(["cauldron", "lava_cauldron", `water_cauldron[level=${r.int(1, 3)}]`, `powder_snow_cauldron[level=${r.int(1, 3)}]`]),
     () => `end_portal_frame[eye=${r.p(0.5)},facing=${r.pick(H4)}]`, () => `${r.pick(["beehive", "bee_nest"])}[honey_level=${r.int(0, 5)}]`,
-    () => `respawn_anchor[charges=${r.int(0, 4)}]`, () => `copper_golem_statue[copper_golem_pose=${r.pick(["standing", "sitting", "running", "star"])}]`])();
+    () => `respawn_anchor[charges=${r.int(0, 4)}]`, () => { const pose = r.pick(["standing", "sitting", "running", "star"]);   // waxed or oxidized: plain copper weathers in the lab
+      return `${{ standing: "waxed", sitting: "oxidized", running: "waxed_weathered", star: "waxed_oxidized" }[pose]}_copper_golem_statue[copper_golem_pose=${pose}]`; }])();
 }
 // what a container holds: how many slots, and the items given to it (stack sizes from the game)
 const SLOTS = { chest: 27, trapped_chest: 27, barrel: 27, hopper: 5, dropper: 9, dispenser: 9 };
@@ -96,7 +104,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -109,6 +117,7 @@ function circuit(seed, opts = {}) {
   const step = (p, d, n = 1) => [p[0] + DIRS[d][0] * n, p[1], p[2] + DIRS[d][2] * n];
   const under = (x, y, z) => { if (y > 1 && get(x, y - 1, z) === "air") set(x, y - 1, z, solid()); };
   const onTop = (x, y, z, s) => { under(x, y, z); return set(x, y, z, s); };
+  const given = new Map(), keep = new Set(), want = [];
   // hand-shaped motifs
   const motifs = [
     () => { const d = r.pick(H4); let p = spot(); for (let i = r.int(2, 6); i--; p = step(p, d)) onTop(...p, "redstone_wire"); },                          // a line of dust
@@ -148,8 +157,33 @@ function circuit(seed, opts = {}) {
   if (has("reads")) motifs.push(
     () => { const d = r.pick(H4), p = spot(), q = step(p, d); set(...p, readable(r));                                                                    // a comparator reading one, now and then through a block
       const c = r.p(0.4) && set(...q, solid()) ? step(q, d) : q; onTop(...c, `comparator[facing=${OPP[d]}]`); onTop(...step(c, d), "redstone_wire"); });
+  // pistons: with blocks ahead and something to power them, a clock, slime, an observer between two, power from above
+  if (has("piston")) {
+    const go = (p, d, n = 1) => [p[0] + DIRS6[d][0] * n, p[1] + DIRS6[d][1] * n, p[2] + DIRS6[d][2] * n];
+    const pist = d => `${has("sticky_piston") && r.p(0.5) ? "sticky_" : ""}piston[facing=${d}]`;
+    const load = () => r.pick(["stone", "stone", "stone", "redstone_block", "redstone_lamp", "glass", "target", has("slime_block") ? "slime_block" : "stone", has("honey_block") ? "honey_block" : "stone",
+      has("observer") ? `observer[facing=${r.pick(H6)}]` : "stone", "white_glazed_terracotta", "note_block"]);
+    const power = p => { const q = go(p, r.pick(H6));
+      if (r.p(0.6)) { if (onTop(...q, `${r.pick(["lever", "lever", "stone_button"])}[face=floor,facing=north]`)) want.push(q); } else set(...q, r.pick(["redstone_block", "redstone_torch", "redstone_wire"])); };
+    const own = [
+      () => { const d = r.pick(H6), p = spot(); set(...p, pist(d)); for (let i = 1, n = r.int(0, 4); i <= n; i++) set(...go(p, d, i), load()); power(p); },
+      () => { const d = r.pick(H4), p = spot(), side = r.pick(H4.filter(e => e !== d && e !== OPP[d]));                                                     // two sticky pistons and a redstone block
+        set(...p, `sticky_piston[facing=${d}]`); set(...go(p, d), "redstone_block"); set(...go(p, d, 3), `sticky_piston[facing=${OPP[d]}]`);
+        for (let i = 0; i <= 3; i++) if (r.p(0.9)) onTop(...go(go(p, d, i), side), "redstone_wire"); },
+      () => { const d = r.pick(H6), p = spot(); set(...p, `sticky_piston[facing=${d}]`); let q = go(p, d);                                                  // slime with blocks on it
+        for (let i = r.int(1, 3); i--; q = go(q, d)) { set(...q, r.p(0.8) ? "slime_block" : "honey_block"); for (const e of H6) if (r.p(0.3)) set(...go(q, e), load()); }
+        power(p); },
+      () => { const d = r.pick(H6), p = spot(), e = r.pick(H6.filter(x => x !== d && x !== OPP[d])), q = go(p, d);                                         // an observer watching what one piston moves, into another
+        set(...p, pist(d)); if (r.p(0.6)) set(...q, load()); set(...go(q, e), `observer[facing=${OPP[e]}]`); set(...go(q, e, 2), pist(r.pick(H6))); power(p); },
+      () => { const d = r.pick(H6), p = spot(), e = r.pick(H4); set(...p, pist(d)); if (r.p(0.7)) set(...go(p, d), load());                                // powered only through the place above it
+        set(...go([p[0], p[1] + 1, p[2]], r.pick(["up", e])), r.pick(["redstone_block", "redstone_torch", "lever[face=floor,facing=north]"])); if (r.p(0.5)) power(p); },
+      () => { const d = r.pick(H4), p = spot(), q = go(p, d); set(...p, pist(d)); set(...q, "stone");                                                      // things standing on and hanging off a pushed block
+        set(q[0], q[1] + 1, q[2], r.pick(["redstone_wire", "redstone_torch", "repeater[facing=north]", "lever[face=floor,facing=north]"]));
+        const e = r.pick(H4.filter(x => x !== d && x !== OPP[d])); set(...go(q, e), `redstone_wall_torch[facing=${e}]`); power(p); },
+    ];
+    motifs.push(...own, ...own);
+  }
   // a dispenser fired by hand at what its item works on; `given` holds what it has, `keep` the places no put may empty
-  const given = new Map(), keep = new Set(), want = [];
   if (has("dispenser")) motifs.push(
     () => { let d, p, f;
       for (let tries = 0; ; tries++) {
@@ -288,7 +322,8 @@ module.exports = { circuit, shrink, KINDS, needs, mulberry32 };
 if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
-  const kinds = k === "later" ? KINDS.filter(x => !x.items).map(x => x.name) : k === "items" ? KINDS.map(x => x.name) : k ? k.split(",") : undefined;
+  const names = f => KINDS.filter(f).map(x => x.name);
+  const kinds = k === "later" ? names(x => !x.items && !x.pistons) : k === "items" ? names(x => !x.pistons) : k === "pistons" ? names(x => !x.items) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }

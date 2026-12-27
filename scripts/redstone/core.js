@@ -5,13 +5,18 @@
 //   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...] }...], one per tick;  sim.all() → every block that isn't air
 //   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it
 // The same calls as lab.js, which runs the real game, so compare.js can hold one against the other. A block may have a fifth
-// part, what a container holds; cells come back with it, "{slot:item:count,...}", and a comparator's with its output, "=n".
+// part, what a container holds; cells come back with it, "{slot:item:count,...}", a comparator's with its output, "=n", and a
+// moving piston's with the block it carries, "~state~XYn" (X e extending or r retracting, Y s the piston's own part or b a
+// block, n how many halves of the way it has gone).
 // Rules of 26.4.1 only. Run so far: full and see-through blocks, strong and weak power, dust, torches (burning out too),
 // repeaters (locking too), levers, buttons, lamps, redstone blocks, comparators (reading power and containers), observers,
 // doors, trapdoors, fence gates, note blocks, chests (double too), barrels, shulker boxes, hoppers, droppers into containers,
 // and what comparators read off a block's state: cake, candle cakes, cauldrons, composters (7 turning 8), end portal frames,
 // beehives, respawn anchors, copper golem statues. Copper bulbs flip on each signal that comes.
-// Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed. Not run: item
+// Pistons and sticky pistons: block events, blocks on their way for two ticks, twelve at most, slime and honey taking their
+// neighbours, what breaks and what won't move, power through the block above, a short pulse leaving the block behind.
+// Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
+// piston breaks (`w.unrun` keeps where it lay). Not run: entities a piston would push, item
 // frames, dispensers making entities, fluids or fire (`w.unrun` keeps where), and comparators
 // reading furnaces, brewing stands, jukeboxes, lecterns, bookshelves, shelves, pots, crafters, sculk sensors and other
 // block entities. Anything else stands there and does nothing.
@@ -60,8 +65,8 @@ class States {
     for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
     s = {
       name, p: props, v, key, others: null, kind: kindOf(name),
-      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0,
-      wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
+      moving: name === "moving_piston", wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
       door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
     };
@@ -101,6 +106,7 @@ class World {
     this.wireOn = true;
     this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
     this.rand = new JavaRandom(0); this.unrun = new Set();
+    this.events = []; this.asked = new Set(); this.handling = false;
   }
 
   // ----- the same calls as the lab -----
@@ -124,7 +130,7 @@ class World {
   }
   fill(x, y, z, items) {
     const e = this.be.get(K(x, y, z));
-    if (!e) throw new Error(`no container at ${x} ${y} ${z}`);
+    if (!e || !e.items) throw new Error(`no container at ${x} ${y} ${z}`);
     e.items.fill(null);
     for (const [slot, id, n] of items) {
       const name = String(id).replace(/^minecraft:/, "");
@@ -133,9 +139,10 @@ class World {
       e.items[slot] = { id: name, n: +n };
     }
   }
-  // a container's contents or a comparator's output, as the lab writes them; undefined for other blocks
+  // a container's contents, a comparator's output or what a moving piston carries, as the lab writes them; undefined for other blocks
   more(k) {
     const e = this.be.get(k);
+    if (e && e.mover) return `~${e.moved.key}~${e.extending ? "e" : "r"}${e.source ? "s" : "b"}${Math.round(e.progress * 2)}`;
     if (e) return "{" + e.items.map((t, i) => t && t.n > 0 ? `${i}:${t.id}:${t.n}` : "").filter(Boolean).join(",") + "}";
     const s = this.m.get(k);
     return s && s.name === "comparator" ? "=" + (this.out.get(k) || 0) : undefined;
@@ -167,7 +174,9 @@ class World {
   }
 
   // ----- blocks -----
-  get(x, y, z) { return this.m.get(K(x, y, z)) || this.AIR; }
+  get(x, y, z) { const k = K(x, y, z), s = this.m.get(k); return !s ? this.AIR : s.moving ? moverSeen(this, s, k) : s; }
+  // the state as stored: a moving piston's own, whatever it carries
+  raw(x, y, z) { return this.m.get(K(x, y, z)) || this.AIR; }
   store(x, y, z, s) {
     const k = K(x, y, z), old = this.m.get(k) || this.AIR;
     if (s.air) this.m.delete(k); else this.m.set(k, s);
@@ -176,8 +185,12 @@ class World {
     if (old.name === s.name) return;
     const e = this.be.get(k);
     if (e) { e.dead = true; this.be.delete(k); }
-    if (old.name === "comparator") this.extras.delete(k);
-    if (s.kind.slots) {
+    if (old.name === "comparator" || old.name === "moving_piston") this.extras.delete(k);
+    if (s.name === "moving_piston") {
+      // it carries nothing till it's told what (see mover)
+      const f = { x, y, z, k, mover: true, moved: this.AIR, dir: D, extending: false, source: false, progress: 0, progressO: 0, lastTicked: -1, dead: false };
+      this.be.set(k, f); this.extras.add(k); this.pending.push(f);
+    } else if (s.kind.slots) {
       const f = { x, y, z, k, name: s.name, items: new Array(s.kind.slots).fill(null), hopper: s.name === "hopper", cooldown: -1, ticked: -1, dead: false };
       f.c = boxOf(this, f);
       this.be.set(k, f); this.extras.add(k);
@@ -187,7 +200,7 @@ class World {
   }
   // A block changes. What hears of it, and when, is most of what makes redstone behave as it does.
   set(x, y, z, s, flags, depth = DEPTH) {
-    const old = this.get(x, y, z);
+    const old = this.raw(x, y, z);
     if (old === s) return false;
     this.store(x, y, z, s);
     const other = old.name !== s.name, moved = !!(flags & MOVED);
@@ -195,7 +208,7 @@ class World {
     if (other && (flags & TELLS || moved) && old.kind.gone) old.kind.gone(this, old, x, y, z, moved);
     if (this.get(x, y, z).name !== s.name) return false;
     if (!(flags & NO_PLACE) && s.kind.placed) s.kind.placed(this, s, x, y, z, old);
-    if (this.get(x, y, z) !== s) return true;
+    if (this.raw(x, y, z) !== s) return true;
     if (flags & TELLS) { this.tellAround(x, y, z, old.name); if (s.analog) this.outputs(x, y, z, s.name); }
     if (!(flags & KNOWN_SHAPE) && depth > 0) {
       const f = flags & ~(TELLS | NO_DROPS);
@@ -206,6 +219,21 @@ class World {
     return true;
   }
   remove(x, y, z) { return this.set(x, y, z, this.AIR, TELLS | SHOWS); }
+  // what a block becomes when it looks at its six neighbours in turn, without being put there
+  fitAll(s, x, y, z) {
+    for (const d of SHAPES) {
+      if (!s.kind.shape) break;
+      const nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+      s = s.kind.shape(this, s, x, y, z, d, nx, ny, nz, this.get(nx, ny, nz));
+    }
+    return s;
+  }
+  // what the moving piston at a place carries; one already moving there keeps its turn among the block entities
+  mover(x, y, z, o) {
+    const f = this.be.get(K(x, y, z));
+    if (f && f.mover) Object.assign(f, { progress: 0, progressO: 0, lastTicked: -1 }, o);
+  }
+  dropEntity(f) { f.dead = true; if (this.be.get(f.k) === f) this.be.delete(f.k); }
   // A block broken by a shape change drops what it holds first, unless told not to: each stack thrown takes three of the
   // level's random numbers. The item itself isn't run (a hopper under it could take it), so `unrun` notes where.
   breakAt(x, y, z, depth, drop) {
@@ -265,8 +293,15 @@ class World {
   }
   dueThisTick(x, y, z, block) { return this.dueNow.has(K(x, y, z) + block); }
   isWaiting(x, y, z, block) { return this.booked.has(K(x, y, z) + block); }
+  // A block event: asked for now, run after this tick's waiting blocks (the next tick's, when asked for after them). The same
+  // one asked for twice runs once. Pistons move by these.
+  event(x, y, z, block, a, b) {
+    const id = K(x, y, z) + block + ":" + a + ":" + b;
+    if (this.asked.has(id)) return;
+    this.asked.add(id); this.events.push({ x, y, z, block, a, b, id });
+  }
   step() {
-    this.time++;
+    this.time++; this.handling = true;
     this.rand.setSeed(this.seed + this.time - 1);
     const due = [], rest = [];
     for (const t of this.waiting) (t.at <= this.time ? due : rest).push(t);
@@ -278,13 +313,21 @@ class World {
       const s = this.get(t.x, t.y, t.z);
       if (s.name === t.block && s.kind.tick) s.kind.tick(this, s, t.x, t.y, t.z);
     }
-    // then the block entities, in the order they were made: of ours only hoppers do anything
+    // then the block events, those asked for while they run too
+    for (let n = 0; this.events.length && n < CHAIN_MAX; n++) {
+      const e = this.events.shift(); this.asked.delete(e.id);
+      const s = this.get(e.x, e.y, e.z);
+      if (s.name === e.block && s.kind.event) s.kind.event(this, s, e.x, e.y, e.z, e.a, e.b);
+    }
+    this.handling = false;
+    // then the block entities, in the order they were made: hoppers and moving pistons
     this.tickers.push(...this.pending); this.pending = [];
     this.tickers = this.tickers.filter(f => !f.dead);
     for (const f of this.tickers) {
       if (f.dead) continue;
       const s = this.get(f.x, f.y, f.z);
       if (s.name === "hopper") hopperTick(this, f, s);
+      else if (f.mover && s.name === "moving_piston") moverTick(this, f);
     }
   }
 
@@ -1010,6 +1053,218 @@ const noteBlock = {
   use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "note", (s.v.note + 1) % 25), TELLS | SHOWS); },
 };
 
+// ----- pistons -----
+// A piston doesn't move when it's powered: it asks for a block event, which runs after the tick's waiting blocks. The blocks
+// it moves are moving pistons for two ticks, each carrying the block it will be, and are that block again at the third.
+// It's powered by what powers the block above it too, but only looks when something tells it to.
+const MAX_PUSH = 12, POPPED = 2;
+const isBase = s => s.name === "piston" || s.name === "sticky_piston";
+const sticks = s => s.name === "slime_block" || s.name === "honey_block";
+const stickTogether = (a, b) => !(a.name === "honey_block" && b.name === "slime_block") && !(a.name === "slime_block" && b.name === "honey_block") && (sticks(a) || sticks(b));
+// can a block be moved the way md by a piston facing `facing`; pop: one that breaks counts as movable
+function pushable(s, md, pop, facing) {
+  if (s.air) return true;
+  if (isBase(s)) { if (s.v.extended) return false; }
+  else {
+    if (s.push & 8) return false;
+    const r = s.push & 7;
+    if (r === 3) return false;
+    if (r === POPPED) return pop;
+    if (r === 1 && md !== facing) return false;
+  }
+  return !(s.push & 16);
+}
+function pistonPowered(w, x, y, z, facing) {
+  for (const d of ALL) if (d !== facing && w.power(x + DX[d], y + DY[d], z + DZ[d], d) > 0) return true;
+  for (const d of ALL) if (d !== D && w.power(x + DX[d], y + 1 + DY[d], z + DZ[d], d) > 0) return true;
+  return false;
+}
+// What a piston at p would move: { push: the blocks that move, in the game's order, pop: the ones that break, md: which way },
+// or null when something is in the way. Slime and honey take their neighbours along, each a line of its own.
+function pistonPlan(w, px, py, pz, facing, extending) {
+  const md = extending ? facing : OPP[facing], n = extending ? 1 : 2, pk = K(px, py, pz);
+  const push = [], pop = [], P = (x, y, z) => [x, y, z, K(x, y, z)], at = k => push.findIndex(p => p[3] === k);
+  function line(ox, oy, oz, dir) {
+    let s = w.get(ox, oy, oz);
+    if (s.air || !pushable(s, md, false, dir)) return true;
+    const ok = K(ox, oy, oz);
+    if (ok === pk || at(ok) >= 0) return true;
+    let i = 1;
+    if (i + push.length > MAX_PUSH) return false;
+    while (sticks(s)) {
+      const x = ox - DX[md] * i, y = oy - DY[md] * i, z = oz - DZ[md] * i, before = s;
+      s = w.get(x, y, z);
+      if (s.air || !stickTogether(before, s) || !pushable(s, md, false, OPP[md]) || K(x, y, z) === pk) break;
+      if (++i + push.length > MAX_PUSH) return false;
+    }
+    let j = 0;
+    for (let k = i - 1; k >= 0; k--, j++) push.push(P(ox - DX[md] * k, oy - DY[md] * k, oz - DZ[md] * k));
+    for (let k = 1; ; k++) {
+      const x = ox + DX[md] * k, y = oy + DY[md] * k, z = oz + DZ[md] * k, l = at(K(x, y, z));
+      if (l >= 0) {
+        // it ran into blocks already listed: this line's go in before them
+        push.splice(l, 0, ...push.splice(push.length - j, j));
+        for (let m = 0; m <= l + j; m++) { const q = push[m]; if (sticks(w.get(q[0], q[1], q[2])) && !branch(q)) return false; }
+        return true;
+      }
+      s = w.get(x, y, z);
+      if (s.air) return true;
+      if (!pushable(s, md, true, md) || K(x, y, z) === pk) return false;
+      if ((s.push & 7) === POPPED) { pop.push(P(x, y, z)); return true; }
+      if (push.length >= MAX_PUSH) return false;
+      push.push(P(x, y, z)); j++;
+    }
+  }
+  function branch(q) {
+    const s = w.get(q[0], q[1], q[2]);
+    for (const d of ALL) if (d >> 1 !== md >> 1) {
+      const x = q[0] + DX[d], y = q[1] + DY[d], z = q[2] + DZ[d];
+      if (stickTogether(w.get(x, y, z), s) && !line(x, y, z, d)) return false;
+    }
+    return true;
+  }
+  const sx = px + DX[facing] * n, sy = py + DY[facing] * n, sz = pz + DZ[facing] * n, first = w.get(sx, sy, sz);
+  if (!pushable(first, md, false, facing)) {
+    if (!extending || (first.push & 7) !== POPPED) return null;
+    pop.push(P(sx, sy, sz));
+    return { push, pop, md };
+  }
+  if (!line(sx, sy, sz, md)) return null;
+  for (let i = 0; i < push.length; i++) { const q = push[i]; if (sticks(w.get(q[0], q[1], q[2])) && !branch(q)) return null; }
+  return { push, pop, md };
+}
+// the game keeps the places left empty in a hash map, and walks that
+const bucket = p => { const h = (Math.imul((Math.imul(p[2], 31) + p[1]) | 0, 31) + p[0]) | 0; return (h ^ (h >>> 16)) & 15; };
+function pistonMove(w, sticky, x, y, z, facing, extending) {
+  const hx = x + DX[facing], hy = y + DY[facing], hz = z + DZ[facing], side = SIDE[facing];
+  if (!extending && w.get(hx, hy, hz).name === "piston_head") w.set(hx, hy, hz, w.AIR, KNOWN_SHAPE);
+  const plan = pistonPlan(w, x, y, z, facing, extending);
+  if (!plan) return false;
+  const { push, pop, md } = plan, states = push.map(p => w.get(p[0], p[1], p[2])), was = [];
+  const left = new Map(push.map((p, i) => [p[3], [p, states[i], i]]));
+  const moving = w.T.of(`moving_piston[facing=${side}]`);
+  // from the far end back: what breaks, then each block into the place ahead of it
+  for (let j = pop.length - 1; j >= 0; j--) {
+    const p = pop[j], s = w.get(p[0], p[1], p[2]);
+    if (s.drops) w.unrun.add(p[3]);
+    w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE); was.push(s);
+  }
+  for (let j = push.length - 1; j >= 0; j--) {
+    const p = push[j], s = w.get(p[0], p[1], p[2]), qx = p[0] + DX[md], qy = p[1] + DY[md], qz = p[2] + DZ[md];
+    left.delete(K(qx, qy, qz));
+    w.set(qx, qy, qz, moving, MOVED);
+    w.mover(qx, qy, qz, { moved: states[j], dir: facing, extending, source: false });
+    was.push(s);
+  }
+  if (extending) {
+    const type = sticky ? "sticky" : "normal";
+    left.delete(K(hx, hy, hz));
+    w.set(hx, hy, hz, w.T.of(`moving_piston[facing=${side},type=${type}]`), MOVED);
+    w.mover(hx, hy, hz, { moved: w.T.of(`piston_head[facing=${side},type=${type}]`), dir: facing, extending: true, source: true });
+  }
+  const empty = [...left.values()].sort((a, b) => bucket(a[0]) - bucket(b[0]) || a[2] - b[2]);
+  for (const [p] of empty) w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE | MOVED);
+  for (const [p, s] of empty) {
+    if (s.kind.farShapes) s.kind.farShapes(w, s, p[0], p[1], p[2], SHOWS, DEPTH);
+    for (const d of SHAPES) w.fit(OPP[d], p[0] + DX[d], p[1] + DY[d], p[2] + DZ[d], p[0], p[1], p[2], w.AIR, SHOWS, DEPTH);
+  }
+  let i = 0;
+  for (let j = pop.length - 1; j >= 0; j--) {
+    const s = was[i++], p = pop[j];
+    if (s.kind.gone) s.kind.gone(w, s, p[0], p[1], p[2], false);
+    if (s.kind.farShapes) s.kind.farShapes(w, s, p[0], p[1], p[2], SHOWS, DEPTH);
+    w.tellAround(p[0], p[1], p[2], s.name);
+  }
+  for (let j = push.length - 1; j >= 0; j--) { const p = push[j]; w.tellAround(p[0], p[1], p[2], was[i++].name); }
+  if (extending) w.tellAround(hx, hy, hz, "piston_head");
+  return true;
+}
+// What a moving piston can hold up depends on what it carries and how far that is: a piston drawing back still has its
+// body's sides, a block half-way has only the side it came from, one that has arrived all of its own. The state seen at
+// its place is the moving piston's with those sides.
+function moverSeen(w, s, k) {
+  const f = w.be.get(k);
+  if (!f || !f.mover) return s;
+  const back = f.source && !f.extending && isBase(f.moved), done = f.progress >= 1;
+  let a = null, bitOnly = 0;
+  if (back) a = done ? f.moved : w.T.with(f.moved, "extended", true);
+  else if (done) a = f.source ? w.T.of(`piston_head[facing=${SIDE[f.dir]}]`) : f.moved;
+  else if (f.progress > 0 && !f.source && f.moved.sturdy === 63) bitOnly = bit(f.extending ? OPP[f.dir] : f.dir);
+  const st = a ? a.sturdy : bitOnly, ce = a ? a.center : bitOnly, ri = a ? a.rigid : bitOnly;
+  if (!st && !ce && !ri) return s;
+  const id = st + "," + ce + "," + ri, all = s.seen || (s.seen = new Map());
+  let v = all.get(id);
+  if (!v) all.set(id, v = Object.assign(Object.create(s), { sturdy: st, center: ce, rigid: ri, others: null }));
+  return v;
+}
+// a moving piston's turn among the block entities: half a block a tick, and at the third tick the block it carried
+function moverTick(w, f) {
+  f.lastTicked = w.time; f.progressO = f.progress;
+  if (f.progressO < 1) { f.progress = Math.min(1, f.progress + 0.5); return; }
+  const { x, y, z } = f;
+  w.dropEntity(f);
+  if (w.get(x, y, z).name !== "moving_piston") return;
+  let to = w.fitAll(f.moved, x, y, z);
+  if (to.air) { w.set(x, y, z, f.moved, KNOWN_SHAPE | MOVED); w.breakAt(x, y, z, DEPTH, true); return; }
+  if (to.p.waterlogged === "true") to = w.T.with(to, "waterlogged", false);
+  w.set(x, y, z, to, TELLS | SHOWS | MOVED);
+  w.tell(x, y, z, to.name);
+}
+// stopped short: the block is there at once (a piston's own part just goes)
+function moverEnd(w, f) {
+  if (f.dead || f.progressO >= 1) return;
+  f.progress = f.progressO = 1;
+  const { x, y, z } = f;
+  w.dropEntity(f);
+  if (w.get(x, y, z).name !== "moving_piston") return;
+  const to = f.source ? w.AIR : w.fitAll(f.moved, x, y, z);
+  w.set(x, y, z, to, TELLS | SHOWS);
+  w.tell(x, y, z, to.name);
+}
+function pistonCheck(w, s, x, y, z) {
+  const d = s.dir, on = pistonPowered(w, x, y, z, d);
+  if (on && !s.v.extended) { if (pistonPlan(w, x, y, z, d, true)) w.event(x, y, z, s.name, 0, d); }
+  else if (!on && s.v.extended) {
+    // let go while the block ahead is still on its way out: a sticky piston leaves it there (event 2)
+    const ax = x + 2 * DX[d], ay = y + 2 * DY[d], az = z + 2 * DZ[d], a = w.get(ax, ay, az), f = w.be.get(K(ax, ay, az));
+    const early = a.name === "moving_piston" && a.dir === d && f && f.mover && f.extending && (f.progressO < 0.5 || w.time === f.lastTicked || w.handling);
+    w.event(x, y, z, s.name, early ? 2 : 1, d);
+  }
+}
+const pistonKind = sticky => ({
+  heard(w, s, x, y, z) { pistonCheck(w, s, x, y, z); },
+  placed(w, s, x, y, z, old) { if (old.name !== s.name) pistonCheck(w, s, x, y, z); },
+  event(w, s, x, y, z, type, param) {
+    const d = s.dir, out = w.T.with(s, "extended", true), on = pistonPowered(w, x, y, z, d);
+    if (on && type) { w.set(x, y, z, out, SHOWS); return; }
+    if (!on && !type) return;
+    if (!type) { if (pistonMove(w, sticky, x, y, z, d, true)) w.set(x, y, z, out, TELLS | SHOWS | MOVED); return; }
+    const hx = x + DX[d], hy = y + DY[d], hz = z + DZ[d], h = w.be.get(K(hx, hy, hz));
+    if (h && h.mover) moverEnd(w, h);
+    const moving = w.T.of(`moving_piston[facing=${SIDE[d]},type=${sticky ? "sticky" : "normal"}]`);
+    w.set(x, y, z, moving, KNOWN_SHAPE);
+    w.mover(x, y, z, { moved: w.T.of(`${s.name}[facing=${SIDE[param & 7]}]`), dir: d, extending: false, source: true });
+    w.tellAround(x, y, z, "moving_piston");
+    // its neighbours see it as it stands now, the piston's body still there
+    for (const e of SHAPES) w.fit(OPP[e], x + DX[e], y + DY[e], z + DZ[e], x, y, z, w.get(x, y, z), SHOWS, DEPTH);
+    if (sticky) {
+      const ax = x + 2 * DX[d], ay = y + 2 * DY[d], az = z + 2 * DZ[d], a = w.get(ax, ay, az), f = w.be.get(K(ax, ay, az));
+      if (a.name === "moving_piston" && f && f.mover && f.dir === d && f.extending) { moverEnd(w, f); return; }
+      if (type === 1 && !a.air && pushable(a, OPP[d], false, d) && (!(a.push & 7) || isBase(a))) { pistonMove(w, sticky, x, y, z, d, false); return; }
+    }
+    w.set(hx, hy, hz, w.AIR, TELLS | SHOWS);
+  },
+});
+// a piston's head goes with its piston, and the piston with its head; what the head hears, the piston hears
+const headFits = (s, b) => b.name === (s.p.type === "sticky" ? "sticky_piston" : "piston") && b.v.extended && b.dir === s.dir;
+const headBase = (w, s, x, y, z) => w.get(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir]);
+const headStays = (w, s, x, y, z) => { const b = headBase(w, s, x, y, z); return headFits(s, b) || b.name === "moving_piston" && b.dir === s.dir; };
+const pistonHead = {
+  gone(w, s, x, y, z) { if (headFits(s, headBase(w, s, x, y, z))) w.breakAt(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir], DEPTH, true); },
+  shape(w, s, x, y, z, d) { return d === OPP[s.dir] && !headStays(w, s, x, y, z) ? w.AIR : s; },
+  heard(w, s, x, y, z, by) { if (headStays(w, s, x, y, z)) w.tell(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir], by); },
+};
+
 // ----- blocks a comparator reads by their state alone -----
 // cake stands only on a solid block
 const onSolid = (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !ns.firm ? w.AIR : s;
@@ -1041,6 +1296,7 @@ const KINDS = {
   ...READS,
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
+  piston: pistonKind(false), sticky_piston: pistonKind(true), piston_head: pistonHead,
   hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
 };
 const shulker = store(27);

@@ -11,6 +11,7 @@
 //   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
 //   Dropped items are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty), a comparator's in its output, "=n";
+//   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
 //                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops" per state;
@@ -41,6 +42,7 @@ public class Lab {
   static BlockState[] seen;
   static String[] seenMore;
   static long seed = Long.MIN_VALUE, steps;
+  static boolean escaped;   // a piston pushed something out of the space: the next emptying has to look further
 
   public static void main(String[] args) throws Exception {
     out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, "UTF-8");
@@ -110,6 +112,9 @@ public class Lab {
   static String more(BlockPos p) throws Exception {
     var be = level.getBlockEntity(p);
     if (be instanceof net.minecraft.world.level.block.entity.ComparatorBlockEntity c) return "=" + c.getOutputSignal();
+    // a block a piston is moving: the block it will be, extending or retracting, the piston's own part or a block, and how far (0, 1, 2 halves)
+    if (be instanceof net.minecraft.world.level.block.piston.PistonMovingBlockEntity m)
+      return "~" + BlockStateParser.serialize(m.getMovedState()) + "~" + (m.isExtending() ? "e" : "r") + (m.isSourcePiston() ? "s" : "b") + Math.round(m.getProgress(1f) * 2);
     if (!(be instanceof net.minecraft.world.Container box)) return null;
     StringBuilder b = new StringBuilder("{");
     for (int i = 0; i < box.getContainerSize(); i++) {
@@ -165,9 +170,9 @@ public class Lab {
       case "fill" -> fill(at(a, 1), a[4]);
       case "seed" -> seed = Long.parseLong(a[1]);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
-      case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); }
+      case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); watch(); }
       case "wake" -> cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); });
-      case "use" -> { use(at(a, 1)); noDrops(); }
+      case "use" -> { use(at(a, 1)); noDrops(); watch(); }
       case "all" -> cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
       case "tick" -> {
         int n = Integer.parseInt(a[1]);
@@ -175,7 +180,7 @@ public class Lab {
           if (seed != Long.MIN_VALUE) level.getRandom().setSeed(seed + steps);
           steps++;
           step();
-          noDrops();
+          noDrops(); watch();
           out.println("t " + t + " " + level.getBlockTicks().count());
           cells((p, i) -> {
             BlockState s = level.getBlockState(p); String m = s.isAir() ? null : more(p);
@@ -205,8 +210,24 @@ public class Lab {
     for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b).inflate(8), e -> true)) e.discard();
   }
 
+  // is there a block in the layer n cells outside the space; with clear, they're taken away
+  static boolean layer(int n, boolean clear) {
+    boolean any = false; BlockState air = Blocks.AIR.defaultBlockState();
+    int x0 = box[0] - n, y0 = Math.max(box[1] - n, level.getMinY()), z0 = box[2] - n, x1 = box[3] + n, y1 = Math.min(box[4] + n, level.getMaxY()), z1 = box[5] + n;
+    for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
+      if (x != x0 && x != x1 && z != z0 && z != z1 && y != box[1] - n && y != box[4] + n) { x = x1 - 1; continue; }
+      BlockPos p = new BlockPos(x, y, z);
+      if (level.getBlockState(p).isAir()) continue;
+      any = true;
+      if (clear) level.setBlock(p, air, RAW);
+    }
+    return any;
+  }
+  static void watch() { if (!escaped && layer(1, false)) escaped = true; }
   static void empty() throws Exception {
-    BoundingBox b = new BoundingBox(box[0] - 1, box[1] - 1, box[2] - 1, box[3] + 1, box[4] + 1, box[5] + 1);
+    int far = 1;
+    if (escaped) { for (int quiet = 0; quiet < 14 && far < 64; far++) quiet = layer(far, true) ? 0 : quiet + 1; escaped = false; }
+    BoundingBox b = new BoundingBox(box[0] - far, box[1] - far, box[2] - far, box[3] + far, box[4] + far, box[5] + far);
     BlockState air = Blocks.AIR.defaultBlockState();
     cells((p, i) -> level.setBlock(p, air, RAW));
     level.getBlockTicks().clearArea(b);
@@ -278,7 +299,8 @@ public class Lab {
         for (var d : net.minecraft.core.Direction.values()) for (int k = 0; k < 3; k++) if (s.isFaceSturdy(g, o, d, t[k])) m[k] |= 1 << d.ordinal();
         out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
-          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0) + " " + (s.canBeReplaced() ? 1 : 0) + " " + drops(s));
+          + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0) + " " + (s.canBeReplaced() ? 1 : 0) + " " + drops(s)
+          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)));
       }
     }
     Set<String> listed = new HashSet<>();

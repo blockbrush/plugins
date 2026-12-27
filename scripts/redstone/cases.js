@@ -158,6 +158,65 @@ const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name)
 for (const n of ["dust falls by one a block over 16", "dust T", "dust step cut by a block above", "a 1-torch clock burns out and relights", "repeater locked from the north and let go", "a repeater ring clock", "dust into a block doesn't power dust on the other side"]) {
   moved(n, -137, -54, -251); moved(n, 3, 130, -9);
 }
+// pistons: a lever beside the piston at 1, blocks from 2 on, eastward unless said
+const LV = [0, Y, 0, "lever[face=floor]"], P = (sticky, more = "") => [1, Y, 0, `${sticky ? "sticky_" : ""}piston[facing=east${more}]`];
+add("piston pushes a block", [...floor(5), LV, P(0), [2, Y, 0, "stone"]], onOff(0, Y, 0, 6));
+add("piston with nothing ahead", [...floor(4), LV, P(0)], onOff(0, Y, 0, 6));
+add("piston pushes twelve", [...floor(16), LV, P(0), ...line(2, 12, "stone")], onOff(0, Y, 0, 6));
+add("piston can't push thirteen", [...floor(17), LV, P(0), ...line(2, 13, "stone")], onOff(0, Y, 0, 6));
+add("piston can't push obsidian, a chest or bedrock", [...floor(5, 3), LV, P(0), [2, Y, 0, "obsidian"], [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "piston[facing=east]"], [2, Y, 1, "stone"], [3, Y, 1, "chest"],
+  [0, Y, 2, "lever[face=floor]"], [1, Y, 2, "piston[facing=east]"], [2, Y, 2, "bedrock"]], [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { use: [0, Y, 2] }, { tick: 5 }]);
+add("sticky piston pulls back", [...floor(5), LV, P(1), [2, Y, 0, "stone"]], onOff(0, Y, 0, 6));
+add("sticky piston pulls only one", [...floor(6), LV, P(1), [2, Y, 0, "stone"], [3, Y, 0, "stone"]], onOff(0, Y, 0, 6));
+add("sticky piston lets go on a short pulse", [...floor(5), LV, P(1), [2, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 1 }, { use: [0, Y, 0] }, { tick: 6 }, ...onOff(0, Y, 0, 6)]);
+add("sticky piston: off after two ticks", [...floor(5), LV, P(1), [2, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 2 }, { use: [0, Y, 0] }, { tick: 6 }, ...onOff(0, Y, 0, 6)]);
+add("sticky piston: off after three ticks", [...floor(5), LV, P(1), [2, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 3 }, { use: [0, Y, 0] }, { tick: 6 }]);
+add("piston: on again while it comes back", [...floor(5), LV, P(1), [2, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 5 }, { use: [0, Y, 0] }, { tick: 1 }, { use: [0, Y, 0] }, { tick: 8 }]);
+add("pistons up and down", [...floor(3), [0, Y + 2, 0, "stone"], [0, Y + 3, 0, "lever[face=floor]"], [1, Y + 2, 0, "piston[facing=up]"], [1, Y + 3, 0, "stone"], [2, Y + 2, 0, "sticky_piston[facing=down]"], [2, Y + 1, 0, "stone"]],
+  [{ use: [0, Y + 3, 0] }, { tick: 6 }, { use: [0, Y + 3, 0] }, { tick: 6 }]);
+add("piston pushes north, south and west", [...floor(7, 7), [3, Y, 3, "redstone_block"].slice(0, 3).concat("stone"), [3, Y + 1, 3, "lever[face=floor]"], [3, Y, 2, "piston[facing=north]"], [3, Y, 1, "stone"], [3, Y, 4, "piston[facing=south]"], [3, Y, 5, "stone"],
+  [2, Y, 3, "sticky_piston[facing=west]"], [1, Y, 3, "stone"]], onOff(3, Y + 1, 3, 6));
+add("piston powered through the block above it", [...floor(5), P(0), [2, Y, 0, "stone"], [0, Y + 1, 0, "stone"], [0, Y + 2, 0, "lever[face=floor]"], [1, Y + 2, 0, "redstone_wire"].slice(0, 3).concat("stone")],
+  [{ use: [0, Y + 2, 0] }, { tick: 4 }, { put: [2, Y + 1, 0, "stone"] }, { tick: 4 }, { use: [0, Y + 2, 0] }, { tick: 4 }, { put: [2, Y + 1, 0, "air"] }, { tick: 5 }]);
+add("piston waits to be told (a lever two above)", [...floor(4), P(0), [2, Y, 0, "stone"], [1, Y + 2, 0, "redstone_block"]], [{ tick: 3 }, { put: [0, Y, 0, "stone"] }, { tick: 5 }, { put: [1, Y + 2, 0, "air"] }, { tick: 3 }, { put: [0, Y, 0, "air"] }, { tick: 5 }]);
+add("piston breaks a torch, a lever, dust and a door ahead", [...floor(5, 4), LV, P(0), [2, Y, 0, "redstone_torch"], [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "piston[facing=east]"], [2, Y, 1, "stone"], [3, Y, 1, "redstone_wire"],
+  [0, Y, 2, "lever[face=floor]"], [1, Y, 2, "piston[facing=east]"], [2, Y, 2, "oak_door[half=lower]"], [2, Y + 1, 2, "oak_door[half=upper]"], [0, Y, 3, "lever[face=floor]"], [1, Y, 3, "piston[facing=east]"], [2, Y, 3, "stone"], [3, Y, 3, "lever[face=floor]"]],
+  [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { use: [0, Y, 2] }, { use: [0, Y, 3] }, { tick: 6 }]);
+add("what stands on a pushed block falls off", [...floor(6), LV, P(0), [2, Y, 0, "stone"], [2, Y + 1, 0, "redstone_wire"], [3, Y, 0, "stone"], [3, Y + 1, 0, "redstone_torch"], [4, Y, 0, "air"], [3, Y, 1, "stone"].slice(0, 3).concat("air")], onOff(0, Y, 0, 6));
+add("a torch on the side of a pushed block", [...floor(5, 2), LV, P(0), [2, Y, 0, "stone"], [2, Y, 1, "redstone_wall_torch[facing=south]"], [3, Y, 1, "redstone_lamp"]], onOff(0, Y, 0, 6));
+add("glazed terracotta is pushed, not pulled, and doesn't stick", [...floor(6, 2), LV, P(1), [2, Y, 0, "white_glazed_terracotta"], [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y + 1, 1, "white_glazed_terracotta"]],
+  [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 6 }, { use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 6 }]);
+add("slime takes its neighbours along", [...floor(6, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y, 0, "stone"], [2, Y, 2, "stone"], [2, Y + 1, 1, "stone"], [3, Y, 1, "stone"]], onOff(0, Y, 1, 6));
+add("slime and honey don't stick to each other", [...floor(6, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y, 0, "honey_block"], [2, Y - 0, 2, "slime_block"], [2, Y + 1, 0, "stone"], [2, Y + 1, 2, "stone"]], onOff(0, Y, 1, 6));
+add("slime: too many to move", [...floor(8, 5), [0, Y, 2, "lever[face=floor]"], [1, Y, 2, "sticky_piston[facing=east]"], ...[0, 1, 2, 3, 4].flatMap(z => [[2, Y, z, "slime_block"], [3, Y, z, "stone"], [4, Y, z, "stone"]])], onOff(0, Y, 2, 6));
+add("slime held by obsidian", [...floor(6, 2), LV, P(1), [2, Y, 0, "slime_block"], [2, Y, 1, "slime_block"], [3, Y, 1, "obsidian"]], onOff(0, Y, 0, 6));
+add("a row of slime pulled back", [...floor(8), LV, P(1), ...line(2, 3, "slime_block"), [5, Y, 0, "stone"], [3, Y + 1, 0, "stone"]], onOff(0, Y, 0, 6));
+add("slime block pushed sideways drags a line", [...floor(6, 4), [2, Y, 0, "lever[face=floor]"], [2, Y, 1, "piston[facing=south]"], [2, Y, 2, "stone"], [3, Y, 2, "slime_block"], [4, Y, 2, "stone"], [3, Y + 1, 2, "slime_block"], [4, Y + 1, 2, "stone"]], onOff(2, Y, 0, 6));
+add("a piston pushes a piston, not an extended one", [...floor(7, 2), LV, P(0), [2, Y, 0, "piston[facing=east]"], [3, Y, 0, "stone"], [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "piston[facing=east]"], [2, Y, 1, "piston[facing=up,extended=true]"], [2, Y + 1, 1, "piston_head[facing=up]"]],
+  [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 8 }, { use: [0, Y, 0] }, { tick: 6 }]);
+add("double piston extender, by hand", [...floor(7), LV, P(1), [2, Y, 0, "sticky_piston[facing=east]"], [3, Y, 0, "stone"]],
+  [{ use: [0, Y, 0] }, { tick: 4 }, { put: [3, Y + 1, 0, "redstone_block"] }, { tick: 5 }, { put: [3, Y + 1, 0, "air"] }, { tick: 5 }, { use: [0, Y, 0] }, { tick: 6 }]);
+add("a pushed redstone block powers as it lands", [...floor(6, 2), LV, P(1), [2, Y, 0, "redstone_block"], [3, Y, 1, "redstone_lamp"], [2, Y, 1, "redstone_wire"], [4, Y, 1, "redstone_wire"]], onOff(0, Y, 0, 6));
+add("a pushed observer sees its move", [...floor(6, 2), LV, P(1), [2, Y, 0, "observer[facing=up]"], [3, Y - 0, 1, "redstone_lamp"], [2, Y, 1, "redstone_lamp"]], onOff(0, Y, 0, 8));
+add("an observer watching a piston", [...floor(5, 2), LV, P(0), [2, Y, 1, "observer[facing=north]"], [2, Y, 0, "air"], [1, Y, 1, "observer[facing=north]"], [3, Y, 1, "observer[facing=north]"], [3, Y, 0, "stone"].slice(0, 3).concat("air")], onOff(0, Y, 0, 8));
+add("piston clock: two sticky pistons and a redstone block", [...floor(6, 2), [1, Y, 0, "sticky_piston[facing=east]"], [4, Y, 0, "sticky_piston[facing=west]"], [2, Y, 0, "redstone_block"], [1, Y, 1, "redstone_wire"], [2, Y, 1, "redstone_wire"], [3, Y, 1, "redstone_wire"], [4, Y, 1, "redstone_wire"]],
+  [{ put: [2, Y, 1, "redstone_wire"] }, { tick: 30 }], "wake");
+add("flying machine: observers and slime", [...floor(12), [2, Y + 1, 0, "observer[facing=west]"], [3, Y + 1, 0, "sticky_piston[facing=east]"], [4, Y + 1, 0, "slime_block"], [5, Y + 1, 0, "slime_block"], [6, Y + 1, 0, "piston[facing=west]"], [7, Y + 1, 0, "observer[facing=east]"]],
+  [{ put: [1, Y + 1, 0, "stone"] }, { tick: 40 }]);
+add("a repeater's one tick pulse on a sticky piston", [...floor(7), [0, Y, 0, "stone_button[face=floor]"], [1, Y, 0, "redstone_wire"], [2, Y, 0, "observer[facing=west]"], [3, Y, 0, "sticky_piston[facing=east]"], [4, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 12 }, { tick: 30 }]);
+add("head or base taken away", [...floor(6, 2), LV, P(0), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"]],
+  [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 5 }, { put: [2, Y, 0, "air"] }, { put: [1, Y, 1, "air"] }, { tick: 3 }]);
+add("a block put in a moving piston's way", [...floor(6), LV, P(1), [2, Y, 0, "stone"]], [{ use: [0, Y, 0] }, { tick: 1 }, { put: [3, Y, 0, "glass"] }, { tick: 1 }, { put: [2, Y, 0, "air"] }, { tick: 5 }, { use: [0, Y, 0] }, { tick: 5 }]);
+add("piston pushes a lit lamp, a target and a note block", [...floor(8, 3), LV, P(1), [2, Y, 0, "redstone_lamp[lit=true]"], [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "note_block"], [3, Y, 1, "target"], [0, Y, 2, "lever[face=floor]"], [1, Y, 2, "sticky_piston[facing=east]"], [2, Y, 2, "oak_trapdoor[open=true]"], [3, Y, 2, "oak_fence_gate[facing=north]"]],
+  [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { use: [0, Y, 2] }, { tick: 6 }, { use: [0, Y, 0] }, { use: [0, Y, 1] }, { use: [0, Y, 2] }, { tick: 6 }]);
+add("dust on a piston, a repeater into one, a comparator beside a moved block", [...floor(8, 3), [0, Y, 0, "lever[face=floor]"], [1, Y, 0, "repeater[facing=west]"], [2, Y, 0, "sticky_piston[facing=east]"], [3, Y, 0, "redstone_block"], [4, Y, 1, "comparator[facing=north]"], [4, Y, 2, "redstone_lamp"], [2, Y + 1, 0, "redstone_wire"]],
+  onOff(0, Y, 0, 8));
+// what leans on a piston's back stays while it goes out and comes in; what leans on its side falls off, and that can switch it off again
+add("a torch on the back of a piston", [[-1, Y, 0, "redstone_wall_torch[facing=west]"], [0, Y, 0, "piston[facing=east]"], [1, Y + 1, 0, "lever[face=floor,facing=north]"]],
+  [{ use: [1, Y + 1, 0] }, { tick: 6 }, { use: [1, Y + 1, 0] }, { tick: 6 }]);
+add("a lever on the side of a piston pointing down, dust on its back", [[0, Y, -1, "lever"], [0, Y, 0, "sticky_piston[facing=down]"], [0, Y + 1, 0, "redstone_wire"]],
+  [{ use: [0, Y, -1] }, { tick: 8 }]);
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?
