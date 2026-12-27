@@ -900,6 +900,8 @@ const gate = {
     const o = OPP[d];
     return w.T.with(s, "in_wall", ns.wall || w.get(x + DX[o], y + DY[o], z + DZ[o]).wall);
   },
+  // used from the side it faces, so it keeps its facing (the lab's player stands there)
+  use(w, s, x, y, z) { w.set(x, y, z, w.T.with(s, "open", !s.v.open), SHOWS | 8); },
 };
 
 // ----- note blocks -----

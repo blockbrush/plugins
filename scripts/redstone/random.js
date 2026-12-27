@@ -32,6 +32,7 @@ const KINDS = [
   { name: "trapdoor", w: 1, later: true, state: r => `${r.pick(["oak_trapdoor", "iron_trapdoor"])}[facing=${r.pick(H4)},half=${r.pick(["top", "bottom"])}]` },
   { name: "note_block", w: 1, later: true, state: () => "note_block" },
   { name: "target", w: 1, later: true, state: () => "target" },
+  { name: "fence_gate", w: 1, later: true, state: r => `${r.pick(["oak_fence_gate", "spruce_fence_gate"])}[facing=${r.pick(H4)}${r.p(0.3) ? ",open=true" : ""}]` },
   { name: "chest", w: 2, items: true, state: r => `${r.p(0.75) ? "chest" : "trapped_chest"}[facing=${r.pick(H4)}]` },
   { name: "barrel", w: 2, items: true, state: r => `barrel[facing=${r.pick([...H4, "up", "down"])}]` },
   { name: "shulker_box", w: 1, items: true, state: r => r.pick(["shulker_box", "red_shulker_box"]) },
@@ -55,7 +56,7 @@ function face(r, name) {
   const f = r.pick(["floor", "floor", "wall", "wall", "ceiling"]);
   return `${name}[face=${f},facing=${r.pick(H4)}]`;
 }
-const USABLE = /^(lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block)\b/;
+const USABLE = /^(lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b/;
 
 function rng(seed) {
   const f = mulberry32(seed * 2654435761 >>> 0);
