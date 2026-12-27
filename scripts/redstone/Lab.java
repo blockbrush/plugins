@@ -5,7 +5,9 @@
 //   put x y z state         puts it there as /setblock does: its neighbours notice
 //   wake                    every block in the box tells its neighbours once, from the bottom up, north to south, west to east
 //   use x y z [how]         a right-click on a lever, button, repeater, comparator, door, trapdoor, fence gate or note block;
-//                           with how, on what has several uses: "north" turns the item in the frame facing north, "north:stone" puts one in
+//                           with how, on what has several uses: "north" turns the item in the frame facing north, "north:stone" puts one in;
+//                           a lectern: the page to turn to (the next, without), "take", or a book to put in and its pages, "written_book:15";
+//                           a jukebox: the disc to put in (without: takes it out)
 //   tick n                  n game ticks, each answered by "t <i> <block ticks waiting>" and "c x y z state" for what changed
 //   all                     "c x y z state" for every block that isn't air
 //   frame x y z state items an item frame hung there, "item_frame[facing=north,rotation=3]" (or glow_item_frame), with "0:stone:1" or "-" in it;
@@ -13,12 +15,14 @@
 //   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing
 //   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
 //   Dropped items are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
-//   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty), a comparator's in its output, "=n";
+//   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
+//   a lectern's "{page:written_book:pages}", which is how it's filled too), a comparator's in its output, "=n";
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
 //                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops push shape" per state;
-//                           then "i name n" for every item, n how many one slot holds
+//                           then "i name n" for every item, n how many one slot holds, and "x is name what" for the kinds of items and blocks
+//                           containers go by, "x songs name signal,ticks", "x compost name chance"
 import com.mojang.brigadier.StringReader;
 import java.io.*;
 import java.lang.reflect.*;
@@ -31,6 +35,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.block.entity.*;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -121,6 +126,7 @@ public class Lab {
     // a block a piston is moving: the block it will be, extending or retracting, the piston's own part or a block, and how far (0, 1, 2 halves)
     if (be instanceof net.minecraft.world.level.block.piston.PistonMovingBlockEntity m)
       return "~" + BlockStateParser.serialize(m.getMovedState()) + "~" + (m.isExtending() ? "e" : "r") + (m.isSourcePiston() ? "s" : "b") + Math.round(m.getProgress(1f) * 2);
+    if (be instanceof LecternBlockEntity l) return "{" + (l.getBook().isEmpty() ? "" : l.getPage() + ":" + BuiltInRegistries.ITEM.getKey(l.getBook().getItem()).getPath() + ":" + pages(l)) + "}";
     if (!(be instanceof net.minecraft.world.Container box)) return null;
     StringBuilder b = new StringBuilder("{");
     for (int i = 0; i < box.getContainerSize(); i++) {
@@ -129,7 +135,25 @@ public class Lab {
       if (b.length() > 1) b.append(',');
       b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(':').append(it.getCount());
     }
-    return b.append('}').toString();
+    b.append('}');
+    if (be instanceof JukeboxBlockEntity j && j.getSongPlayer().isPlaying()) b.append('*');
+    return b.toString();
+  }
+  static Object field(Object o, String name) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(o); }
+  static void field(Object o, String name, Object v) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); f.set(o, v); }
+  static int pages(LecternBlockEntity l) throws Exception { return (Integer) field(l, "pageCount"); }
+  static net.minecraft.world.item.ItemStack book(String id, int pages) {
+    var it = stack(id, 1);
+    if (id.equals("written_book")) {
+      var l = new ArrayList<net.minecraft.server.network.Filterable<net.minecraft.network.chat.Component>>();
+      for (int i = 0; i < pages; i++) l.add(net.minecraft.server.network.Filterable.passThrough(net.minecraft.network.chat.Component.literal("p")));
+      it.set(net.minecraft.core.component.DataComponents.WRITTEN_BOOK_CONTENT, new net.minecraft.world.item.component.WrittenBookContent(net.minecraft.server.network.Filterable.passThrough("t"), "a", 0, l, true));
+    } else if (id.equals("writable_book")) {
+      var l = new ArrayList<net.minecraft.server.network.Filterable<String>>();
+      for (int i = 0; i < pages; i++) l.add(net.minecraft.server.network.Filterable.passThrough("p"));
+      it.set(net.minecraft.core.component.DataComponents.WRITABLE_BOOK_CONTENT, new net.minecraft.world.item.component.WritableBookContent(l));
+    }
+    return it;
   }
   // item frames are entities; they're told apart by where they hang and which way they face
   static List<ItemFrame> frames(BoundingBox b) { return level.getEntitiesOfClass(ItemFrame.class, AABB.of(b), e -> true); }
@@ -180,6 +204,13 @@ public class Lab {
   }
   static void fill(BlockPos p, String what) throws Exception {
     var be = level.getBlockEntity(p);
+    if (be instanceof LecternBlockEntity l) {
+      String[] a = what.equals("-") ? null : what.split(":");
+      field(l, "book", a == null ? net.minecraft.world.item.ItemStack.EMPTY : book(a[1], Integer.parseInt(a[2])));
+      field(l, "pageCount", a == null ? 0 : Integer.parseInt(a[2])); field(l, "page", a == null ? 0 : Integer.parseInt(a[0]));
+      return;
+    }
+    if (be instanceof JukeboxBlockEntity j) { field(j, "item", what.equals("-") ? net.minecraft.world.item.ItemStack.EMPTY : stack(what.split(":")[1], 1)); return; }
     if (!(be instanceof net.minecraft.world.Container)) throw new IllegalArgumentException("no container at " + p.toShortString());
     List<net.minecraft.world.item.ItemStack> items = items(be);
     for (int i = 0; i < items.size(); i++) items.set(i, net.minecraft.world.item.ItemStack.EMPTY);
@@ -326,6 +357,18 @@ public class Lab {
       Method m = NoteBlock.class.getDeclaredMethod("playNote", net.minecraft.world.entity.Entity.class, BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class);
       m.setAccessible(true); m.invoke(b, null, s, level, p);
     }
+    else if (b instanceof LecternBlock) {
+      var l = (LecternBlockEntity) level.getBlockEntity(p); boolean has = s.getValue(LecternBlock.HAS_BOOK);
+      if (how != null && how.contains(":")) { String[] a = how.split(":"); if (!has) LecternBlock.tryPlaceBook(null, level, p, s, book(a[0], Integer.parseInt(a[1]))); }
+      else if (!has) return;
+      else if ("take".equals(how)) { var c = (net.minecraft.world.Container) field(l, "bookAccess"); c.removeItemNoUpdate(0); c.setChanged(); }
+      else ((net.minecraft.world.inventory.ContainerData) field(l, "dataAccess")).set(0, how == null ? l.getPage() + 1 : Integer.parseInt(how));
+    }
+    else if (b instanceof JukeboxBlock) {
+      var j = (JukeboxBlockEntity) level.getBlockEntity(p);
+      if (how == null) { if (s.getValue(JukeboxBlock.HAS_RECORD)) j.popOutTheItem(); }
+      else if (!s.getValue(JukeboxBlock.HAS_RECORD)) { var it = stack(how, 1); if (net.minecraft.world.item.JukeboxSong.fromStack(it).isPresent()) j.setTheItem(it); }
+    }
     else throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
   }
 
@@ -373,6 +416,11 @@ public class Lab {
           + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)) + " " + shape(s));
       }
     }
+    for (Block b : BuiltInRegistries.BLOCK) {
+      String name = BuiltInRegistries.BLOCK.getKey(b).getPath(); BlockState s = b.defaultBlockState();
+      if (s.is(net.minecraft.tags.BlockTags.JUKEBOX_CONTAINERS)) out.println("x is " + name + " jukebox_containers");
+      if (s.is(net.minecraft.tags.BlockTags.WOODEN_SHELVES)) out.println("x is " + name + " wooden_shelves");
+    }
     shapes.forEach((k, i) -> out.println("h " + i + " " + k));
     Set<String> listed = new HashSet<>();
     for (var item : BuiltInRegistries.ITEM) {
@@ -387,6 +435,19 @@ public class Lab {
         for (var d : h.value()) t.append(t.length() > 0 ? "," : "").append(BuiltInRegistries.DISPENSE_BEHAVIOR_TYPE.getKey(d.codec()).getPath());
         out.println("l " + b + " " + t);
       }
+      String name = BuiltInRegistries.ITEM.getKey(item).getPath();
+      var song = net.minecraft.world.item.JukeboxSong.fromStack(st);
+      if (song.isPresent()) out.println("x songs " + name + " " + song.get().value().comparatorOutput() + "," + song.get().value().lengthInTicks());
+      var rot = st.get(net.minecraft.core.component.DataComponents.COMPOSTABLE);
+      if (rot != null) out.println("x compost " + name + " " + (rot.layers() instanceof net.minecraft.world.level.storage.loot.providers.number.ints.ResolvableInt.Reference f ? f.key().identifier().getPath().replaceAll(".*/", "") : "?"));
+      if (st.has(net.minecraft.core.component.DataComponents.COOKING_FUEL)) out.println("x is " + name + " cooking_fuel");
+      if (st.has(net.minecraft.core.component.DataComponents.BREWING_FUEL)) out.println("x is " + name + " brewing_fuel");
+      var recipes = level.recipeAccess();
+      if (recipes.propertySet(net.minecraft.world.item.crafting.RecipePropertySet.BREWING_REAGENTS).test(st)) out.println("x is " + name + " brewing_reagents");
+      if (net.minecraft.world.item.crafting.PotionIngredient.isPotionInput(st, recipes)) out.println("x is " + name + " potion_inputs");
+      if (st.is(net.minecraft.tags.ItemTags.LECTERN_BOOKS)) out.println("x is " + name + " lectern_books");
+      if (st.is(net.minecraft.tags.ItemTags.BOOKSHELF_BOOKS)) out.println("x is " + name + " bookshelf_books");
+      if (st.is(net.minecraft.tags.ItemTags.FURNACE_FUEL_BOTTOM_TAKEABLE)) out.println("x is " + name + " furnace_fuel_bottom_takeable");
     }
   }
 }

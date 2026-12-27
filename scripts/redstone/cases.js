@@ -250,6 +250,31 @@ add("a piston's head, a moved slab and end rod past frames", [...floor(9, 8, -1)
   [2, Y, 6, "stone"], FR(3, Y, 6, "west"), [4, Y, 6, "slime_block"], FR(3, Y, 6, "up"), FR(5, Y, 6, "up"), FR(5, Y, 6, "west"), [6, Y, 6, "stone"]],
   [{ use: [0, Y, 0] }, { use: [0, Y, 2] }, { use: [0, Y, 4] }, { use: [0, Y, 6] }, { tick: 2 }, { tick: 110 }]);
 
+// lecterns: what a page reads, and the pulse on turning one
+const LEC = (x, y, z, page, pages, id = "written_book") => [x, y, z, "lectern[has_book=true]", [[page, id, pages]]];
+const T = n => ({ tick: n });
+add("a lectern read page by page", [...floor(5), LEC(0, Y, 0, 0, 5), ...reader(1), [0, Y, 1, "redstone_lamp"]], [T(3), ...Array.from({ length: 6 }, () => [{ use: [0, Y, 0] }, T(5)]).flat(), { use: [0, Y, 0, "1"] }, T(5), { use: [0, Y, 0, "1"] }, T(3)]);
+add("lecterns with one page, thirty, a book and quill, no book", [...floor(5, 7), LEC(0, Y, 0, 0, 1), ...reader(1), LEC(0, Y, 2, 13, 30), ...reader(1, 2), LEC(0, Y, 4, 2, 7, "writable_book"), ...reader(1, 4), [0, Y, 6, "lectern"], ...reader(1, 6)],
+  [T(3), { use: [0, Y, 0] }, { use: [0, Y, 2] }, { use: [0, Y, 4, "3"] }, { use: [0, Y, 6] }, T(1), { use: [0, Y, 2] }, { use: [0, Y, 4, "6"] }, T(6)]);
+add("a book put in a lectern and taken out, through a block too", [...floor(6), [0, Y, 0, "lectern"], [1, Y, 0, "stone"], ...reader(2)],
+  [{ use: [0, Y, 0, "written_book:15"] }, T(4), { use: [0, Y, 0, "7"] }, T(1), { use: [0, Y, 0, "take"] }, T(5), { use: [0, Y, 0, "writable_book:3"] }, T(4), { use: [0, Y, 0, "written_book:3"] }, T(4)]);
+add("a lectern's pulse goes through the block under it, and ends when the lectern goes", [...floor(3), [0, Y, 0, "stone"], LEC(0, Y + 1, 0, 0, 9), [1, Y, 0, "redstone_wire"], [2, Y, 0, "redstone_lamp"], [1, Y + 1, 0, "stone"], [2, Y + 1, 0, "redstone_wall_torch[facing=east]"]],
+  [{ use: [0, Y + 1, 0] }, T(6), { use: [0, Y + 1, 0] }, T(1), { put: [0, Y + 1, 0, "air"] }, T(8)]);
+add("an observer on a lectern, and a page turned twice in a pulse", [...floor(4), LEC(0, Y, 0, 0, 20), [1, Y, 0, "observer[facing=west]"], [2, Y, 0, EW], [3, Y, 0, "redstone_lamp"]], [{ use: [0, Y, 0] }, T(1), { use: [0, Y, 0] }, T(10)]);
+// jukeboxes
+const D13 = "music_disc_13", BOX = "music_disc_creator_music_box";
+add("a jukebox played and stopped by hand", [...floor(6, 3), [0, Y, 0, "jukebox"], ...reader(1), [0, Y, 1, "redstone_wire"], [1, Y, 1, "redstone_lamp"], [0, Y + 1, 0, "redstone_lamp"]],
+  [{ use: [0, Y, 0, D13] }, T(5), { use: [0, Y, 0, BOX] }, T(2), { use: [0, Y, 0] }, T(6), { use: [0, Y, 0, "stone"] }, { use: [0, Y, 0, "music_disc_pigstep"] }, T(4), { put: [0, Y, 0, "air"] }, T(5)]);
+add("a song that ends: the power goes, the comparator stays", [...floor(5, 2), [0, Y, 0, "jukebox"], ...reader(1), [0, Y, 1, "redstone_lamp"]], [{ use: [0, Y, 0, BOX] }, T(1490), T(20)]);
+add("hoppers put discs in a jukebox and take them out", [...floor(4, 2), [0, Y + 2, 0, "hopper", [[0, "stone", 2], [2, D13, 1], [3, "music_disc_cat", 1]]], [0, Y + 1, 0, "jukebox"], [0, Y, 0, "hopper[facing=east]"], [1, Y, 0, "chest"], [1, Y + 1, 0, "comparator[facing=west]"], [2, Y, 0, "stone"], [2, Y + 1, 0, "redstone_wire"]],
+  [T(60)]);
+add("a jukebox over a hopper locked while it plays", [...floor(3, 3), [0, Y + 1, 0, "jukebox"], [0, Y, 0, "hopper"], [1, Y + 1, 0, "redstone_wire"], [1, Y, 0, "stone"], [0, Y + 1, 1, "stone"]], [{ use: [0, Y + 1, 0, BOX] }, T(12), { use: [0, Y + 1, 0] }, T(12)]);
+add("a jukebox under a chest goes through its discs", [...floor(4, 2), [0, Y + 1, 0, "chest", [[2, D13, 1], [5, "stone", 3], [9, BOX, 1], [20, "music_disc_cat", 1]]], [0, Y, 0, "jukebox"], ...reader(1), [0, Y, 1, "stone"]],
+  [T(4), { put: [0, Y, 1, "air"] }, T(4), { use: [0, Y, 0] }, T(6), { use: [0, Y, 0] }, T(6), { use: [0, Y, 0] }, T(1500), { put: [0, Y + 1, 0, "air"] }, T(4)]);
+add("a jukebox under a chest with one disc, or none, under a double chest, a barrel", [...floor(9, 3), [0, Y + 1, 0, "chest", [[0, BOX, 1]]], [0, Y, 0, "jukebox[playlist_mode=true]"], [2, Y + 1, 0, "trapped_chest"], [2, Y, 0, "jukebox"],
+  [4, Y + 1, 0, "chest[type=left]", [[0, D13, 1]]], [5, Y + 1, 0, "chest[type=right]"], [4, Y, 0, "jukebox"], [6, Y + 1, 2, "barrel", [[0, D13, 1]]], [6, Y, 2, "jukebox"]],
+  [T(3), { use: [2, Y, 0, BOX] }, { use: [4, Y, 0, BOX] }, { use: [6, Y, 2, BOX] }, T(1500), { put: [5, Y + 1, 0, "air"] }, T(5), T(1490)], "wake");
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?

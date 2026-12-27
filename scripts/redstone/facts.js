@@ -6,6 +6,7 @@
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
+//     items: { songs: { disc: [signal, ticks] }, compost: { item: which chance }, lectern_books: [items...], jukebox_containers: [blocks...]... }
 //     shapes: [[[x0, y0, z0, x1, y1, z1]...]...] }  every different set of boxes, in sixteenths of a block
 //   p   { prop: [values...] }: the block's properties, names alphabetical, values in the game's order; left out when it has none
 //   d   [values...]: the default state's value of each property, in p's order
@@ -80,7 +81,11 @@ function stack(item) {
   if (!Object.prototype.hasOwnProperty.call(s, n)) throw new Error(`unknown item "${item}"`);
   return s[n];
 }
+// is an item or block one of a kind ("bookshelf_books", "cooking_fuel"...); a disc's song, [signal, ticks]; an item's composting chance
+let sets = null;
+function is(what, name) { const d = data(); if (!sets || sets.d !== d) sets = { d, by: {} }; return (sets.by[what] || (sets.by[what] = new Set(d.items[what] || []))).has(name); }
+const song = item => data().items.songs[item] || null, compost = item => data().items.compost[item] || null;
 // the boxes of a shape by its number, in blocks
 let boxes = null;
 function shape(i) { const d = data(); if (!boxes || boxes.d !== d) { boxes = d.shapes.map(l => l.map(b => b.map(v => v / 16))); boxes.d = d; } return boxes[i]; }
-module.exports = { use, shape, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };
+module.exports = { use, shape, is, song, compost, parse, str, canon, facts, props, defaults, names, stack, dispense, has: n => !!data().blocks[n] };

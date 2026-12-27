@@ -49,6 +49,8 @@ const KINDS = [
   { name: "slime_block", w: 2, pistons: true, state: () => "slime_block" },
   { name: "honey_block", w: 1, pistons: true, state: () => "honey_block" },
   { name: "item_frame", w: 0, things: true, state: r => `${r.p(0.8) ? "" : "glow_"}item_frame[facing=${r.pick(r.p(0.8) ? H4 : H6)},rotation=${r.int(0, 7)}]` },
+  { name: "lectern", w: 2, things: true, state: r => `lectern[facing=${r.pick(H4)},has_book=${r.p(0.85)}]` },
+  { name: "jukebox", w: 2, things: true, state: () => "jukebox" },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 // blocks a comparator reads by their state; a composter at 7 becomes 8 a second later, a cake falls without a solid block under it
@@ -66,6 +68,7 @@ const ITEMS = ["cobblestone", "cobblestone", "iron_ingot", "iron_ingot", "redsto
 // what a dispenser is given: things it throws, and things it uses on a block in front; nothing that makes an entity or fire
 const D_ITEMS = ["cobblestone", "redstone", "stick", "glowstone", "glass_bottle", "honeycomb", "red_shulker_box", "shulker_box"];
 function stuff(r, s, items = /^dispenser/.test(s) ? D_ITEMS : ITEMS) {
+  const own = HOLDS[F.parse(s).name]; if (own) return own(r, s);
   const n = slotsOf(s), used = new Set(), out = [];
   for (let i = r.int(1, Math.min(n, r.p(0.3) ? n : 4)); i--;) {
     const slot = r.int(0, n - 1); if (used.has(slot)) continue; used.add(slot);
@@ -78,7 +81,18 @@ function face(r, name) {
   const f = r.pick(["floor", "floor", "wall", "wall", "ceiling"]);
   return `${name}[face=${f},facing=${r.pick(H4)}]`;
 }
-const USABLE = /^(lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b/;
+const DISCS = ["music_disc_13", "music_disc_cat", "music_disc_creator_music_box", "music_disc_otherside", "music_disc_pigstep", "stone"];
+const BOOKS = r => [r.p(0.8) ? "written_book" : "writable_book", r.pick([1, 2, 5, 15, 16, 40])];
+// what's in a block that isn't a plain container, and how one with several uses is used (undefined: a plain click)
+const HOLDS = {
+  lectern: (r, s) => { if (!/has_book=true/.test(s)) return null; const [id, n] = BOOKS(r); return [[r.int(0, n - 1), id, n]]; },
+  jukebox: r => r.p(0.3) ? [[0, r.pick(DISCS), 1]] : null,
+};
+const HOW = {
+  lectern: r => r.pick([undefined, undefined, undefined, String(r.int(0, 20)), "take", BOOKS(r).join(":")]),
+  jukebox: r => r.pick([undefined, r.pick(DISCS)]),
+};
+const USABLE = /^(lectern|jukebox|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b/;
 
 function rng(seed) {
   const f = mulberry32(seed * 2654435761 >>> 0);
@@ -167,6 +181,11 @@ function circuit(seed, opts = {}) {
     () => { const d = r.pick(H4), p = spot(), q = step(p, d); hang(p, OPP[d]); set(...q, r.p(0.8) ? "stone" : solid());                                   // a comparator reading a frame through its block
       onTop(...step(q, d), `comparator[facing=${OPP[d]}]`); onTop(...step(q, d, 2), "redstone_wire"); if (r.p(0.2)) set(...p, r.pick(["redstone_wire", "stone_slab", "glass"])); };
     motifs.push(m, m, m); }
+  const readBy = s => () => { const d = r.pick(H4), p = spot(), q = step(p, d); set(...p, s(r)); want.push(p);                                            // one read by a comparator, now and then through a block
+    const c = r.p(0.3) && set(...q, solid()) ? step(q, d) : q; onTop(...c, `comparator[facing=${OPP[d]}]`); onTop(...step(c, d), "redstone_wire"); return p; };
+  if (has("lectern")) { const m = readBy(KINDS.find(k => k.name === "lectern").state); motifs.push(m, () => { const p = m(); under(...p); const d = r.pick(H4); onTop(...step([p[0], p[1] - 1, p[2]], d), "redstone_wire"); }); }
+  if (has("jukebox")) { const m = readBy(() => "jukebox"); motifs.push(m,
+    () => { const p = m(); set(p[0], p[1] + 1, p[2], r.pick(["chest", "chest", "trapped_chest", "hopper[facing=down]", "barrel"])); if (r.p(0.4)) set(p[0], p[1] - 1, p[2], `hopper[facing=${r.pick([...H4, "down"])}]`); }); }
   // pistons: with blocks ahead and something to power them, a clock, slime, an observer between two, power from above
   if (has("piston")) {
     const go = (p, d, n = 1) => [p[0] + DIRS6[d][0] * n, p[1] + DIRS6[d][1] * n, p[2] + DIRS6[d][2] * n];
@@ -255,7 +274,7 @@ function circuit(seed, opts = {}) {
   const holds = c => needs(c[3], c[0], c[1], c[2]).length === 0 && !/_door/.test(c[3]);
   cells.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);
   if (mode === "put") { const a = cells.filter(holds), b = cells.filter(c => !holds(c)); shuffle(r, b); cells = [...a, ...b.sort((p, q) => /_door/.test(p[3]) && /_door/.test(q[3]) ? p[1] - q[1] : 0)]; }
-  const blocks = cells.map(c => { const b = [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]; const k = key(c[0], c[1], c[2]); if (given.has(k) && g.get(k) === c[3]) b.push(given.get(k)); else if (slotsOf(c[3]) && r.p(0.7)) b.push(stuff(r, c[3])); return b; });
+  const blocks = cells.map(c => { const b = [c[0] + ox, c[1] + oy, c[2] + oz, c[3]]; const k = key(c[0], c[1], c[2]); if (given.has(k) && g.get(k) === c[3]) b.push(given.get(k)); else if (HOLDS[F.parse(c[3]).name] || slotsOf(c[3]) && r.p(0.7)) { const h = stuff(r, c[3], has("jukebox") && !/^dispenser/.test(c[3]) && r.p(0.4) ? [...DISCS, ...ITEMS] : undefined); if (h) b.push(h); } return b; });
   for (const f of frames) blocks.push([f[0] + ox, f[1] + oy, f[2] + oz, f[3], f[4]]);
   // what is done to it
   const steps = [], long = r.p(0.08), hung = has("item_frame") ? frames.filter(f => settledFrame(get, f)) : []; let total = 0;
@@ -265,7 +284,7 @@ function circuit(seed, opts = {}) {
     const u = usable();
     const w = want.filter(c => USABLE.test(g.get(key(...c)) || ""));
     if (hung.length && r.p(0.35)) { const f = r.pick(hung), d = /facing=(\w+)/.exec(f[3])[1]; steps.push({ use: [f[0] + ox, f[1] + oy, f[2] + oz, d + (r.p(0.5) ? ":" + r.pick(ITEMS) : "")] }); }
-    else if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz] }); }
+    else if (u.length && r.p(0.65)) { const c = w.length && r.p(0.5) ? r.pick(w) : r.pick(u); const how = HOW[F.parse(g.get(key(...c))).name], w1 = how && how(r); steps.push({ use: [c[0] + ox, c[1] + oy, c[2] + oz, ...(w1 === undefined ? [] : [w1])] }); }
     else {
       const p = spot(), b = r.pick(["redstone_block", "redstone_block", "stone", "air"]);
       if (keep.has(key(...p))) continue;

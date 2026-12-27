@@ -76,6 +76,7 @@ async function open() {
         else if (a[0] === "p") b.props.push([a[1], a[2].split(",")]);
         else if (a[0] === "d") b.def = a[1] === "-" ? [] : a[1].split(",");
         else if (a[0] === "s") b.states.push([a[1] === "-" ? [] : a[1].split(","), a.slice(2).map(x => isNaN(x) ? x : Number(x))]);
+        else if (a[0] === "x") { const m = out.items || (out.items = {}), k = a[1] === "is" ? a[3] : a[1]; if (a[1] === "is") (m[k] || (m[k] = [])).push(a[2]); else (m[k] || (m[k] = {}))[a[2]] = /^[\d,]+$/.test(a[3]) ? a[3].split(",").map(Number) : a[3]; }
         else if (a[0] === "h") (out.shapes || (out.shapes = []))[+a[1]] = a[2] === "-" ? [] : a[2].split(";").map(b => b.split(",").map(Number));
         else if (a[0] === "l") (out.lists || (out.lists = {}))[a[1]] = a[2].split(",");
         else if (a[0] === "i") { (out.stacks || (out.stacks = {}))[a[1]] = +a[2]; if (a[3] && a[3] !== "-") (out.dispense || (out.dispense = {}))[a[1]] = a[3]; }

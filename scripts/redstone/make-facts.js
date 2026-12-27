@@ -7,7 +7,7 @@ const KEYS = ["conductor", "sturdy", "center", "rigid", "source", "air", "solid"
   let blocks;
   try { blocks = await lab.facts(); } finally { await lab.close(); }
   const kinds = [], kindOf = new Map(), kind = f => { const k = f.join(","); if (!kindOf.has(k)) { kindOf.set(k, kinds.length); kinds.push(f); } return kindOf.get(k); };
-  const out = { version: lab.version, keys: KEYS, kinds, blocks: {}, stacks: blocks.stacks || {}, dispense: blocks.dispense || {}, lists: blocks.lists || {}, shapes: blocks.shapes };
+  const out = { version: lab.version, keys: KEYS, kinds, blocks: {}, stacks: blocks.stacks || {}, dispense: blocks.dispense || {}, lists: blocks.lists || {}, shapes: blocks.shapes, items: blocks.items };
   let states = 0;
   for (const b of blocks) {
     states += b.states.length;
