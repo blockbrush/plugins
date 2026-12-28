@@ -3,7 +3,7 @@
   "name": "Redstone tester",
   "version": "1.1.0",
   "author": "Kuues",
-  "description": "Runs the redstone in your build as Minecraft 26.4 does, or as a Paper or Spigot server would: flip levers, press buttons, watch pistons move, go tick by tick, and click a block for its signal. Your build stays as it is.",
+  "description": "Runs the redstone in your build as Minecraft 26.4 does, or a Paper or Spigot server: flip levers, press buttons, go tick by tick and click a block for its signal. Your build stays as it is.",
   "api": 1,
   "main": "main.js",
   "permissions": ["read-build", "read-selection", "read-clicks"],
