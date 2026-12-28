@@ -1,10 +1,11 @@
 // Redstone as Minecraft Java 26.4 runs it, as plain JavaScript: no page, no game. A circuit goes in as blocks, clicks and
 // ticks go in, and every block comes out as the game would have it after every tick, in the game's own order of updates.
-//   const sim = require("./core").open();
+//   const sim = require("./core").open();      ({ facts, seed, wild }: see "chance" below)
 //   sim.load([[x, y, z, "lever[face=floor]"], ...], "raw" | "wake");  sim.use(x, y, z);  sim.put(x, y, z, state);
-//   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...] }...], one per tick;  sim.all() → every block that isn't air
+//   sim.tick(n) → [{ waiting, changed: [[x, y, z, state]...], falling, items }...], one per tick;  sim.all() → every block that isn't air
 //   sim.fill(x, y, z, [[slot, item, count]...]) puts what a container holds, as it is: nothing hears of it ("stick#1" is a stick
 // that only stacks with others of the same number, named or enchanted say; [3, "shut", 1] a crafter's shut slot)
+//   sim.drop(x, y, z, vx, vy, vz, item, count) lets an item fly;  sim.lying() → the items about, [x, y, z, item, count, speed x, y, z, number]
 //   sim.settle() after a raw load: a saved build has its signals written in it already, so only what goes by them without having
 // been told (a lamp, a hopper, a torch...) looks again; the build stays at rest where a "wake" would knock doors over.
 // The same calls as lab.js, which runs the real game, so compare.js can hold one against the other. A block may have a fifth
@@ -25,17 +26,21 @@
 // count their way to a log, scaffolding its way to the ground. Sand and what falls like it falls as an entity, pushed by
 // pistons, thrown by slime, carried by honey, bubble columns and geysers. Water and lava flow, wash things away, turn to stone where they
 // meet; dispensers fill and empty buckets. Daylight detectors see the sky's light through the build, by the time of day and the weather
-// (`sim.sky(time, "clear" | "rain" | "thunder", slow)`: noon and clear unless told; time goes on with the ticks). Not run there: chance (anvils cracking, geysers over magma, lava setting fire).
-// Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
-// piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
+// (`sim.sky(time, "clear" | "rain" | "thunder", slow)`: noon and clear unless told; time goes on with the ticks). Not run there: anvils cracking, geysers over magma, lava setting fire.
+// Items are thrown by dispensers, droppers and crafters, drop from blocks that break and spill out of containers; they fly, lie, float,
+// burn, join, are pushed by pistons, taken in by hoppers, and press plates and tripwires (see "items"). Dispensers also do what they do
+// without making another entity (see "droppers and dispensers"). Item frames, which share a place with what stands there: read through their
 // block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
 // bookshelves, shelves (joined rows too), decorated pots, copper chests, crafters, furnaces, brewing stands and composters as
-// containers: filled, emptied, read; furnaces, blast furnaces and smokers cook. Not run: crafting and brewing themselves (`w.unmade`
-// keeps where one would have started: from there on the game goes another way), other entities a piston would push, dispensers making entities or
-// fire (`w.unrun` keeps where). A comparator reads 0 from what the core has nothing for: a detector rail (its carts aren't run),
+// containers: filled, emptied, read; furnaces, blast furnaces and smokers cook, crafters craft. Not run: brewing, and recipes that go by
+// what's written on an item (`w.unmade` keeps where one would have started: from there on the game goes another way), drops left to chance,
+// other entities, dispensers making them or fire (`w.unrun` keeps where). A comparator reads 0 from what the core has nothing for: a detector rail (its carts aren't run),
 // command blocks, creaking hearts, sculk sensors. Anything else stands there and does nothing.
-// Droppers pick a slot by chance, from the game's own random numbers: they start again from `seed` + the tick's number at
-// every tick (the lab does the same to the game), and doors, trapdoors and fence gates draw one when they open or shut.
+// Chance: which slot a dropper picks, how fast and which way a thrown item flies, where a drop lands. The draws are the game's own, one
+// after the other, those for a sound's pitch or a flake of snow too. So that lab and simulator throw the same dice, both start them again from
+// `seed` + the tick's number at every tick and before everything done between two ticks, and every item's own dice from that and how many
+// were made since (Lab.java's agent puts that into the game). The game itself does none of that: `wild` leaves the dice running on from
+// `seed`, so a contraption that only works most of the time does so here too.
 "use strict";
 
 // directions, numbered as the game numbers them
@@ -114,15 +119,15 @@ class World {
   }
   clear() {
     this.m = new Map(); this.seen = new Map(); this.dirty = new Set();
-    this.time = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
+    this.time = 0; this.beat = 0; this.orders = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
     this.toggles = []; this.out = new Map();
     this.stack = []; this.added = []; this.count = 0;
     this.wireOn = true;
     this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
-    this.rand = new JavaRandom(0); this.unrun = new Set(); this.unmade = new Set();
+    this.rand = new JavaRandom(this.wild ? this.seed : 0); this.dice = new JavaRandom((this.seed || 0) + 77); this.unrun = new Set(); this.unmade = new Set();
     this.events = []; this.asked = new Set(); this.handling = false;
     this.frames = []; this.seenFrames = new Map(); this.turning = false;
-    this.falling = []; this.fell = 0; this.flows = [];
+    this.bodies = []; this.fell = 0; this.made = 0; this.entered = 0; this.flows = [];
     this.top = -Infinity; this.low = Infinity; this.lights = 0; this.days = []; this.columns = null;
     this.sky(6000, "clear");
   }
@@ -134,6 +139,7 @@ class World {
     for (const [x, y, z, s] of real) this.store(x, y, z, this.T.of(s));
     for (const [x, y, z, s, items] of blocks) if (isFrame(s)) this.hang(x, y, z, s, items);
     for (const b of real) if (b[4]) this.fill(b[0], b[1], b[2], b[4]);
+    if (mode === "wake") this.between();
     if (mode === "wake") for (const k of [...this.m.keys()].sort((a, b) => a - b)) {
       const s = this.m.get(k);
       if (s) { const [x, y, z] = unK(k); this.tellAround(x, y, z, s.name); }
@@ -203,9 +209,14 @@ class World {
     const s = this.m.get(k);
     return s && s.name === "comparator" ? "=" + (this.out.get(k) || 0) : undefined;
   }
-  put(x, y, z, s, items) { if (isFrame(s)) this.hang(x, y, z, s, items); else this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
+  // An item in the air at x y z, moving so far a tick
+  drop(x, y, z, vx, vy, vz, id, n = 1) { this.between(); stackOf(this.T.F, id); newItem(this, plain(id), +n, x, y, z, Object.assign([vx, vy, vz], { given: true })); }
+  // before something done between two ticks: see "chance" at the top
+  between() { if (!this.wild) { this.rand.setSeed(this.beat = this.seed + this.time + 500000 * ++this.orders); this.made = 0; } }
+  put(x, y, z, s, items) { if (isFrame(s)) { this.hang(x, y, z, s, items); return; } this.between(); this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
   // how: only for what has more than one use, as text (see each block's `use`); "north" or "north:stone" is the frame facing north
   use(x, y, z, how) {
+    this.between();
     if (how !== undefined && String(how).split(":")[0] in DIR) { frameUse(this, x, y, z, ...String(how).split(":")); return; }
     const s = this.get(x, y, z);
     if (!s.kind.use) throw new Error("can't use " + s.key);
@@ -218,12 +229,14 @@ class World {
   }
   tick(n = 1) {
     const out = [];
-    for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed(), falling: this.flying() }); }
+    for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed(), falling: this.flying(), items: this.lying() }); }
     return out;
   }
   // the blocks in the air right now, [x, y, z, state, speed x, y, z, number]: x and z of its middle, y of its underside; the number stays its own
-  flying() { return this.falling.map(e => [e.x, e.y, e.z, e.s.key, e.vx, e.vy, e.vz, e.id]); }
-  // where something wasn't run: items thrown or dropped, dispensers doing what makes an entity...
+  flying() { return this.bodies.filter(e => e.s && !e.dead).map(e => [e.x, e.y, e.z, e.s.key, e.vx, e.vy, e.vz, e.id]); }
+  // the items lying or flying about, [x, y, z, item, how many, speed x, y, z, number]
+  lying() { return this.bodies.filter(e => e.item && !e.dead).map(e => [e.x, e.y, e.z, e.item, e.n, e.vx, e.vy, e.vz, e.id]); }
+  // where something wasn't run: blocks that drop something by chance, dispensers doing what makes an entity...
   // (`w.unmade`: where crafting or brewing would have started, which isn't run either)
   lost() { return [...this.unrun].map(unK); }
   unmadeAt() { return [...this.unmade].map(unK); }
@@ -305,7 +318,7 @@ class World {
     this.store(x, y, z, s);
     const other = old.name !== s.name, moved = !!(flags & MOVED);
     if (other) this.out.delete(K(x, y, z));
-    if (other && had && old.kind.leaves) old.kind.leaves(this, x, y, z, had);
+    if (other && had && had.dead && old.kind.leaves) old.kind.leaves(this, x, y, z, had, old);
     if ((other || s.rail) && (flags & TELLS || moved) && old.kind.gone) old.kind.gone(this, old, x, y, z, moved);
     if (this.get(x, y, z).name !== s.name) return false;
     if (!(flags & NO_PLACE) && s.kind.placed) s.kind.placed(this, s, x, y, z, old);
@@ -337,11 +350,10 @@ class World {
     if (f && f.mover) Object.assign(f, { progress: 0, progressO: 0, lastTicked: -1 }, o);
   }
   dropEntity(f) { f.dead = true; if (this.be.get(f.k) === f) this.be.delete(f.k); }
-  // A block broken by a shape change drops what it holds first, unless told not to: each stack thrown takes three of the
-  // level's random numbers. The item itself isn't run (a hopper under it could take it), so `unrun` notes where.
+  // a block broken by a shape change drops its items first, unless told not to
   breakAt(x, y, z, depth, drop) {
     const s = this.get(x, y, z); if (s.air) return false;
-    if (drop && s.drops) { this.unrun.add(K(x, y, z)); for (let k = 0; k < 3 * Math.max(0, s.drops); k++) this.rand.nextDouble(); }
+    if (drop) dropsOf(this, s, x, y, z);
     return this.set(x, y, z, fluidBlock(this, fluidOf(s)), TELLS | SHOWS, depth);
   }
 
@@ -411,8 +423,8 @@ class World {
     this.asked.add(id); this.events.push({ x, y, z, block, a, b, id });
   }
   step() {
+    if (!this.wild) { this.rand.setSeed(this.beat = this.seed + this.time); this.made = 0; }
     this.time++; this.handling = true;
-    this.rand.setSeed(this.seed + this.time - 1);
     this.day++;
     this.rain = toward(this.rain, this.raining); this.thunder = toward(this.thunder, this.thundering);
     // light is worked out beside the game, between its ticks: a detector sees it as it was when this one began
@@ -441,9 +453,10 @@ class World {
       if (s.name === e.block && s.kind.event) s.kind.event(this, s, e.x, e.y, e.z, e.a, e.b);
     }
     this.handling = false;
-    // then the entities: item frames and falling blocks are run
+    // then the entities: item frames, falling blocks and items are run, those there as their turns began
+    const bodies = this.bodies.slice();
     if (this.frames.length) { for (const f of [...this.frames]) if (!f.dead) frameTick(this, f); this.frames = this.frames.filter(f => !f.dead); }
-    if (this.falling.length) { for (const e of [...this.falling]) if (!e.dead) fallTick(this, e); this.falling = this.falling.filter(e => !e.dead); }
+    if (bodies.length) { for (const e of bodies) if (!e.dead) (e.item ? itemTick : fallTick)(this, e); this.bodies = this.bodies.filter(e => !e.dead); }
     // then the block entities, in the order they were made: hoppers and moving pistons
     this.turning = true;
     this.tickers.push(...this.pending); this.pending = [];
@@ -526,8 +539,8 @@ class JavaRandom {
 const empty = t => !t || t.n <= 0;
 const stackOf = (F, id) => F.stack(bare(id));
 // An item with more to it than its kind (a name, enchantments...) is written "stick#2": what follows the # says which, and only
-// equal ones stack. bare: the kind alone; plain: with the #.
-const bare = id => String(id).replace(/^minecraft:|#.*$/g, ""), plain = id => String(id).replace(/^minecraft:/, "");
+// equal ones stack. A shulker box with things in it is written with them, "shulker_box(0.stone.3+4.dirt.1)". bare: the kind alone; plain: with the rest.
+const bare = id => String(id).replace(/^minecraft:|[#(].*$/g, ""), plain = id => String(id).replace(/^minecraft:/, "");
 // One container's slots as the game's code sees them. Hoppers change their slots quietly; every other container tells the
 // comparators round it of each change, taking out included. Where a container is choosy: canPut(i, t) may this stack go in slot i,
 // canGive(to, i, t, face) may it be taken out into `to`, slotsFor(face) the slots reached from that side (-1: from none).
@@ -590,7 +603,7 @@ function moveIn(F, from, to, t, i, face) {
   if (to.canPut && !to.canPut(i, t)) return t;
   const here = to.get(i), wasEmpty = to.isEmpty();
   let moved = false;
-  if (empty(here)) { to.set(i, t); t = null; moved = true; }
+  if (empty(here)) { t.n = Math.min(t.n, stackOf(F, t.id)); to.set(i, t); t = null; moved = true; }
   else if (here.n <= stackOf(F, here.id) && here.id === t.id) {
     const k = Math.min(t.n, stackOf(F, t.id) - here.n);
     t.n -= k; here.n += k; moved = k > 0;
@@ -635,7 +648,13 @@ function hopperPush(w, f, s) {
 }
 function hopperPull(w, f) {
   const F = w.T.F, from = w.containerAt(f.x, f.y + 1, f.z);
-  if (!from) return false;
+  if (!from) {
+    // with no container above it takes in whole stacks lying there, unless a full block is in the way
+    if (!w.bodies.length) return false;
+    const b = w.get(f.x, f.y + 1, f.z);
+    if (isWhole(boxesAt(w, b, f.x, f.y + 1, f.z)) && !F.is("does_not_block_hoppers", b.name)) return false;
+    return bodiesIn(w, shifted(SUCKS, f.x, f.y, f.z), e => e.item).some(e => takesIn(w, f, e));
+  }
   for (const i of slotsOf(from, D)) {
     const t = from.get(i);
     if (empty(t) || from.canGive && !from.canGive(f.c, i, t, D)) continue;
@@ -646,8 +665,25 @@ function hopperPull(w, f) {
   }
   return false;
 }
+// what it takes in from: the hollow in its top and the place above
+const SUCKS = [0, 0.6875, 0, 1, 2, 1], NOWHERE = {};
+// a stack lying about goes in as far as there's room; true when all of it did
+function takesIn(w, f, e) {
+  const left = addItem(w.T.F, NOWHERE, f.c, { id: e.item, n: e.n }, -1);
+  if (left) { e.n = left.n; return false; }
+  e.dead = true; return true;
+}
 const hopper = {
-  settles: true,
+  settles: true, leaves: spill,
+  // An item that comes into its place is taken at once, if it isn't waiting: first it passes one on, as at its turn
+  inside(w, s, x, y, z, e) {
+    const f = w.be.get(K(x, y, z));
+    if (!e.item || !f || !meet(box(e), shifted(SUCKS, x, y, z)) || f.cooldown > 0 || !s.v.enabled) return;
+    let moved = false;
+    if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
+    if (!f.items.every(t => !empty(t) && t.n === stackOf(w.T.F, t.id))) moved = takesIn(w, f, e) || moved;
+    if (moved) { f.cooldown = 8; f.c.changed(); }
+  },
   slots: 5, turn: hopperTick, entity: () => ({ hopper: true, cooldown: -1, ticked: -1 }),
   placed(w, s, x, y, z, old) { if (old.name !== s.name) hopperLock(w, s, x, y, z); },
   heard: (w, s, x, y, z) => hopperLock(w, s, x, y, z),
@@ -662,7 +698,7 @@ function hopperLock(w, s, x, y, z) {
 // Powered, from beside or from the block above, they wait 4 ticks, then use one item from a slot picked at random. A dropper
 // passes it into the container it faces. A dispenser tries the game's list of behaviours for the item in turn (facts.json:
 // dispense): one that stops the list takes the item (success) or keeps it (a stopping failure); when none stops, nothing
-// happens. Run: throwing it into the open (the item is gone, not followed), charging a respawn anchor, a bottle filled at a full
+// happens. Run: throwing it into the open, charging a respawn anchor, a bottle filled at a full
 // beehive, placing a shulker box, honeycomb waxing copper, lighting a candle or candle cake. Anything that would meet an entity
 // finds none. What makes an entity, a fluid or fire, or uses shears, isn't run: `unrun` notes where, and nothing changes.
 function randomSlot(w, f) {
@@ -670,8 +706,12 @@ function randomSlot(w, f) {
   for (let i = 0; i < f.items.length; i++) if (!empty(f.items[i]) && w.rand.nextInt(n++) === 0) at = i;
   return at;
 }
-// a throw: its item leaves and isn't followed, but takes seven doubles from the level's random numbers
-const thrown = (w, x, y, z) => { w.unrun.add(K(x, y, z)); for (let k = 0; k < 7; k++) w.rand.nextDouble(); };
+// Thrown out of a side: from a little in front of it, a fifth to three tenths of a block a tick that way and a fifth up, each give or take a little.
+const spread = (w, a, b) => a + b * (w.rand.nextDouble() - w.rand.nextDouble());
+function thrown(w, x, y, z, d, id, n = 1) {
+  const v = w.rand.nextDouble() * 0.1 + 0.2, by = 0.0172275 * 6;
+  newItem(w, id, n, x + 0.5 + 0.7 * DX[d], y + 0.5 + 0.7 * DY[d] - (d < 2 ? 0.125 : 0.15625), z + 0.5 + 0.7 * DZ[d], [spread(w, DX[d] * v, by), spread(w, 0.2, by), spread(w, DZ[d] * v, by)]);
+}
 // the dispenser's own slots take what a used item leaves (a filled bottle), first the same item, then an empty slot
 function insertBack(w, f, t, x, y, z) {
   const max = stackOf(w.T.F, t.id);
@@ -683,7 +723,7 @@ function insertBack(w, f, t, x, y, z) {
     if (empty(h)) f.c.set(i, { id: t.id, n: k }); else h.n += k;
     t = { id: t.id, n: t.n - k };
   }
-  if (t.n > 0) thrown(w, x, y, z);
+  if (t.n > 0) thrown(w, x, y, z, w.get(x, y, z).dir, t.id, t.n);
 }
 // one item used up, leaving another in its place: the slot takes it when emptied, else the slots or a throw
 function useUp(w, f, t, left, x, y, z) {
@@ -696,7 +736,7 @@ const OK = r => ({ stop: true, keep: r }), FAIL = { stop: false }, STOP = { stop
 // each behaviour: (w, dispenser's place, its facing, the place in front, the stack) → FAIL, STOP, or OK(the slot's stack after)
 const DISPENSE = {
   equip_sulfur_cube: () => FAIL, equip: () => FAIL, equip_chest: () => FAIL,
-  drop_item(w, f, d, x, y, z, t) { t.n--; thrown(w, x, y, z); return OK(t); },
+  drop_item(w, f, d, x, y, z, t) { t.n--; thrown(w, x, y, z, d, t.id); return OK(t); },
   charge_respawn_anchor(w, f, d, x, y, z, t, ax, ay, az) {
     const a = w.get(ax, ay, az);
     if (a.name !== "respawn_anchor") return FAIL;
@@ -740,7 +780,9 @@ const DISPENSE = {
     if (!w.T.F.has(bare(t.id)) || !w.get(ax, ay, az).replace) return FAIL;
     const s = w.T.of(bare(t.id)), face = w.get(ax, ay - 1, az).air ? d : U;
     w.set(ax, ay, az, s.p.facing ? w.T.with(s, "facing", SIDE[face]) : s, TELLS | SHOWS | 8);
-    if (/#/.test(t.id)) w.unrun.add(K(x, y, z));   // (what's in a box isn't known, only that there's more to it)
+    const e = w.be.get(K(ax, ay, az)), held = /\((.*)\)$/.exec(t.id);
+    if (held && e) for (const h of held[1].split("+")) { const [i, id, n] = h.split("."); e.items[i] = { id, n: +n }; }
+    if (/^[^(]*#/.test(t.id)) w.unrun.add(K(x, y, z));   // (what's in it isn't known, only that there's more to it)
     t.n--; return OK(t);
   },
   transform_block(w, f, d, x, y, z, t, ax, ay, az) {
@@ -762,7 +804,7 @@ const DISPENSE = {
   },
 };
 const dispenserKind = drops => ({
-  slots: 9,
+  slots: 9, leaves: spill,
   heard(w, s, x, y, z) {
     const on = w.powered(x, y, z) || w.powered(x, y + 1, z);
     if (on && !s.v.triggered) { w.later(x, y, z, s.name, 4); w.set(x, y, z, w.T.with(s, "triggered", true), SHOWS); }
@@ -774,7 +816,7 @@ const dispenserKind = drops => ({
     const t = f.items[i], d = s.dir, ax = x + DX[d], ay = y + DY[d], az = z + DZ[d];
     if (drops) {
       const to = w.containerAt(ax, ay, az);
-      if (!to) { f.c.set(i, { id: t.id, n: t.n - 1 }); thrown(w, x, y, z); return; }
+      if (!to) { f.c.set(i, { id: t.id, n: t.n - 1 }); thrown(w, x, y, z, d, t.id); return; }
       const left = addItem(w.T.F, f.c, to, { id: t.id, n: 1 }, OPP[d]);
       f.c.set(i, left ? t : { id: t.id, n: t.n - 1 });
       return;
@@ -795,7 +837,7 @@ const dispenserKind = drops => ({
 });
 
 // ----- chests, barrels, shulker boxes -----
-const store = (slots, more) => ({ slots, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name), ...more });
+const store = (slots, more) => ({ slots, leaves: spill, gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name), ...more });
 // a chest joins the chest beside it that points back at it, and is single again when that one goes
 const chest = store(27, {
   chest: true,
@@ -939,7 +981,7 @@ const repeater = {
   heard(w, s, x, y, z) {
     if (w.get(x, y, z).name !== s.name) return;
     if (!diodeStays(w, x, y, z)) {
-      w.remove(x, y, z);
+      dropsOf(w, s, x, y, z); w.remove(x, y, z);
       for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], s.name);
       return;
     }
@@ -1057,7 +1099,7 @@ const dust = {
     dustUpdate(w, s, x, y, z);
     dustCorners(w, x, y, z);
   },
-  heard(w, s, x, y, z) { if (dustStays(w.get(x, y - 1, z))) dustUpdate(w, s, x, y, z); else w.remove(x, y, z); },
+  heard(w, s, x, y, z) { if (dustStays(w.get(x, y - 1, z))) dustUpdate(w, s, x, y, z); else { dropsOf(w, s, x, y, z); w.remove(x, y, z); } },
   shape(w, s, x, y, z, d, nx, ny, nz, ns) {
     if (d === D) return dustStays(ns) ? s : w.AIR;
     if (d === U) return dustShape(w, s, x, y, z, isDot(s));
@@ -1127,7 +1169,7 @@ const comparator = {
   heard(w, s, x, y, z) {
     if (w.get(x, y, z).name !== s.name) return;
     if (!diodeStays(w, x, y, z)) {
-      w.remove(x, y, z);
+      dropsOf(w, s, x, y, z); w.remove(x, y, z);
       for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], s.name);
       return;
     }
@@ -1157,6 +1199,7 @@ function lecternSet(w, s, x, y, z, ...to) {
 }
 const lectern = {
   entity: () => ({ book: null, page: 0, pages: 0 }),
+  leaves(w, x, y, z, e, s) { const d = s.dir; if (e.book) newItem(w, e.book, 1, x + 0.5 + 0.25 * DX[d], y + 1, z + 0.5 + 0.25 * DZ[d]); },
   more: e => `{${e.book ? `${e.page}:${e.book}:${e.pages}` : ""}}`,
   fill(w, e, items) { const [page, id, pages] = items[0] || [0, null, 0]; if (id) stackOf(w.T.F, bare(id)); Object.assign(e, { book: id && bare(id), page, pages: +pages }); },
   reads(s, w, x, y, z) {
@@ -1226,6 +1269,13 @@ function jukeNext(w, f, again) {
   c.set(f.at, f.items[0]);
   jukeSet(w, f, t);
 }
+// a disc comes out on top, or over the chest that stands there
+function discOut(w, s, x, y, z, t) {
+  if (discsAbove(w, x, y, z)) { newItem(w, t.id, t.n, x + 0.5, y + 2.200000047683716, z + 0.5); return; }
+  const off = () => Math.fround(Math.fround(w.rand.nextFloat() - 0.5) * Math.fround(0.7));
+  const dx = off(), dz = off();
+  newItem(w, t.id, t.n, x + 0.5 + dx, y + 1.01, z + 0.5 + dz);
+}
 const jukeMode = (w, s, x, y, z) => w.T.with(s, "playlist_mode", discsAbove(w, x, y, z));
 const jukebox = {
   slots: 1, entity: () => ({ song: null, played: 0, at: -1 }),
@@ -1244,7 +1294,7 @@ const jukebox = {
   // the disc comes out before the block entity goes: its neighbours hear twice more
   leaves(w, x, y, z, f) {
     if (empty(f.items[0])) return;
-    const played = f.song; f.items[0] = null; f.song = null;
+    const played = f.song; discOut(w, w.raw(x, y, z), x, y, z, f.items[0]); f.items[0] = null; f.song = null;
     for (let i = played ? 2 : 1; i--;) { w.tellAround(x, y, z, f.name); w.outputs(x, y, z, f.name); }
   },
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
@@ -1260,7 +1310,9 @@ const jukebox = {
     const f = w.be.get(K(x, y, z));
     if (how !== undefined) { stackOf(w.T.F, how); if (!s.v.has_record && w.T.F.song(how)) jukeSet(w, f, { id: how, n: 1 }); return; }
     if (!s.v.has_record || empty(f.items[0])) return;
+    const t = f.items[0];
     jukeSet(w, f, null);
+    discOut(w, s, x, y, z, t);
     jukeHeard(w, f);
   },
 };
@@ -1294,13 +1346,11 @@ const bookshelf = {
     if (id) { stackOf(w.T.F, id); if (!s.v[shelfSlot(i)] && w.T.F.is("bookshelf_books", id)) f.c.set(+i, { id, n: 1 }); } else if (s.v[shelfSlot(i)]) f.c.remove(+i, 1);
   },
 };
-// what a block held is thrown out as it goes: where it falls isn't run, but it takes the level's random numbers
+// what a block held is thrown out as it goes, big stacks in several parts (an empty slot takes its random numbers all the same)
 function spill(w, x, y, z, f) {
   for (const t of f.items) {
-    if (empty(t)) continue;
-    w.unrun.add(f.k);
-    for (let k = 0; k < 3; k++) w.rand.nextDouble();
-    for (let n = t.n; n > 0;) { n -= w.rand.nextInt(21) + 10; for (let k = 0; k < 6; k++) w.rand.nextDouble(); }
+    const at = [x + w.rand.nextDouble() * 0.75 + 0.125, y + w.rand.nextDouble() * 0.75, z + w.rand.nextDouble() * 0.75 + 0.125], by = 0.11485000171139836;
+    for (let n = empty(t) ? 0 : t.n; n > 0;) { const k = Math.min(n, w.rand.nextInt(21) + 10); n -= k; newItem(w, t.id, k, ...at, [spread(w, 0, by), spread(w, 0.2, by), spread(w, 0, by)]); }
   }
 }
 
@@ -1383,15 +1433,39 @@ const pot = {
 };
 
 // ----- crafters -----
-// Nine slots, and a comparator counts those that hold something or are shut. A signal asks for one crafting four ticks later.
-// Crafting itself isn't run (`w.unmade` keeps where one with things in it was asked to): with a recipe in it, the game goes on
-// differently from there.
+// Nine slots, and a comparator counts those that hold something or are shut. A signal asks for one crafting four ticks later: what's
+// made, and then what's left of what it was made from, goes into the container in front, else it's thrown out as a dispenser does.
+// Recipes that go by what's written on an item (banners, firework stars, worn tools...) aren't run: `w.unmade` keeps where.
+const wordy = ids => {
+  const has = re => ids.some(i => re.test(i)), n = ids.length, same = ids.every(i => i === ids[0]);
+  return n === 2 && same && has(/_banner$/) || has(/^written_book$/) && has(/^writable_book$/) || has(/^firework_star$/) && has(/^paper$|_dye$/) || has(/^gunpowder$/) && has(/_dye$/) ||
+    has(/_dye$/) && has(/^leather_/) || has(/^wolf_armor$/) && has(/_dye$/) || n === 9 && has(/^filled_map$/) && has(/^paper$/) || n === 2 && has(/^shield$/) && has(/_banner$/) ||
+    n === 9 && has(/^lingering_potion$/) && has(/^arrow$/) || n === 4 && ids.every(i => /^brick$|_pottery_sherd$/.test(i));
+};
+function makes(w, f) {
+  const F = w.T.F, held = f.items.filter(t => !empty(t)).map(t => bare(t.id)), r = F.crafted(f.items.map(t => empty(t) ? null : bare(t.id)));
+  if (r) { if (r.keeps === undefined) return { id: r.id, n: r.n }; const of = plain(f.items[r.keeps].id), kind = bare(of); return { id: (r.id || kind) + of.slice(kind.length), n: r.n }; }
+  const powder = held.filter(i => i === "gunpowder").length;
+  if (powder && powder < 4 && held.length === powder + 1 && held.includes("paper")) return { id: "firework_rocket" + (powder > 1 ? "#flies" + powder : ""), n: 3 };
+  // two of a tool make one that's less worn; new ones, which is all that's known without a mark, one new one
+  if (held.length === 2 && held[0] === held[1] && F.is("damageable", held[0]) && !f.items.some(t => !empty(t) && t.id.includes("#"))) return { id: held[0], n: 1 };
+  if (wordy(held) || held.length === 2 && held[0] === held[1] && F.is("damageable", held[0])) w.unmade.add(f.k);
+  return null;
+}
+function handsOut(w, f, d, id, n) {
+  const F = w.T.F, to = w.containerAt(f.x + DX[d], f.y + DY[d], f.z + DZ[d]);
+  if (to && (to.crafts || n > stackOf(F, id))) while (n > 0 && !addItem(F, f.c, to, { id, n: 1 }, OPP[d])) n--;
+  else while (to && n > 0) { const left = addItem(F, f.c, to, { id, n }, OPP[d]), was = n; n = left ? left.n : 0; if (n === was) break; }
+  if (n > 0) thrown(w, f.x, f.y, f.z, d, id, n);
+}
 const crafter = {
-  slots: 9, leaves: spill, entity: () => ({ off: new Array(9).fill(false) }),
+  slots: 9, leaves: spill, entity: () => ({ off: new Array(9).fill(false), busy: 0 }),
+  // it shows for six ticks that it made something
+  turn(w, f, s) { if (f.busy > 0 && --f.busy === 0) w.set(f.x, f.y, f.z, w.T.with(s, "crafting", false), TELLS | SHOWS); },
   box(w, f) {
     const c = boxOf(w, f);
     return {
-      ...c,
+      ...c, crafts: true,
       set(i, t) { if (f.off[i] && empty(f.items[i])) { f.off[i] = false; c.changed(); } c.set(i, t); },
       // spread evenly: not where a later slot has fewer, or nothing
       canPut(i) {
@@ -1415,7 +1489,16 @@ const crafter = {
     s = w.T.with(s, "triggered", on);
     w.set(x, y, z, on ? s : w.T.with(s, "crafting", false), SHOWS);
   },
-  tick(w, s, x, y, z) { const e = w.be.get(K(x, y, z)); if (e && !e.c.isEmpty()) w.unmade.add(e.k); },
+  tick(w, s, x, y, z) {
+    const e = w.be.get(K(x, y, z)), made = e && !e.c.isEmpty() ? makes(w, e) : null, d = DIR[s.p.orientation.split("_")[0]];
+    if (!made) return;
+    e.busy = 6; w.set(x, y, z, w.T.with(s, "crafting", true), SHOWS);
+    const left = e.items.map(t => empty(t) ? null : w.T.F.leftOf(bare(t.id))).filter(Boolean);
+    handsOut(w, e, d, made.id, made.n);
+    for (const id of left) handsOut(w, e, d, id, 1);
+    for (const t of e.items) if (!empty(t)) t.n--;
+    e.c.changed();
+  },
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
   // "3" shuts slot 3 or opens it again, when it's empty
   use(w, s, x, y, z, how) {
@@ -1458,7 +1541,7 @@ const furnace = {
       const all = Math.fround(n * Math.fround(xp)), part = Math.fround(all - Math.floor(all));
       let left = Math.floor(all);
       if (part !== 0 && w.rand.nextFloat() < part) left++;
-      while (left > 0) { left -= ORBS.find(v => left >= v); w.rand.nextInt(40); }
+      while (left > 0) { left -= ORBS.find(v => left >= v); w.rand.nextInt(40); w.made++; w.unrun.add(f.k); }
     }
   },
   turn(w, f, s) {
@@ -1521,7 +1604,7 @@ const brewer = {
 // Not blocks: they hang in a place that may hold a block too, and `w.frames` keeps them. A comparator reads one through the
 // block it hangs on, 1 to 8 by how far its item is turned; only when it's the only one there facing that way. Nothing tells a
 // frame that its block has gone: each looks for itself at every 101st tick of its life, and falls when it can't stay. What a
-// piston moves knocks down at once any frame in its way. What falls isn't followed.
+// piston moves knocks down at once any frame in its way.
 const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
 const frameAt = (w, x, y, z, d) => w.frames.filter(f => !f.dead && f.x === x && f.y === y && f.z === z && f.dir === d);
 function frameRead(w, x, y, z, d) {
@@ -1537,7 +1620,8 @@ function frameUse(w, x, y, z, side, item) {
 }
 function frameFalls(w, f) {
   f.dead = true;
-  w.unrun.add(K(f.x, f.y, f.z));
+  const b = frameBox(f), out = Math.fround(0.15), at = [(b[0] + b[3]) / 2 + DX[f.dir] * out, (b[1] + b[4]) / 2 - (f.dir === D ? 0.25 : 0), (b[2] + b[5]) / 2 + DZ[f.dir] * out];
+  newItem(w, f.name, 1, ...at); if (f.item) newItem(w, f.item, 1, ...at);
   w.outputs(f.x, f.y, f.z, "air");
 }
 // the space it takes: a sixteenth deep on the block it hangs on, twelve sixteenths across
@@ -1746,7 +1830,7 @@ function pistonMove(w, sticky, x, y, z, facing, extending) {
   // from the far end back: what breaks, then each block into the place ahead of it
   for (let j = pop.length - 1; j >= 0; j--) {
     const p = pop[j], s = w.get(p[0], p[1], p[2]);
-    if (s.drops) w.unrun.add(p[3]);
+    dropsOf(w, s, p[0], p[1], p[2]);
     w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE); was.push(s);
   }
   for (let j = push.length - 1; j >= 0; j--) {
@@ -1821,13 +1905,14 @@ function moverKnocks(w, f) {
     for (let i = 0; i < 3; i++) if (n[i] > 0) { b[i] = b[i + 3]; b[i + 3] += step; } else if (n[i] < 0) { b[i + 3] = b[i]; b[i] -= step; }
     return b;
   });
+  const last = w.fell;   // what a frame drops now isn't pushed yet
   for (const o of [...w.frames]) if (!o.dead && ahead.some(b => meet(b, frameBox(o)))) frameFalls(w, o);
-  if (w.falling.length) moverPushes(w, f, md, step, s, ahead, at);
+  if (w.bodies.length) moverPushes(w, f, md, step, s, ahead, at, last);
 }
 // a moving piston's turn among the block entities: half a block a tick, and at the third tick the block it carried
 function moverTick(w, f) {
   f.lastTicked = w.time; f.progressO = f.progress;
-  if (f.progressO < 1) { if (w.frames.length || w.falling.length) moverKnocks(w, f); f.progress = Math.min(1, f.progress + 0.5); return; }
+  if (f.progressO < 1) { if (w.frames.length || w.bodies.length) moverKnocks(w, f); f.progress = Math.min(1, f.progress + 0.5); return; }
   const { x, y, z } = f;
   w.dropEntity(f);
   if (w.get(x, y, z).name !== "moving_piston") return;
@@ -2157,7 +2242,7 @@ function plateSet(w, s, x, y, z, on) {
 // what lies on it: a wooden one takes a fallen block for a step, a weighted one counts them, one of stone only knows the living
 const PLATE_AREA = [0.0625, 0, 0.0625, 0.9375, 0.25, 0.9375];
 function plateLoad(w, s, x, y, z) {
-  if (/(stone|blackstone)_pressure_plate$/.test(s.name) || !w.falling.length) return 0;
+  if (/(stone|blackstone)_pressure_plate$/.test(s.name) || !w.bodies.length) return 0;
   const n = fallenIn(w, PLATE_AREA, x, y, z);
   return !n || s.v.power === undefined ? n && 15 : Math.ceil(Math.min(n, /^heavy/.test(s.name) ? 150 : 15) / (/^heavy/.test(s.name) ? 150 : 15) * 15);
 }
@@ -2314,8 +2399,8 @@ const scaffolding = {
 // ----- blocks that fall -----
 // Sand, gravel, concrete powder, anvils, a dragon egg and scaffolding too far from its foot. One that's told of a change looks under it a
 // little later, and with nothing there it leaves its place as an entity: that falls, is pushed by pistons, thrown by slime and carried by
-// bubble columns and geysers, and where it comes to rest it's a block again, or an item when something else stands there (`unrun`
-// keeps where, items aren't run). Anvils never crack here: in the game that's left to chance.
+// bubble columns and geysers, and where it comes to rest it's a block again, or an item when something else stands
+// there. Anvils never crack here: in the game that's left to chance.
 const HALF_WIDE = Math.fround(0.98) / 2, HIGH = Math.fround(0.98), EDGE = 1e-7, DRAG = Math.fround(0.98), NEAR = Math.fround(1e-5);
 // what fluid a block has in it: { lava, amount, falling, source }, null for none
 const FLUIDS = new Map();
@@ -2330,20 +2415,33 @@ const isFire = s => s.name === "fire" || s.name === "soul_fire";
 const isFree = (w, x, y, z) => { if (w.isGround(y)) return false; const s = w.get(x, y, z); return s.air || isFire(s) || s.name === "water" || s.name === "lava" || s.replace; };
 // may a block that lands take this one's place?
 const givesWay = s => s.replace && (s.name !== "snow" || s.v.layers === 1);
-const box = (x, y, z) => [x - HALF_WIDE, y, z - HALF_WIDE, x + HALF_WIDE, y + HIGH, z + HALF_WIDE];
+const box = (e, x = e.x, y = e.y, z = e.z) => [x - e.wide, y, z - e.wide, x + e.wide, y + e.high, z + e.wide];
 
 function letFall(w, s, x, y, z) {
+  const num = ++w.made;   // it's there before its block goes, and with that what lay on it
   w.set(x, y, z, fluidBlock(w, fluidOf(s)), TELLS | SHOWS);
   if (s.p.waterlogged === "true") s = w.T.with(s, "waterlogged", false);
-  w.falling.push({ id: ++w.fell, s, x: x + 0.5, y, z: z + 0.5, vx: 0, vy: 0, vz: 0, ox: x + 0.5, oy: y, oz: z + 0.5, time: 0, ground: false, under: null, stuck: null, drop: 0, moves: [], pushed: null, dead: false });
+  body(w, { s, wide: HALF_WIDE, high: HIGH, reach: Math.fround(0.500001) }, x + 0.5, y, z + 0.5, num);
 }
+// Everything loose is in w.bodies, in the order it was made. num: its number among the entities made in that tick; what looks for bodies in an area
+// finds them by the 16-block cubes they're in, and in one in the order they came into it.
+function body(w, e, x, y, z, num = ++w.made) {
+  Object.assign(e, { id: ++w.fell, num, x, y, z, vx: 0, vy: 0, vz: 0, ox: x, oy: y, oz: z, time: 0, ground: false, under: null, stuck: null, drop: 0, moves: [], pushed: null, dead: false, cube: null });
+  settled(w, e); w.bodies.push(e);
+  return e;
+}
+function settled(w, e) {
+  const c = [Math.floor(e.x) >> 4, (Math.floor(e.z) >> 4) & 0x3FFFFF, (Math.floor(e.y) >> 4) & 0xFFFFF];
+  if (!e.cube || c.some((v, i) => v !== e.cube[i])) { e.cube = c; e.came = ++w.entered; }
+}
+const bodiesIn = (w, a, which) => w.bodies.filter(e => !e.dead && meet(box(e), a) && which(e)).sort((p, q) => p.cube[0] - q.cube[0] || p.cube[1] - q.cube[1] || p.cube[2] - q.cube[2] || p.came - q.came);
 
 // what a block is to something that falls, within its own place; pushing: the way a piston is moving it just now
 const FULL = [[0, 0, 0, 1, 1, 1]], SUNK = [[0, 0, 0, 1, Math.fround(0.9), 1]], TOP = [[0, 0.875, 0, 1, 1, 1]], FOOT = [[0, 0, 0, 1, 0.125, 1]];
 function boxesFor(w, s, x, y, z, e, pushing) {
   if (s.moving) return moverBoxes(w, x, y, z, pushing);
   if (s.name === "scaffolding") return e.y > y + 1 - NEAR ? TOP : s.v.distance && s.v.bottom && e.y > y - NEAR ? FOOT : [];
-  return s.name === "powder_snow" ? e.drop > 2.5 ? SUNK : FULL : s.boxes;
+  return s.name === "powder_snow" ? e.drop > 2.5 ? SUNK : e.item ? [] : FULL : s.boxes;
 }
 // every box of the blocks an area touches: [box, x, y, z]
 function solids(w, a, e, pushing) {
@@ -2380,7 +2478,7 @@ function bumps(m, b, list) {
 // the block it stands on: of those just under it, the nearest to its middle
 function standsOn(w, e, moved) {
   const under = m => {
-    const b = box(e.x + m[0], e.y, e.z + m[2]); b[4] = b[1]; b[1] -= 1e-6;
+    const b = box(e, e.x + m[0], e.y, e.z + m[2]); b[4] = b[1]; b[1] -= 1e-6;
     let best = null, least = Infinity;
     for (const [, x, y, z] of solids(w, b, e, -1)) {
       const d = (x + 0.5 - e.x) ** 2 + (y + 0.5 - e.y) ** 2 + (z + 0.5 - e.z) ** 2;
@@ -2396,15 +2494,16 @@ function below(w, e, far) {
   if (far <= 0.5 && isFence(s.name) || s.wall || /_fence_gate$/.test(s.name)) return e.under;
   return [e.under[0], Math.floor(e.y - far), e.under[2]];
 }
-const BOUNCE = s => s.name === "slime_block" ? 1 : /_bed$/.test(s.name) ? 0.75 : 0, SLOW = s => s.name === "soul_sand" || s.name === "honey_block" ? Math.fround(0.4) : 1;
+const BOUNCE = s => s.name === "slime_block" ? Math.fround(0.8) : /_bed$/.test(s.name) ? Math.fround(0.75 * Math.fround(0.8)) : 0, SLOW = s => s.name === "soul_sand" || s.name === "honey_block" ? Math.fround(0.4) : 1;
 function goes(w, e, m, pushing = -1) {
+  if (e.ghost) { e.x += m[0]; e.y += m[1]; e.z += m[2]; settled(w, e); return; }
   if (e.stuck) { if (pushing < 0) m = m.map((v, i) => v * e.stuck[i]); e.stuck = null; e.vx = e.vy = e.vz = 0; }
-  const b = box(e.x, e.y, e.z), got = m[0] || m[1] || m[2] ? bumps(m, b, solids(w, stretched(b, m), e, pushing)) : m;
+  const b = box(e), got = m[0] || m[1] || m[2] ? bumps(m, b, solids(w, stretched(b, m), e, pushing)) : m;
   const long = got[0] ** 2 + got[1] ** 2 + got[2] ** 2;
   if (long > EDGE || m[0] ** 2 + m[1] ** 2 + m[2] ** 2 - long < EDGE) {
     const from = [e.x, e.y, e.z];
-    e.x += got[0]; e.y += got[1]; e.z += got[2];
-    if (pushing < 0) e.moves.push([from, [e.x, e.y, e.z]]);
+    e.x += got[0]; e.y += got[1]; e.z += got[2]; settled(w, e);
+    if (pushing < 0) e.moves.push([from, [e.x, e.y, e.z], m]);
   }
   const hitX = Math.abs(m[0] - got[0]) >= NEAR, hitZ = Math.abs(m[2] - got[2]) >= NEAR, hitY = m[1] !== got[1];
   e.ground = hitY && m[1] < 0;
@@ -2417,76 +2516,213 @@ function goes(w, e, m, pushing = -1) {
     if (up > 0) { const part = got[1] / v; e.vy = (part * 0.04 - v) * (1 + part * (DRAG - 1)) * up; } else e.vy = 0;
   }
   const at = w.get(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)); let slow = SLOW(at);
-  if (slow === 1 && at.name !== "water" && at.name !== "bubble_column") slow = SLOW(w.get(...below(w, e, Math.fround(0.500001))));
+  if (slow === 1 && at.name !== "water" && at.name !== "bubble_column") slow = SLOW(w.get(...below(w, e, e.reach)));
   e.vx *= slow; e.vz *= slow;
 }
 // what the blocks it's in or came through do to it, each of them once
 function feels(w, e, moves) {
+  if (e.ghost) return;
   if (e.ground) { const s = w.get(...below(w, e, Math.fround(0.2))), v = Math.abs(e.vy); if (s.name === "slime_block" && v < 0.1) { e.vx *= 0.4 + v * 0.2; e.vz *= 0.4 + v * 0.2; } }
   const seen = new Set();
   const look = (from, to) => {
-    const m = to.map((v, i) => v - from[i]), end = box(...to).map((v, i) => i < 3 ? v + NEAR : v - NEAR), far = Math.hypot(...m) > 0.9999900000002526, a = m[1] ? 1 : m[0] ? 0 : 2;
-    const all = stretched(end, m.map(v => -v)), lo = all.slice(0, 3).map(Math.floor), hi = all.slice(3).map(Math.floor), down = m[a] < 0;
+    const m = to.map((v, i) => v - from[i]), end = box(e, ...to).map((v, i) => i < 3 ? v + NEAR : v - NEAR), far = Math.hypot(...m) > 0.9999900000002526, a = m[1] ? 1 : m[0] ? 0 : 2;
+    const back = m.map(v => -v), all = stretched(end, back), skin = stretched(box(e, ...to).map((v, i) => i < 3 ? v + 1e-7 : v - 1e-7), back), lo = all.slice(0, 3).map(Math.floor), hi = all.slice(3).map(Math.floor), down = m[a] < 0;
     for (let i = 0; i <= hi[a] - lo[a]; i++) {
       const c = [0, 0, 0], p = (a + 1) % 3, q = (a + 2) % 3; c[a] = down ? hi[a] - i : lo[a] + i;
       for (c[q] = lo[q]; c[q] <= hi[q]; c[q]++) for (c[p] = lo[p]; c[p] <= hi[p]; c[p]++) {
-        const k = K(...c), s = w.get(...c); if (seen.has(k) || !s.kind.inside || e.dead) continue;
-        if (s.kind.insideOf && !s.kind.insideOf(s).some(b => meet(shifted(b, ...c), all))) continue;
-        seen.add(k); s.kind.inside(w, s, ...c, e, far || meet(end, shifted(FULL[0], ...c)));
+        const k = K(...c), s = w.get(...c); if (seen.has(k) || !(s.kind.inside || e.item && s.fluid) || e.dead) continue;
+        const into = s.kind.inside && (!s.kind.insideOf || s.kind.insideOf(s, e).some(b => meet(shifted(b, ...c), skin))), wet = e.item && s.fluid && meet([c[0], c[1], c[2], c[0] + 1, c[1] + deepAt(w, fluidOf(s), ...c), c[2] + 1], skin);
+        if (!into && !wet) continue;
+        seen.add(k);
+        if (into) s.kind.inside(w, s, ...c, e, far || meet(end, shifted(FULL[0], ...c)));
+        if (wet && !e.dead) if (fluidOf(s).lava) burns(w, e, 300, 4); else e.fire = 0;
       }
     }
   };
-  for (const [from, to] of moves) {
+  for (const [from, to, by] of moves) {
     let at = from; const m = to.map((v, i) => v - from[i]);
     if (!m[0] && !m[1] && !m[2]) { look(from, to); continue; }
-    for (const a of axesOf(m)) if (m[a]) { const next = at.slice(); next[a] += m[a]; look(at, next); at = next; }
+    for (const a of axesOf(by || m)) if (m[a]) { const next = at.slice(); next[a] += m[a]; look(at, next); at = next; }
   }
   // how far it has dropped since it last stood or was held up: after 2.5 blocks powder snow gives a little
   const dy = moves.reduce((n, [from, to]) => n + (to[1] - from[1]), 0);
   if (dy < 0) e.drop -= dy;
   if (e.ground) e.drop = 0;
 }
-// pushed by a piston; no more than half a block one way within a tick
-function pushedBy(w, e, d, by) {
+// pushed by a piston; no more than half a block one way within a tick; goesBy: the way the piston moves
+function pushedBy(w, e, d, by, goesBy = d) {
   const a = d < 2 ? 1 : d < 4 ? 2 : 0, from = [e.x, e.y, e.z], m = [0, 0, 0];
   if (!e.pushed || e.pushed.time !== w.time) e.pushed = { time: w.time, by: [0, 0, 0] };
   by *= DX[d] + DY[d] + DZ[d];
-  if (by * by > EDGE) { const was = e.pushed.by[a], to = Math.max(-0.51, Math.min(0.51, was + by)); e.pushed.by[a] = to; by = to - was; if (Math.abs(by) <= NEAR) return feels(w, e, [[from, from]]); }
+  if (!e.ghost && by * by > EDGE) { const was = e.pushed.by[a], to = Math.max(-0.51, Math.min(0.51, was + by)); e.pushed.by[a] = to; by = to - was; if (Math.abs(by) <= NEAR) return feels(w, e, [[from, from]]); }
   m[a] = by;
-  goes(w, e, m, d);
+  goes(w, e, m, goesBy);
   feels(w, e, [[from, [e.x, e.y, e.z]]]);
 }
 // a moving piston's half block: what's in its way goes along; slime throws it, honey carries what stands on it
 const depthIn = (a, d, b) => { const i = d < 2 ? 1 : d < 4 ? 2 : 0; return DX[d] + DY[d] + DZ[d] > 0 ? a[i + 3] - b[i] : b[i + 3] - a[i]; };
-function moverPushes(w, f, d, step, s, ahead, at) {
+function moverPushes(w, f, d, step, s, ahead, at, last) {
   const own = [f.x + DX[f.dir] * at, f.y + DY[f.dir] * at, f.z + DZ[f.dir] * at];
   if (s.boxes.length) {
     const round = s.boxes.map(b => shifted(b, ...own)).reduce((a, b) => a.map((v, i) => i < 3 ? Math.min(v, b[i]) : Math.max(v, b[i])));
     const whole = round.slice(), n = [DX[d], DY[d], DZ[d]]; for (let i = 0; i < 3; i++) if (n[i] > 0) whole[i + 3] += step; else if (n[i] < 0) whole[i] -= step;
-    for (const e of w.falling.filter(e => !e.dead && meet(box(e.x, e.y, e.z), whole))) {
+    for (const e of bodiesIn(w, whole, e => e.id <= last)) {
       if (f.moved.name === "slime_block") { if (DX[d]) e.vx = DX[d]; else if (DY[d]) e.vy = DY[d]; else e.vz = DZ[d]; }
-      let by = 0; const b = box(e.x, e.y, e.z);
+      let by = 0; const b = box(e);
       for (const a of ahead) if (meet(a, b)) { by = Math.max(by, depthIn(a, d, b)); if (by >= step) break; }
       if (by <= 0) continue;
       pushedBy(w, e, d, Math.min(by, step) + 0.01);
       if (!f.extending && f.source) {
         // drawn back into the piston's own place, it's put out again
-        const o = OPP[d], cell = shifted(FULL[0], f.x, f.y, f.z), now = box(e.x, e.y, e.z);
+        const o = OPP[d], cell = shifted(FULL[0], f.x, f.y, f.z), now = box(e);
         if (!meet(now, cell)) continue;
         const both = now.map((v, i) => i < 3 ? Math.max(v, cell[i]) : Math.min(v, cell[i])), out = depthIn(cell, o, now) + 0.01;
-        if (Math.abs(out - depthIn(cell, o, both) - 0.01) < 0.01) pushedBy(w, e, o, Math.min(out, step) + 0.01);
+        if (Math.abs(out - depthIn(cell, o, both) - 0.01) < 0.01) pushedBy(w, e, o, Math.min(out, step) + 0.01, d);
       }
     }
   }
   if (f.moved.name === "honey_block" && d > 1) {
     const top = f.moved.boxes.reduce((a, b) => Math.max(a, b[4]), 0), a = shifted([0, top, 0, 1, 1.5000010000000001, 1], ...own);
-    for (const e of w.falling.filter(e => !e.dead && meet(box(e.x, e.y, e.z), a) && e.ground &&
+    for (const e of bodiesIn(w, a, e => e.ground &&
       (e.under && K(...e.under) === f.k || e.x >= a[0] && e.x <= a[3] && e.z >= a[2] && e.z <= a[5]))) pushedBy(w, e, d, step);
   }
 }
 
-// how many falling blocks reach into an area of a block's place
-const fallenIn = (w, a, x, y, z) => { let n = 0; if (w.falling.length) { const b = shifted(a, x, y, z); for (const e of w.falling) if (!e.dead && meet(box(e.x, e.y, e.z), b)) n++; } return n; };
+// how many falling blocks and items reach into an area of a block's place
+const fallenIn = (w, a, x, y, z) => { let n = 0; if (w.bodies.length) { const b = shifted(a, x, y, z); for (const e of w.bodies) if (!e.dead && meet(box(e), b)) n++; } return n; };
+
+// ----- items -----
+// What's thrown, dropped or spilled lies about as an entity: it falls and slides, drifts with water, is pushed out of blocks it's stuck in, joins others
+// of its kind, burns, and goes after five minutes. Every fourth tick is enough for one lying still. What it throws its dice with is its own.
+function newItem(w, id, n, x, y, z, v) {
+  if (!(n > 0)) return null;
+  const rand = new JavaRandom(w.wild ? w.dice.next(31) : BigInt(w.beat) * 2654435761n + 7919n * BigInt(w.made)), e = body(w, { item: plain(id), n, wide: 0.125, high: 0.25, reach: Math.fround(0.999999), rand, age: 0, health: 5, fire: 0, ghost: false, wet: 0, hot: 0, last: null }, x, y, z);
+  for (let k = 0; k < 4; k++) rand.next(32);   // (its long name)
+  rand.nextFloat(); rand.nextFloat();
+  // it starts its own way, whatever way it's then thrown
+  if (!v || !v.given) [e.vx, e.vy, e.vz] = [rand.nextDouble() * 0.2 - 0.1, 0.2, rand.nextDouble() * 0.2 - 0.1];
+  if (v) [e.vx, e.vy, e.vz] = v;
+  return e;
+}
+// what a block drops when a change breaks it; `unrun` keeps where that's left to chance
+function dropsOf(w, s, x, y, z) {
+  const list = w.T.F.loot(s.name, s.drops), f = w.be.get(K(x, y, z));
+  if (!list) { w.unrun.add(K(x, y, z)); return; }
+  for (let [id, n] of list) {
+    if (s.kind === shulker && f && id === s.name && !f.c.isEmpty()) id += "(" + f.items.map((t, i) => empty(t) ? "" : `${i}.${plain(t.id)}.${t.n}`).filter(Boolean).join("+") + ")";
+    const at = v => v + 0.5 + (w.rand.nextDouble() * 0.5 - 0.25), px = at(x), py = at(y) - 0.125, pz = at(z);
+    newItem(w, id, n, px, py, pz);
+  }
+}
+const most = (w, e) => stackOf(w.T.F, e.item);
+function hurt(w, e, by) {
+  e.health = Math.trunc(e.health - by); if (e.health > 0) return;
+  e.dead = true;
+  // a box that's destroyed leaves what was in it
+  const held = /\((.*)\)$/.exec(e.item);
+  if (held) for (const h of held[1].split("+")) { const [, id, n] = h.split("."); newItem(w, id, +n, e.x, e.y, e.z); }
+}
+function burns(w, e, ticks, by) { if (!e.item || w.T.F.is("fireproof", bare(e.item))) return; e.fire = Math.max(e.fire, ticks); hurt(w, e, by); }
+const unit = v => { const l = Math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2); return l < Math.fround(1e-5) ? [0, 0, 0] : v.map(c => c / l); };
+const NINTH = n => Math.fround(n / 9), deepAt = (w, f, x, y, z) => sameFluid(fluidIn(w.get(x, y + 1, z)), f.lava) ? 1 : NINTH(f.amount);
+// which way a fluid runs at a place, one long
+function runs(w, f, x, y, z) {
+  const v = [0, 0, 0], own = NINTH(f.amount), goesOn = g => !g.amount || g.lava === f.lava;
+  for (const d of FLAT) {
+    const nx = x + DX[d], nz = z + DZ[d], n = w.get(nx, y, nz), g = fluidIn(n); if (!goesOn(g)) continue;
+    let h = NINTH(g.amount), by = 0;
+    if (h > 0) by = Math.fround(own - h);
+    else if (!w.T.F.flowsBy(n.name, n.firm)) continue;
+    else { const b = fluidIn(w.get(nx, y - 1, nz)); if (goesOn(b) && (h = NINTH(b.amount)) > 0) by = Math.fround(own - Math.fround(h - Math.fround(0.8888889))); }
+    v[0] += Math.fround(DX[d] * by); v[2] += Math.fround(DZ[d] * by);
+  }
+  if (f.falling) for (const d of FLAT) {
+    const stops = up => { const s = w.get(x + DX[d], y + up, z + DZ[d]); return !sameFluid(fluidIn(s), f.lava) && !/^(ice|frosted_ice|brittle_ice)$/.test(s.name) && !!(s.sturdy & bit(d)); };
+    if (stops(0) || stops(1)) { const u = unit(v); return unit([u[0], u[1] - 6, u[2]]); }
+  }
+  return unit(v);
+}
+// how deep it's in water and lava, and where their currents take it
+function wades(w, e, first) {
+  const b = box(e), lo = b.slice(0, 3).map(v => Math.floor(v + 0.001)), hi = b.slice(3).map(v => Math.ceil(v - 0.001) - 1), in_ = [[0, 0, [0, 0, 0]], [0, 0, [0, 0, 0]]];
+  for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+    const s = w.get(x, y, z); if (!s.fluid) continue;
+    const f = fluidOf(s), top = y + deepAt(w, f, x, y, z), t = in_[+f.lava]; if (top < b[1] + 0.001) continue;
+    t[0] = Math.max(top - b[1], t[0]);
+    const v = runs(w, f, x, y, z), k = t[0] < 0.4 ? t[0] : 1;
+    for (let i = 0; i < 3; i++) t[2][i] += v[i] * k;
+    t[1]++;
+  }
+  const was = e.wet;
+  e.wet = in_[0][0]; e.hot = in_[1][0];
+  if (e.wet > 0) { if (!was && !first) for (let k = 0; k < 32; k++) k < 2 ? e.rand.nextFloat() : e.rand.nextDouble(); e.drop = 0; }
+  in_.forEach(([, n, v], i) => {
+    if (!n || v[0] ** 2 + v[1] ** 2 + v[2] ** 2 < Math.fround(1e-5)) return;
+    v = unit(v).map(c => c * (i ? 0.0023333333333333335 : 0.014));
+    const l = Math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2);
+    if ((e.vx + v[0]) ** 2 + (e.vz + v[2]) ** 2 < 9e-6 && l > Math.fround(1e-5) && l < 0.0045000000000000005) v = unit(v).map(c => c * 0.0045000000000000005);
+    e.vx += v[0]; e.vy += v[1]; e.vz += v[2];
+  });
+}
+function itemTick(w, e) {
+  e.time++; e.ox = e.x; e.oy = e.y; e.oz = e.z;
+  wades(w, e, e.time === 1);
+  if (e.fire > 0) { if (e.fire % 20 === 0 && !e.hot) hurt(w, e, 1); e.fire--; }
+  if (e.dead) return;
+  if (e.y < Math.min(-128, w.low - 200)) { e.dead = true; return; }
+  const deep = Math.fround(0.1);
+  if (e.wet > deep || e.hot > deep) {
+    const k = e.wet > deep ? Math.fround(0.99) : Math.fround(0.95);
+    e.vx *= k; e.vz *= k; if (e.vy < Math.fround(0.06)) e.vy += Math.fround(5e-4);
+  } else e.vy -= 0.04;
+  const b = box(e).map((v, i) => i < 3 ? v + EDGE : v - EDGE);
+  e.ghost = solids(w, b, e, -1).length > 0;
+  if (e.ghost) comesOut(w, e);
+  if (!e.ground || e.vx ** 2 + e.vz ** 2 > Math.fround(1e-5) || (e.time + e.num) % 4 === 0) {
+    e.moves = [];
+    goes(w, e, [e.vx, e.vy, e.vz]);
+    const at = [e.x, e.y, e.z], n = e.moves.length, end = n ? e.moves[n - 1][1] : null;
+    if (!n) e.moves.push([[e.ox, e.oy, e.oz], at]); else if ((end[0] - at[0]) ** 2 + (end[1] - at[1]) ** 2 + (end[2] - at[2]) ** 2 > 1e-20) e.moves.push([end, at]);
+    if (!e.ghost) e.last = e.moves;
+    feels(w, e, e.moves);
+    const k = e.ground ? Math.fround(w.T.F.slip(w.isGround(Math.floor(e.y - e.reach)) ? "stone" : w.get(...below(w, e, e.reach)).name) * Math.fround(0.98)) : DRAG;
+    e.vx *= k; e.vy *= DRAG; e.vz *= k;
+    if (e.ground && e.vy < 0) e.vy *= -0.5;
+  } else if (e.last) feels(w, e, e.last);
+  if (e.dead) return;
+  const still = Math.floor(e.ox) === Math.floor(e.x) && Math.floor(e.oy) === Math.floor(e.y) && Math.floor(e.oz) === Math.floor(e.z);
+  if (e.time % (still ? 40 : 2) === 0) mixes(w, e);
+  if (e.dead) return;
+  e.age++;
+  wades(w, e);
+  if (e.age >= 6000) e.dead = true;
+}
+// stuck in a block it goes for the nearest side that's open, through what's there
+function comesOut(w, e) {
+  const y = e.y + e.high / 2, c = [Math.floor(e.x), Math.floor(y), Math.floor(e.z)], at = [e.x - c[0], y - c[1], e.z - c[2]];
+  let to = U, least = Infinity;
+  for (const d of [N, S, W, E, U]) {
+    const i = d < 2 ? 1 : d < 4 ? 2 : 0, far = DX[d] + DY[d] + DZ[d] > 0 ? 1 - at[i] : at[i], p = [c[0] + DX[d], c[1] + DY[d], c[2] + DZ[d]];
+    if (far < least && !w.isGround(p[1]) && !isWhole(boxesAt(w, w.raw(...p), ...p))) { least = far; to = d; }
+  }
+  const v = Math.fround(Math.fround(e.rand.nextFloat() * Math.fround(0.2)) + Math.fround(0.1));
+  e.vx *= 0.75; e.vy *= 0.75; e.vz *= 0.75;
+  if (DX[to]) e.vx = DX[to] * v; else if (DY[to]) e.vy = DY[to] * v; else e.vz = DZ[to] * v;
+}
+// stacks of the same thing beside each other become one, if it all fits: the smaller goes to the bigger, or to the other one
+function mixes(w, e) {
+  const max = most(w, e); if (e.n >= max) return;
+  const a = box(e); a[0] -= 0.5; a[2] -= 0.5; a[3] += 0.5; a[5] += 0.5;
+  for (const o of bodiesIn(w, a, o => o !== e && o.item === e.item)) {
+    if (o.dead || o.n + e.n > max || o.n >= max) continue;
+    const [to, from] = o.n < e.n ? [e, o] : [o, e];
+    to.n += from.n; to.age = Math.min(to.age, from.age); from.dead = true;
+    if (e.dead) return;
+  }
+}
+const flames = by => ({ inside: (w, s, x, y, z, e) => burns(w, e, 160, by) });
+const cactus = { inside(w, s, x, y, z, e) { if (e.item && !w.T.F.is("cactusproof", bare(e.item))) hurt(w, e, 1); } };
+const lavaPot = { ...READS.lava_cauldron, insideOf: s => s.boxes.concat([[0.125, 0.25, 0.125, 0.875, 0.9375, 0.875]]), inside: (w, s, x, y, z, e) => burns(w, e, 300, 4) };
 
 const isPowder = s => /_concrete_powder$/.test(s.name), wetHere = (w, x, y, z) => { const f = fluidOf(w.get(x, y, z)); return !!f && !f.lava; };
 // powder sets when water touches it anywhere but underneath, where only water it's in itself counts
@@ -2522,10 +2758,10 @@ function fallTick(w, e) {
         if ("waterlogged" in e.s.p && f && f.source && !f.lava) e.s = w.T.with(e.s, "waterlogged", true);
         w.set(x, y, z, e.s, TELLS | SHOWS);
         if (powder && (f && !f.lava || powderSets(w, x, y, z))) w.set(x, y, z, concreteOf(w, e.s), TELLS | SHOWS);
-      } else w.unrun.add(K(x, y, z));
+      } else newItem(w, e.s.name, 1, e.x, e.y, e.z);
       return;
     }
-  } else if (e.time > 600 || e.time > 100 && y < -2000) { e.dead = true; w.unrun.add(K(x, y, z)); return; }
+  } else if (e.time > 600 || e.time > 100 && y < -2000) { e.dead = true; newItem(w, e.s.name, 1, e.x, e.y, e.z); return; }
   e.vx *= DRAG; e.vy *= DRAG; e.vz *= DRAG;
 }
 const waits = s => s.name === "dragon_egg" ? 5 : 2;
@@ -2574,15 +2810,21 @@ const campfire = { shape(w, s, x, y, z, d, nx, ny, nz, ns) { return d === D ? w.
 // what else does something to what falls through it
 const cobweb = { inside(w, s, x, y, z, e) { e.stuck = [0.25, Math.fround(0.05), 0.25]; e.drop = 0; } };
 const honey = {
-  insideOf: s => s.boxes,
   inside(w, s, x, y, z, e) {
-    const v = e.vy / DRAG + 0.08, wide = 0.4375 + HALF_WIDE;
+    const v = e.vy / DRAG + 0.08, wide = 0.4375 + e.wide;
     if (e.ground || e.y > y + 0.9375 - EDGE || v >= -0.08 || !(Math.abs(x + 0.5 - e.x) + EDGE > wide || Math.abs(z + 0.5 - e.z) + EDGE > wide)) return;
     if (v < -0.13) { e.vx *= -0.05 / v; e.vz *= -0.05 / v; }
     e.vy = (-0.05 - 0.08) * DRAG; e.drop = 0;
   },
 };
-const snowdrift = { inside(w, s, x, y, z, e) { e.stuck = [Math.fround(0.9), 1.5, Math.fround(0.9)]; e.drop = 0; } };
+const snowdrift = {
+  insideOf: (s, e) => e.drop > 2.5 ? SUNK : FULL,
+  inside(w, s, x, y, z, e) {
+    e.stuck = [Math.fround(0.9), 1.5, Math.fround(0.9)]; e.drop = 0;
+    if ((e.vx || e.vz) && w.rand.nextInt(2)) { w.rand.nextFloat(); w.rand.nextFloat(); } // the flakes it stirs up
+    if (e.fire > 0) { w.breakAt(x, y, z, DEPTH, false); e.fire = 0; }
+  },
+};
 // ----- water and lava -----
 // A flow looks again some ticks after something near it changed: what isn't a source takes its height from beside and above it, runs dry
 // with nothing to feed it, then spreads, down first, else to the sides that reach a drop soonest. It washes small things away and
@@ -2598,7 +2840,15 @@ const holdsWater = s => "waterlogged" in s.p || /^(tall_)?seagrass$|^kelp(_plant
 const canHold = s => holdsWater(s) || washed(s);
 const canTake = (s, f) => !holdsWater(s) || "waterlogged" in s.p && !(s.p.type === "double") && f.source && !f.lava;
 const sameFluid = (f, lava) => f.amount > 0 && f.lava === lava;
-const isWhole = l => l.length === 1 && FULL[0].every((v, i) => l[0][i] === v);
+// is it exactly the whole place? (a piston drawn in and its head are, together)
+function isWhole(l) {
+  if (l.length < 2) return l.length === 1 && FULL[0].every((v, i) => l[0][i] === v);
+  if (l.some(b => b.some((v, i) => i < 3 ? v < 0 : v > 1))) return false;
+  const cuts = [0, 1, 2].map(a => [...new Set([0, 1, ...l.flatMap(b => [b[a], b[a + 3]])])].sort((p, q) => p - q));
+  for (let i = 1; i < cuts[0].length; i++) for (let j = 1; j < cuts[1].length; j++) for (let k = 1; k < cuts[2].length; k++)
+    if (!l.some(b => b[0] < cuts[0][i] && b[3] >= cuts[0][i] && b[1] < cuts[1][j] && b[4] >= cuts[1][j] && b[2] < cuts[2][k] && b[5] >= cuts[2][k])) return false;
+  return true;
+}
 const boxesAt = (w, s, x, y, z) => s.moving ? moverBoxes(w, x, y, z) : s.boxes;
 // do the faces two blocks turn to each other leave a gap between them?
 const gaps = new Map();
@@ -2766,7 +3016,7 @@ const geyser = {
   turns: s => /^(erupting|continuous)$/.test(s.v.potent_sulfur_state),
   turn(w, f) {
     const { x, y, z } = f; let gas = y + 1, tall = 0;
-    if (!w.falling.length) return;
+    if (!w.bodies.length) return;
     for (;; gas++) {
       if (gas > y + 5) return;
       const s = w.get(x, gas, z), g = fluidIn(s), open = letsGas(w, s, x, gas, z, y);
@@ -2775,24 +3025,25 @@ const geyser = {
     const deep = gas - y - 1;
     while (tall < 6 * deep && letsGas(w, w.get(x, y + 1 + tall, z), x, y + 1 + tall, z, y)) tall++;
     const a = [x, y + 1, z, x + 1, y + 1 + Math.max(1, tall), z + 1];
-    for (const e of w.falling) if (!e.dead && meet(box(e.x, e.y, e.z), a) && e.vy < Math.fround(0.3) + deep * 0.1) e.vy += Math.fround(0.2);
+    for (const e of w.bodies) if (!e.dead && meet(box(e), a) && e.vy < Math.fround(0.3) + deep * 0.1) e.vy += Math.fround(0.2);
   },
 };
 
 
 const KINDS = {
+  fire: flames(1), soul_fire: flames(2), cactus,
   snow: snowLayer, torch: standing, soul_torch: standing, copper_torch: standing, moss_carpet: carpet, cobweb, honey_block: honey, powder_snow: snowdrift, bubble_column: bubbles, water: fluidKind, lava: fluidKind, potent_sulfur: geyser,
   ladder, campfire, soul_campfire: campfire, grass_block: snowy, podzol: snowy, mycelium: snowy, mushroom_stem: mushroom, red_mushroom_block: mushroom, brown_mushroom_block: mushroom,
   target, daylight_detector: daylight, scaffolding, tripwire: strand, tripwire_hook: hook,
   rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
-  ...READS,
+  ...READS, lava_cauldron: lavaPot,
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
   repeater, redstone_wire: dust, comparator, observer, note_block: noteBlock,
   piston: pistonKind(false), sticky_piston: pistonKind(true), piston_head: pistonHead,
   lectern, jukebox, chiseled_bookshelf: bookshelf, decorated_pot: pot, crafter, furnace, blast_furnace: furnace, smoker: furnace, brewing_stand: brewer,
   hopper, dropper: dispenserKind(true), dispenser: dispenserKind(false), chest, trapped_chest: chest, barrel: store(27),
 };
-const shulker = store(27);
+const shulker = store(27, { leaves: null });
 function kindOf(name) {
   return KINDS[name] || (/_button$/.test(name) ? button : /_trapdoor$/.test(name) ? trapdoor : /_door$/.test(name) ? door :
     /_fence_gate$/.test(name) ? gate : /candle_cake$/.test(name) ? candleCake : /copper_golem_statue$/.test(name) ? statue : /copper_bulb$/.test(name) ? bulb : /shulker_box$/.test(name) ? shulker : /copper_chest$/.test(name) ? copperChest : /_shelf$/.test(name) ? shelf :
@@ -2803,5 +3054,5 @@ function kindOf(name) {
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file
-function open(opts = {}) { const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; return w; }
+function open(opts = {}) { const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; w.wild = !!opts.wild; return w; }
 module.exports = { open, World, hashOrder, skyDark, sunAt, dayLook };

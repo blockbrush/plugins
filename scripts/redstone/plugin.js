@@ -1,6 +1,7 @@
 // Runs the redstone in the build: reads the blocks, lets them go in the simulator below, and shows what changes with view.look.
 // The build itself is never touched.
-//   CORE   the simulator, scripts/redstone/core.js: the game's rules, blocks and clicks in, changed blocks out after every tick
+//   CORE   the simulator, scripts/redstone/core.js: the game's rules, blocks and clicks in, changed blocks out after every tick.
+//          Its dice run on from another number at every Start over (`wild`), so what works only most of the time shows
 //   FACTS  scripts/redstone/facts.js: what the game says about each block
 // This part is written by hand in scripts/redstone/plugin.js. main.js is made from the three by scripts/redstone/build.js.
 function tester(CORE, FACTS) {
@@ -19,6 +20,7 @@ function tester(CORE, FACTS) {
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
   let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
   let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
+  let thrown = false, lying0 = "";   // has anything been thrown or dropped since the start; what the panel says of it
 
   // The time of day and the weather, asked for only while the build has a daylight detector. `day` and `weather` are what the player
   // picked last, so Start over goes back to them; the clock goes on from there with the ticks.
@@ -86,7 +88,7 @@ function tester(CORE, FACTS) {
   async function begin() {
     const got = await read(true);
     stopWatch();
-    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false;
+    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false; thrown = false;
     if (!got) { lit = false; base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
     base = got;
     const blocks = [];
@@ -100,7 +102,7 @@ function tester(CORE, FACTS) {
     for (const [k, s] of base) if (STILL.test(s)) { const name = s.split("[")[0]; missed("still " + name, name, words(name) + " does nothing here", k); }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
-    sim = CORE.open({ facts: FACTS }); falling = new Map();
+    sim = CORE.open({ facts: FACTS, wild: true, seed: 1 + Math.floor(Math.random() * 2e9) }); falling = new Map();
     sim.ground = lo[1];   // what falls stops on the ground the build stands on
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
     sim.sky(day, weather);
@@ -134,7 +136,7 @@ function tester(CORE, FACTS) {
   }
   function step() {
     const now = sim.tick(1)[0];
-    absorb(now.changed); drop(now.falling);
+    absorb(now.changed); drop(now.falling); if (now.items.length) thrown = true;
     ticks++;
     notRun();
   }
@@ -172,10 +174,10 @@ function tester(CORE, FACTS) {
       seenLost().add(id);
       if (held.has(k)) continue;
       const name = sim.raw(x, y, z).name;
-      if (made) { if (name === "crafter") missed("craft", name, "Crafting isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
-      else if (/^(dispenser|dropper|crafter)$/.test(name)) missed("throw", name, "What it throws out isn't followed", k);
+      if (made) { if (name === "crafter") missed("craft", name, "This recipe isn't run", k); else missed("brew", name, "Brewing isn't run", k); }
+      else if (name === "dispenser") missed("throw", name, "What it shoots or lights isn't run", k);
       else if (name === "potent_sulfur") missed("geyser", name, "A geyser over magma comes and goes by chance, so it isn't run", k);
-      else missed("drop", "air", "Items from broken blocks aren't followed", k);
+      else missed("drop", "air", "Some of what a broken block leaves isn't followed", k);
     }
   }
   // Ticks by the clock. A circuit too big for that runs as fast as it can, and the picture still comes along.
@@ -265,8 +267,16 @@ function tester(CORE, FACTS) {
     if (isUsed(s.name)) spot = at;
     await flush(); await tell(true);
   }
+  // what lies in a place or on top of it
+  function heap(x, y, z) {
+    const all = new Map();
+    for (const e of sim.lying()) if (Math.floor(e[0]) === x && Math.floor(e[2]) === z && e[1] >= y - 0.01 && e[1] < y + 1.55) all.set(e[3], (all.get(e[3]) || 0) + e[4]);
+    return [...all].map(([it, n]) => ({ ...item(it), value: n + (n === 1 ? " lies here" : " lie here") }));
+  }
+  const item = it => { const id = it.split(/[#(]/)[0]; return { ...(FACTS.has(id) ? { block: "minecraft:" + id } : null), text: words(id) + (id !== it ? ", named or changed" : "") }; };
   // the block clicked, in a few words
-  function about([x, y, z]) {
+  function about(at) { return [...blockAt(at), ...heap(...at)]; }
+  function blockAt([x, y, z]) {
     const k = keyOf(x, y, z), f = moving.get(k), s = sim.raw(x, y, z), name = f ? f.carries.split("[")[0] : s.name, rows = [];
     const say = (value, more) => rows.unshift({ ...(FACTS.has(name) && !s.air ? { block: "minecraft:" + name } : null), text: words(name), value }, ...(more || []));
     if (f) say("on its way");
@@ -284,7 +294,7 @@ function tester(CORE, FACTS) {
       say(p ? "gets signal " + p : "gets no signal");
       if (what && what[0] === "{") {
         const items = what.slice(1, -1).split(",").filter(Boolean).map(t => t.split(":"));
-        for (const [, it, n] of items) { const [id, more] = it.split("#"); rows.push({ ...(FACTS.has(id) ? { block: "minecraft:" + id } : null), text: words(id) + (more ? ", named or changed" : ""), value: +n }); }
+        for (const [, it, n] of items) rows.push({ ...item(it), value: +n });
         if (!items.length) rows.push({ text: "Nothing in it" });
       }
     }
@@ -296,6 +306,13 @@ function tester(CORE, FACTS) {
     if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
     const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.` + (lit && sim ? ` It's ${clock(sim.day)}.` : "");
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
+  }
+  // Items are moved as in the game but not drawn, so the panel says how many there are
+  function onGround() {
+    if (!sim || broken) return "";
+    const n = sim.lying().reduce((sum, e) => sum + e[4], 0);
+    if (n) thrown = true; else if (!thrown) return "";
+    return (n ? n === 1 ? "1 item lies on the ground." : n + " items lie on the ground." : "Nothing lies on the ground now.") + " Items aren't drawn. They're thrown a little differently after every Start over, as in the game.";
   }
   // the panel's words, a few times a second at most, and only when they say something new
   let told = 0, telling = false, again = false;
@@ -309,11 +326,13 @@ function tester(CORE, FACTS) {
       const rows = JSON.stringify([here, off]), fields = [];
       if (text !== words0) { words0 = text; fields.push({ id: "status", kind: "note", text }); }
       if (rows !== rows0) { rows0 = rows; fields.push({ id: "here", kind: "list", rows: here, hidden: !here.length }, { id: "off", kind: "list", rows: off, hidden: !off.length }); }
+      const lying = onGround();
+      if (lying !== lying0) { lying0 = lying; fields.push({ id: "lying", hidden: !lying, ...(lying ? { kind: "note", text: lying } : null) }); }
       const sky = !lit || !sim ? "" : t < handsOff ? sky0 : hours(sim.day) + weather;
       if (sky !== sky0) { sky0 = sky; fields.push({ id: "time", hidden: !sky, ...(sky ? { value: hours(sim.day) } : null) }, { id: "weather", hidden: !sky }, { id: "sky", hidden: !sky }); }
       if (fields.length) await blockbrush.panel.update({ fields });
       await mark();
-    } catch (e) { if (e.code !== "stopped" && e.code !== "rate-limited") throw e; words0 = rows0 = ""; sky0 = "?"; }
+    } catch (e) { if (e.code !== "stopped" && e.code !== "rate-limited") throw e; words0 = rows0 = ""; sky0 = lying0 = "?"; }
     finally { telling = false; }
     if (again) { again = false; return tell(true); }
   }
@@ -387,6 +406,7 @@ function tester(CORE, FACTS) {
         { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "status", kind: "note", text: "Reading the build." },
+        { id: "lying", kind: "note", text: "Nothing lies on the ground.", hidden: true },
         { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
         { id: "time", kind: "slider", label: "Time of day in hours", min: 0, max: 23.9, step: 0.1, value: 12, live: true, hidden: true },
         { id: "weather", kind: "choice", label: "Weather", value: "clear", options: [{ value: "clear", label: "Clear" }, { value: "rain", label: "Rain" }, { value: "thunder", label: "Thunder" }], hidden: true },

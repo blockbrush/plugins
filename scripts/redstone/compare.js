@@ -1,7 +1,7 @@
 // Runs one script on two machines with the lab's interface (the core and the lab) and finds the first point they disagree.
 //   const d = await compare(core, lab, script);   null when they agree everywhere, else the first difference
 //   explain(script, d)                            that difference in words, then the script, ready to paste and run again
-// A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z, how] } | { put: [x, y, z, state] } | { sky: [time, weather, slow] } | { tick: n }],
+// A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z, how] } | { put: [x, y, z, state] } | { sky: [time, weather, slow] } | { drop: [x, y, z, vx, vy, vz, item, n] } | { tick: n }],
 //   sky: [time, weather] at the start: noon and clear when it's left out and there's a daylight detector }
 //   raw and wake: load(blocks, mode, room); put: load([], "raw", room), then put each block in the order listed.
 //   room is every position a block or step names, so the space holds whatever comes later.
@@ -24,6 +24,8 @@ const byPos = (p, q) => p[1] - q[1] || p[2] - q[2] || p[0] - q[0] || isFrame(p[3
 const isFrame = s => /^(glow_)?item_frame\b/.test(s) ? 1 : s[0] === "*" ? 2 : 0;
 // a block in the air, listed with the changes at every tick: "*sand 0.5,3.94,0.5 0,-0.0392,0", where it is and how fast it goes
 const fine = v => (Math.round(v * 1e4) / 1e4 || 0);
+// an item the same way: "*2 stick 0.5,3.94,0.5 0,-0.0392,0"
+const lying = i => [...i.slice(0, 3).map(v => Math.floor(fine(v))), `*${i[4]} ${i[3]} ${i.slice(0, 3).map(fine)} ${i.slice(5, 8).map(fine)}`];
 const inAir = f => [...f.slice(0, 3).map(v => Math.floor(fine(v))), `*${canon(f[3])} ${f.slice(0, 3).map(fine)} ${f.slice(4, 7).map(fine)}`];
 // what a moving piston carries is a block state too
 const more = m => typeof m === "string" && m[0] === "~" ? m.replace(/^~([^~]*)~/, (_, s) => "~" + canon(s) + "~") : m;
@@ -37,7 +39,7 @@ function errKind(e) {
 }
 function room(script) {
   const r = script.blocks.map(b => b.slice(0, 3));
-  for (const s of script.steps || []) if (s.use) r.push(s.use.slice(0, 3)); else if (s.put) r.push(s.put.slice(0, 3));
+  for (const s of script.steps || []) if (s.use) r.push(s.use.slice(0, 3)); else if (s.put) r.push(s.put.slice(0, 3)); else if (s.drop) r.push(s.drop.slice(0, 3).map(Math.floor));
   return r;
 }
 
@@ -62,11 +64,12 @@ async function trace(m, script) {
       const s = script.steps[step]; tick = null;
       if (s.use) { await m.use(...s.use); out.push({ step, tick, all: tidy(await m.all()) }); }
       else if (s.sky) await m.sky(...s.sky);
+      else if (s.drop) { await m.drop(...s.drop); out.push({ step, tick, all: tidy(await m.all()) }); }
       else if (s.put) { await m.put(...s.put); out.push({ step, tick, all: tidy(await m.all()) }); }
       else if (s.tick) {
         const T = await m.tick(s.tick);
         if (!Array.isArray(T) || T.length !== s.tick) throw new Error(`tick(${s.tick}) gave ${Array.isArray(T) ? T.length : typeof T} ticks`);
-        T.forEach((t, i) => out.push({ step, tick: i + 1, waiting: t.waiting, changed: tidy(t.changed.concat((t.falling || []).map(inAir))) }));
+        T.forEach((t, i) => out.push({ step, tick: i + 1, waiting: t.waiting, changed: tidy(t.changed.concat((t.falling || []).map(inAir), (t.items || []).map(lying))) }));
       } else throw new Error("unknown step " + JSON.stringify(s));
     }
   } catch (e) { out.push({ step, tick, error: String(e && e.message || e), kind: errKind(e) }); }

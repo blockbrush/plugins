@@ -20,8 +20,13 @@
 //   sky time weather [slow] the time of day and "clear", "rain" or "thunder"; slow lets the weather come over five seconds, as in the game. After a
 //                           box the game's own time is a multiple of 20, as daylight detectors look every 20 ticks of it
 //   sun                     for every time of day "u <the sun's angle> <how much darker the sky is when clear> <in rain> <in thunder>"
-//   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
-//   Dropped items and experience are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
+//   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them), and
+//                           from n + 500000 more for each before a wake, put, use or drop. What an entity throws its own dice with starts from a number that goes by
+//                           the tick and its number too: in the game it's the clock, so "own" stands in for the method that reads it. Entities are
+//                           numbered afresh in every tick, as one lying still only moves every fourth tick, counted by its number
+//   drop x y z vx vy vz item n   an item in the air there, moving so fast
+//   Dropped items are left alone: "tick" lists those in the space, "i item n x y z vx vy vz" in ten thousandths, as "f" lists falling blocks.
+//   Experience is taken away after every put, use and tick: the simulator doesn't run it.
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
 //   a lectern's "{page:written_book:pages}", which is how it's filled too), a comparator's in its output, "=n";
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
@@ -62,6 +67,33 @@ public class Lab {
   static boolean lit;       // a sky was set: light is worked out by the end of every tick, not whenever the light's own thread gets to it
   static boolean escaped;   // a piston pushed something out of the space: the next emptying has to look further
 
+  // An entity's own random numbers start from the clock. As the server starts, this class goes in as its own agent and has the method
+  // that reads the clock ask here instead, which goes by the tick and by how many were made in it before
+  static boolean fixed;
+  static long made = 1;
+  public static long own() { return fixed && seed != Long.MIN_VALUE ? beat * 2654435761L + 7919L * (counter.get() - first) : (made += 0x9E3779B97F4A7C15L) ^ System.nanoTime(); }
+  public static void premain(String args, java.lang.instrument.Instrumentation in) {
+    in.addTransformer(new java.lang.instrument.ClassFileTransformer() {
+      public byte[] transform(ClassLoader l, String name, Class<?> c, java.security.ProtectionDomain d, byte[] was) {
+        if (!"net/minecraft/world/level/levelgen/RandomSupport".equals(name)) return null;
+        var f = java.lang.classfile.ClassFile.of(); var lab = java.lang.constant.ClassDesc.of("Lab");
+        return f.transformClass(f.parse(was), java.lang.classfile.ClassTransform.transformingMethods(m -> m.methodName().equalsString("generateUniqueSeed"), (b, e) -> {
+          if (e instanceof java.lang.classfile.CodeModel) b.withCode(k -> k.invokestatic(lab, "own", java.lang.constant.MethodTypeDesc.ofDescriptor("()J")).lreturn()); else b.with(e);
+        }));
+      }
+    });
+  }
+  static java.util.concurrent.atomic.AtomicInteger counter;
+  static int first;
+  static long beat, orders;
+  // the entities made from here on are numbered from one more than a multiple of four
+  static void ids() throws Exception {
+    if (counter == null) { Field f = ServerLevel.class.getDeclaredField("ENTITY_COUNTER"); f.setAccessible(true); counter = (java.util.concurrent.atomic.AtomicInteger) f.get(null); }
+    counter.set(first = (counter.get() + 4) / 4 * 4);
+  }
+  // before something done between two ticks
+  static void between() throws Exception { beat = seed + steps + 500000 * ++orders; if (seed != Long.MIN_VALUE) level.getRandom().setSeed(beat); ids(); fixed = true; }
+
   public static void main(String[] args) throws Exception {
     out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, "UTF-8");
     System.setOut(System.err);
@@ -71,6 +103,13 @@ public class Lab {
     server = find();
     while (!server.isReady()) Thread.sleep(20);
     level = server.overworld();
+    // What flew off to where nothing is loaded isn't written down, or it would come back in a later circuit and take its items' names
+    field(level.getEntityManager(), "permanentStorage", new net.minecraft.world.level.entity.EntityPersistentStorage<net.minecraft.world.entity.Entity>() {
+      public java.util.concurrent.CompletableFuture<net.minecraft.world.level.entity.ChunkEntities<net.minecraft.world.entity.Entity>> loadEntities(net.minecraft.world.level.ChunkPos p) {
+        return java.util.concurrent.CompletableFuture.completedFuture(new net.minecraft.world.level.entity.ChunkEntities<>(p, List.of())); }
+      public void storeEntities(net.minecraft.world.level.entity.ChunkEntities<net.minecraft.world.entity.Entity> c) {}
+      public void flush(boolean now) {}
+    });
     tickServer = MinecraftServer.class.getDeclaredMethod("tickServer", BooleanSupplier.class);
     tickServer.setAccessible(true);
     pollTask = MinecraftServer.class.getDeclaredMethod("pollTask");
@@ -141,7 +180,7 @@ public class Lab {
       var it = box.getItem(i);
       if (it.isEmpty()) continue;
       if (b.length() > 1) b.append(',');
-      b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(name(it)).append(':').append(it.getCount());
+      b.append(i).append(':').append(word(it)).append(':').append(it.getCount());
     }
     b.append('}');
     if (be instanceof CrafterBlockEntity c) { StringBuilder shut = new StringBuilder(); for (int i = 0; i < 9; i++) if (c.isSlotDisabled(i)) shut.append(i); if (shut.length() > 0) b.append("shut").append(shut); }
@@ -149,7 +188,20 @@ public class Lab {
     if (be instanceof JukeboxBlockEntity j && j.getSongPlayer().isPlaying()) b.append('*');
     return b.toString();
   }
-  static String name(net.minecraft.world.item.ItemStack it) { var n = it.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME); return n == null ? "" : "#" + n.getString(); }
+  // (a rocket that flies longer than usual says so)
+  static String name(net.minecraft.world.item.ItemStack it) {
+    var f = it.get(net.minecraft.core.component.DataComponents.FIREWORKS); if (f != null && f.flightDuration() > 1) return "#flies" + f.flightDuration();
+    var n = it.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME); return n == null ? "" : "#" + n.getString(); }
+  // an item in one word: "stone", "stick#2" by its name, a shulker box with something in it "shulker_box(0.stone.3+4.dirt.1)"
+  static String word(net.minecraft.world.item.ItemStack it) {
+    StringBuilder b = new StringBuilder(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(name(it));
+    var in = it.get(net.minecraft.core.component.DataComponents.CONTAINER);
+    if (in == null) return b.toString();
+    var list = net.minecraft.core.NonNullList.withSize(27, net.minecraft.world.item.ItemStack.EMPTY); in.copyInto(list);
+    char c = '(';
+    for (int i = 0; i < 27; i++) if (!list.get(i).isEmpty()) { b.append(c).append(i).append('.').append(word(list.get(i))).append('.').append(list.get(i).getCount()); c = '+'; }
+    return c == '(' ? b.toString() : b.append(')').toString();
+  }
   static Object field(Object o, String name) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(o); }
   static void field(Object o, String name, Object v) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); f.set(o, v); }
   static int pages(LecternBlockEntity l) throws Exception { return (Integer) field(l, "pageCount"); }
@@ -186,6 +238,14 @@ public class Lab {
       out.println("f " + BlockStateParser.serialize(e.getBlockState()) + " " + fine(e.getX()) + " " + fine(e.getY()) + " " + fine(e.getZ()) + " " + fine(v.x) + " " + fine(v.y) + " " + fine(v.z));
     }
   }
+  // the items lying or flying about, the same way
+  static void items() {
+    BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
+    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b), e -> true)) {
+      var v = e.getDeltaMovement();
+      out.println("i " + word(e.getItem()) + " " + e.getItem().getCount() + " " + fine(e.getX()) + " " + fine(e.getY()) + " " + fine(e.getZ()) + " " + fine(v.x) + " " + fine(v.y) + " " + fine(v.z));
+    }
+  }
   static ItemFrame frame(BlockPos p, String facing) {
     ItemFrame got = null;
     for (ItemFrame f : frames(new BoundingBox(p))) if (f.getPos().equals(p) && f.getDirection().getName().equals(facing)) got = f;
@@ -193,11 +253,17 @@ public class Lab {
     return got;
   }
   static net.minecraft.world.item.ItemStack stack(String id, int n) {
-    // "stick#2": a stick named 2
-    String[] a = id.split("#");
+    // "stick#2": a stick named 2; "shulker_box(0.stone.3+4.dirt.1)": with things in it, as word() writes them
+    int in = id.indexOf('('); String held = in < 0 ? null : id.substring(in + 1, id.length() - 1);
+    String[] a = (in < 0 ? id : id.substring(0, in)).split("#");
     var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(a[0]));
     if (item.isEmpty()) throw new IllegalArgumentException("unknown item " + id);
     var it = new net.minecraft.world.item.ItemStack(item.get().value(), n);
+    if (held != null) {
+      var list = net.minecraft.core.NonNullList.withSize(27, net.minecraft.world.item.ItemStack.EMPTY);
+      for (String h : held.split("\\+")) { String[] b = h.split("\\."); list.set(Integer.parseInt(b[0]), stack(b[1], Integer.parseInt(b[2]))); }
+      it.set(net.minecraft.core.component.DataComponents.CONTAINER, net.minecraft.world.item.component.ItemContainerContents.fromItems(list));
+    }
     if (a.length > 1) it.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal(a[1]));
     return it;
   }
@@ -268,7 +334,7 @@ public class Lab {
         if (!ticking()) throw new IllegalStateException("the chunks never started ticking");
         step(); step();
         empty();
-        steps = 0; lit = false;
+        steps = orders = 0; lit = false;
         var data = (net.minecraft.world.level.storage.ServerLevelData) level.getLevelData();
         data.setGameTime((level.getGameTime() + 19) / 20 * 20);
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
@@ -282,9 +348,13 @@ public class Lab {
       case "sun" -> sun();
       case "seed" -> seed = Long.parseLong(a[1]);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
-      case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); watch(); }
-      case "wake" -> cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); });
-      case "use" -> { use(at(a, 1), a.length > 4 ? a[4] : null); noDrops(); watch(); }
+      case "put" -> { between(); level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noOrbs(); watch(); }
+      case "drop" -> {
+        between(); double[] v = new double[6]; for (int i = 0; i < 6; i++) v[i] = Double.parseDouble(a[i + 1]);
+        level.addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(level, v[0], v[1], v[2], stack(a[7], Integer.parseInt(a[8])), v[3], v[4], v[5]));
+      }
+      case "wake" -> { between(); cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); }); }
+      case "use" -> { between(); use(at(a, 1), a.length > 4 ? a[4] : null); noOrbs(); watch(); }
       case "all" -> {
         cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
         seenFrames = frames();
@@ -293,10 +363,12 @@ public class Lab {
       case "tick" -> {
         int n = Integer.parseInt(a[1]);
         for (int t = 1; t <= n; t++) {
-          if (seed != Long.MIN_VALUE) level.getRandom().setSeed(seed + steps);
-          steps++;
+          beat = seed + steps;
+          if (seed != Long.MIN_VALUE) level.getRandom().setSeed(beat);
+          ids(); fixed = true;
           step();
-          noDrops(); watch();
+          steps++;
+          noOrbs(); watch();
           out.println("t " + t + " " + level.getBlockTicks().count());
           cells((p, i) -> {
             BlockState s = level.getBlockState(p); String m = s.isAir() ? null : more(p);
@@ -306,7 +378,7 @@ public class Lab {
           now.forEach((k, v) -> { if (!v.equals(seenFrames.get(k))) out.println("c " + k + v); });
           seenFrames.forEach((k, v) -> { if (!now.containsKey(k)) out.println("c " + k + "] gone"); });
           seenFrames = now;
-          falling();
+          falling(); items();
         }
       }
       default -> throw new IllegalArgumentException("unknown order " + a[0]);
@@ -349,9 +421,8 @@ public class Lab {
     if (level.getGameTime() != was + 1) throw new IllegalStateException("the game went on " + (level.getGameTime() - was) + " ticks, not 1");
   }
 
-  static void noDrops() {
+  static void noOrbs() {
     BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
-    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b).inflate(8), e -> true)) e.discard();
     for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.ExperienceOrb.class, AABB.of(b).inflate(8), e -> true)) e.discard();
   }
 
@@ -378,7 +449,10 @@ public class Lab {
     level.getBlockTicks().clearArea(b);
     level.getFluidTicks().clearArea(b);
     level.clearBlockEvents(b);
-    for (var e : level.getEntities((net.minecraft.world.entity.Entity) null, AABB.of(b).inflate(8), e -> true)) e.discard();
+    List<net.minecraft.world.entity.Entity> all = new ArrayList<>(); level.getAllEntities().forEach(all::add);
+    for (var e : all) e.discard();
+    beat = -1; ids(); // what the new circuit hangs up gets names no thrown item will have
+    ((java.util.Set<?>) field(level.getEntityManager(), "knownUuids")).clear(); // the names of those that did
     seen = new BlockState[(box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1)];
     seenMore = new String[seen.length];
     Arrays.fill(seen, air);
@@ -435,7 +509,7 @@ public class Lab {
     else if (b instanceof net.minecraft.world.level.block.TripWireBlock) {
       if (s.getValue(BlockStateProperties.POWERED) || level.getBlockTicks().hasScheduledTick(p, b)) return;
       Method m = b.getClass().getDeclaredMethod("checkPressed", net.minecraft.world.level.Level.class, BlockPos.class, java.util.List.class);
-      m.setAccessible(true); m.invoke(b, level, p, java.util.List.of(new net.minecraft.world.entity.decoration.ArmorStand(level, 0, 0, 0)));
+      m.setAccessible(true); var who = new net.minecraft.world.entity.decoration.ArmorStand(level, 0, 0, 0); ids(); m.invoke(b, level, p, java.util.List.of(who));
     }
     else if (b instanceof LecternBlock) {
       var l = (LecternBlockEntity) level.getBlockEntity(p); boolean has = s.getValue(LecternBlock.HAS_BOOK);
@@ -482,14 +556,22 @@ public class Lab {
   static <T extends Comparable<T>> String all(net.minecraft.world.level.block.state.properties.Property<T> q) {
     StringBuilder b = new StringBuilder(); for (T v : q.getPossibleValues()) { if (b.length() > 0) b.append(','); b.append(q.getName(v)); } return b.toString();
   }
-  // how many stacks a block drops when a change breaks it (no tool, no one breaking it): each takes five of the level's random
-  // numbers as it's thrown out; -1 when that isn't one number (loot by chance, or a table that needs its block entity)
-  static int drops(BlockState s) {
+  // what a block drops when a change breaks it (no tool, no one breaking it), "stone:1+stick:2", "-" for nothing; "?" when that's left to chance.
+  // Each stack takes three of the level's random numbers as it's thrown out
+  static final Map<Block, Boolean> dicey = new HashMap<>();
+  static String drops(BlockState s) {
     BlockPos p = new BlockPos(0, 64, 0);
     try {
-      int a = Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY).size(), b = Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY).size();
-      return a == b ? a : -1;
-    } catch (Exception e) { return -1; }
+      String first = dropped(s, p);
+      if (dicey.computeIfAbsent(s.getBlock(), b -> { BlockState d = b.defaultBlockState(); String was = dropped(d, p); for (int i = 0; i < 1500; i++) if (!dropped(d, p).equals(was)) return true; return false; })) return "?";
+      for (int i = 0; i < 40; i++) if (!dropped(s, p).equals(first)) return "?";
+      return first;
+    } catch (Exception e) { return "?"; }
+  }
+  static String dropped(BlockState s, BlockPos p) {
+    StringBuilder b = new StringBuilder();
+    for (var it : Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY)) if (!it.isEmpty()) b.append(b.length() > 0 ? "+" : "").append(word(it)).append(":").append(it.getCount());
+    return b.length() == 0 ? "-" : b.toString();
   }
   // the boxes things bump into, in sixteenths of a block: every different shape once, by number
   static final Map<String, Integer> shapes = new LinkedHashMap<>();
@@ -541,6 +623,9 @@ public class Lab {
       String name = BuiltInRegistries.BLOCK.getKey(b).getPath(); BlockState s = b.defaultBlockState();
       if (s.is(net.minecraft.tags.BlockTags.JUKEBOX_CONTAINERS)) out.println("x is " + name + " jukebox_containers");
       if (s.is(net.minecraft.tags.BlockTags.WOODEN_SHELVES)) out.println("x is " + name + " wooden_shelves");
+      if (s.is(net.minecraft.tags.BlockTags.DOES_NOT_BLOCK_HOPPERS)) out.println("x is " + name + " does_not_block_hoppers");
+      if (s.is(net.minecraft.tags.BlockTags.BLOCKS_FLUID_FLOW)) out.println("x is " + name + " blocks_fluid_flow");
+      if (b.getFriction() != 0.6f) out.println("x friction " + name + " " + b.getFriction());
       if (s.is(net.minecraft.tags.BlockTags.WALL_POST_OVERRIDE)) out.println("x is " + name + " wall_post_override");
       if (s.is(net.minecraft.tags.BlockTags.WALL_SIDE_SHAPE_OVERRIDE)) out.println("x is " + name + " wall_side_shape_override");
     }
@@ -572,9 +657,35 @@ public class Lab {
       cooking(name, st, "blast_furnace", Blocks.BLAST_FURNACE, net.minecraft.world.item.crafting.RecipeType.BLASTING);
       cooking(name, st, "smoker", Blocks.SMOKER, net.minecraft.world.item.crafting.RecipeType.SMOKING);
       if (net.minecraft.world.item.crafting.PotionIngredient.isPotionInput(st, recipes)) out.println("x is " + name + " potion_inputs");
+      if (!st.canBeHurtBy(level.damageSources().inFire()) || !st.canBeHurtBy(level.damageSources().lava())) out.println("x is " + name + " fireproof");
+      if (!st.canBeHurtBy(level.damageSources().cactus())) out.println("x is " + name + " cactusproof");
       if (st.is(net.minecraft.tags.ItemTags.LECTERN_BOOKS)) out.println("x is " + name + " lectern_books");
       if (st.is(net.minecraft.tags.ItemTags.BOOKSHELF_BOOKS)) out.println("x is " + name + " bookshelf_books");
       if (st.is(net.minecraft.tags.ItemTags.FURNACE_FUEL_BOTTOM_TAKEABLE)) out.println("x is " + name + " furnace_fuel_bottom_takeable");
+      if (st.isDamageableItem()) out.println("x is " + name + " damageable");
+      var left = item.getCraftingRemainder();
+      if (left != null) { if (left.count() != 1) throw new IllegalStateException("more than one left of " + name); out.println("x left " + name + " " + BuiltInRegistries.ITEM.getKey(left.create().getItem()).getPath()); }
+    }
+    crafting();
+  }
+  // what a crafter can make, in the order the game tries it: "c s width cells item n" goes by its pattern, "c l parts item n" doesn't, and
+  // "c t what with least most add item" is one thing turned into another with what's on it, "=" the same, add: as many more as it took
+  static String any(net.minecraft.world.item.crafting.Ingredient g) { return g.items().map(h -> BuiltInRegistries.ITEM.getKey(h.value()).getPath()).collect(java.util.stream.Collectors.joining("|")); }
+  static String made(Object r) throws Exception { var it = ((net.minecraft.world.item.ItemStackTemplate) field(r, "result")).create(); return BuiltInRegistries.ITEM.getKey(it.getItem()).getPath() + " " + it.getCount(); }
+  static void crafting() throws Exception {
+    var all = (net.minecraft.world.item.crafting.RecipeMap) field(level.recipeAccess(), "recipes");
+    for (var h : all.byType(net.minecraft.world.item.crafting.RecipeType.CRAFTING)) {
+      var r = h.value();
+      if (r instanceof net.minecraft.world.item.crafting.ShapedRecipe s) {
+        out.println("c s " + s.getWidth() + " " + s.getIngredients().stream().map(o -> o.map(Lab::any).orElse("-")).collect(java.util.stream.Collectors.joining(",")) + " " + made(s));
+      } else if (r instanceof net.minecraft.world.item.crafting.ShapelessRecipe s) {
+        out.println("c l " + ((List<net.minecraft.world.item.crafting.Ingredient>) field(s, "ingredients")).stream().map(Lab::any).collect(java.util.stream.Collectors.joining(",")) + " " + made(s));
+      } else if (r instanceof net.minecraft.world.item.crafting.TransmuteRecipe t) {
+        var in = (net.minecraft.world.item.crafting.Ingredient) field(t, "input"); var with = (net.minecraft.world.item.crafting.Ingredient) field(t, "material");
+        var n = (net.minecraft.advancements.predicates.MinMaxBounds.Ints) field(t, "materialCount");
+        var it = in.items().findFirst().get().value(); var to = t.assemble(net.minecraft.world.item.crafting.CraftingInput.of(2, 1, List.of(new net.minecraft.world.item.ItemStack(it), new net.minecraft.world.item.ItemStack(with.items().findFirst().get().value())))).getItem();
+        out.println("c t " + any(in) + " " + any(with) + " " + n.min().orElse(1) + " " + n.max().orElse(8) + " " + ((Boolean) field(t, "addMaterialCountToResult") ? 1 : 0) + " " + (to == it ? "=" : BuiltInRegistries.ITEM.getKey(to).getPath()));
+      } else out.println("c z " + r.getClass().getSimpleName());
     }
   }
 

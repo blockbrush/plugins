@@ -2,11 +2,12 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|sky|all]
+//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|sky|loose|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
 //   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
 //   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, walls, string, leaves, scaffolding, with pistons;
 //   falls: sand and what falls like it, plates and what it lands in, with rails'; flows: those, water, lava, buckets;
+//   loose: items let fall, thrown, crafted, spilled and broken off, onto what they slide on, into hoppers, strings, plates, water, before pistons;
 //   sky: daylight detectors under roofs, by day, night and in bad weather, with looks'; looks: stairs, mushroom blocks and others that change beside a neighbour, ladders, signs, lanterns, with pistons; all: everything
 const F = require("./facts");
 
@@ -83,6 +84,9 @@ const KINDS = [
   { name: "daylight_detector", w: 9, sky: true, state: r => r.p(0.7) ? "daylight_detector" : `daylight_detector[inverted=${r.p(0.5)},power=${r.int(0, 15)}]` },
   { name: "roof", w: 14, sky: true, state: r => r.pick(["stone", "glass", "tinted_glass", "stone_slab[type=top]", "stone_slab[type=bottom]", "oak_leaves[persistent=true]", "snow[layers=8]", "snow[layers=3]", "ice", "enchanting_table", "stonecutter", "end_portal_frame",
     `oak_stairs[facing=${r.pick(H4)},half=${r.pick(["top", "bottom"])},shape=${r.pick(["straight", "inner_left", "outer_right"])}]`, `piston[facing=${r.pick(H6)}]`]) },
+  { name: "dropped", w: 0, loose: true, state: () => "air" },   // items let fall into it: a kind of step, not a block
+  { name: "ground", w: 9, loose: true, state: r => r.pick(["ice", "blue_ice", "slime_block", "honey_block", "soul_sand", "cobweb", "powder_snow", "oak_slab", "mud", "snow[layers=4]", "white_carpet", "campfire[lit=false]"]) },
+  { name: "taker", w: 8, loose: true, state: r => r.pick(["hopper[facing=down]", `hopper[facing=${r.pick(H4)}]`, "tripwire", "oak_pressure_plate", "stone_pressure_plate", "light_weighted_pressure_plate", "heavy_weighted_pressure_plate", "composter[level=3]"]) },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 const COPPER = ["copper_chest", "waxed_copper_chest", "weathered_copper_chest", "waxed_oxidized_copper_chest"];
@@ -101,6 +105,7 @@ const ITEMS = ["cobblestone", "cobblestone", "iron_ingot", "iron_ingot", "redsto
 // what a dispenser is given: things it throws, and things it uses on a block in front; nothing that makes an entity or fire
 const D_ITEMS = ["cobblestone", "redstone", "stick", "glowstone", "glass_bottle", "honeycomb", "red_shulker_box", "shulker_box", "bucket", "water_bucket", "lava_bucket", "powder_snow_bucket"];
 // with crafters, furnaces, brewing stands about: mostly things nothing is made of, so what isn't run seldom starts
+const LOOSE = ["stick", "stick", "stick", "cobblestone", "redstone", "oak_sign", "cake", "netherite_ingot"];
 const DULL = ["ender_pearl", "ender_pearl", "saddle", "rabbit_foot", "stick", "glass_bottle", "blaze_powder", "bucket", "pumpkin_pie", "written_book"], ROTTING = ["oak_leaves", "bread", "melon_slice", "pumpkin_pie", "cake", "apple"];
 const FOR = { brewing_stand: ["glass_bottle", "potion", "blaze_powder"], furnace: ["stick", "saddle", "bucket", "coal", "bamboo", "lava_bucket", "wet_sponge", "raw_iron", "raw_iron", "cod", "cod", "cobblestone", "oak_log"] }; FOR.blast_furnace = FOR.smoker = FOR.furnace;
 const COOKED = ["raw_iron", "raw_iron", "iron_ore", "cod", "cod", "cobblestone", "oak_log", "wet_sponge", "saddle"], FUELS = [["coal", 2], ["stick", 1], ["stick", 5], ["bamboo", 9], ["oak_planks", 1], ["lava_bucket", 1], ["bucket", 1]];
@@ -123,7 +128,11 @@ function face(r, name) {
 const DISCS = ["music_disc_13", "music_disc_cat", "music_disc_creator_music_box", "music_disc_otherside", "music_disc_pigstep", "stone"];
 const BOOKS = r => [r.p(0.8) ? "written_book" : "writable_book", r.pick([1, 2, 5, 15, 16, 40])];
 // what's in a block that isn't a plain container, and how one with several uses is used (undefined: a plain click)
+const LAID = [[[0, "oak_planks"], [3, "oak_planks"]], [0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => [i, "iron_ingot"]), [[4, "oak_log"]], [[2, "paper"], [6, "gunpowder"]], [[1, "paper"], [6, "gunpowder"], [7, "gunpowder"]],
+  [[0, "milk_bucket"], [1, "milk_bucket"], [2, "milk_bucket"], [3, "sugar"], [4, "egg"], [5, "sugar"], [6, "wheat"], [7, "wheat"], [8, "wheat"]], [[1, "shulker_box(0.stone.3)"], [2, "red_dye"]], [[4, "iron_block"]], [[0, "honey_bottle"], [1, "honey_bottle"], [3, "honey_bottle"], [4, "honey_bottle"]]];
 const HOLDS = {
+  crafter: r => { const often = r.pick([1, 3, 16]); if (r.p(0.65)) return r.pick(LAID).map(([i, id]) => [i, id, Math.min(F.stack(id.replace(/\(.*/, "")), often)]);
+    const on = new Set(Array.from({ length: r.int(1, 5) }, () => r.int(0, 8))); return [...on].sort().map(i => { const id = r.pick([...DULL, "oak_planks", "iron_ingot", "redstone"]); return [i, id, r.int(1, F.stack(id))]; }); },
   lectern: (r, s) => { if (!/has_book=true/.test(s)) return null; const [id, n] = BOOKS(r); return [[r.int(0, n - 1), id, n]]; },
   jukebox: r => r.p(0.3) ? [[0, r.pick(DISCS), 1]] : null,
   chiseled_bookshelf: (r, s) => { const p = F.parse(s).props, l = [0, 1, 2, 3, 4, 5].filter(i => p[`slot_${i}_occupied`] === "true").map(i => [i, r.pick(TOMES), 1]); return l.length ? l : null; },
@@ -166,7 +175,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails && !k.falls && !k.flows && !k.looks && !k.sky).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails && !k.falls && !k.flows && !k.looks && !k.sky && !k.loose).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -316,16 +325,6 @@ function circuit(seed, opts = {}) {
     // give it something to stand on now and then
     for (const [x, y, z] of needs(s, ...p)) if (get(x, y, z) === "air" && r.p(0.7)) set(x, y, z, r.p(0.8) ? solid() : "stone_slab[type=top]");
   }
-  // a hopper near where a dropper throws would catch the item: thrown items aren't run, so none stands there
-  // (only the hopper the dropper faces; a put may take that away, and then it throws too)
-  for (const [k, st] of [...g]) if (/^(dropper|dispenser)/.test(st)) {
-    const [x, y, z] = k.split(",").map(Number), d = { ...DIRS, up: [0, 1, 0], down: [0, -1, 0] }[F.parse(st).props.facing] || [0, 0, -1];
-    const f = [x + d[0], y + d[1], z + d[2]];
-    for (let a = -2; a <= 2; a++) for (let b = -3; b <= 1; b++) for (let c = -2; c <= 2; c++) {
-      const q = key(f[0] + a, f[1] + b, f[2] + c);
-      if (/^hopper/.test(g.get(q) || "") && (a || b || c)) g.delete(q);
-    }
-  }
   // a roof over it all, with holes
   if (has("roof") && r.p(0.6)) { const y = r.p(0.6) ? H - 1 : r.int(2, H - 1), holes = r.pick([0, 0.05, 0.2]), k = KINDS.find(k => k.name === "roof"); for (let x = 0; x < W; x++) for (let z = 0; z < L; z++) if (!r.p(holes)) set(x, y, z, r.p(0.7) ? "stone" : k.state(r)); }
   const skies = () => [r.p(0.7) ? r.pick([r.int(10500, 14000), r.int(21500, 23999), r.int(0, 1500)]) : r.int(0, 23999), r.pick(["clear", "clear", "rain", "thunder"])], sky = has("roof") ? skies() : null;
@@ -333,8 +332,6 @@ function circuit(seed, opts = {}) {
   // frames hung on what's there, some where they can't stay
   if (has("item_frame")) for (let i = r.int(0, 4); i--;) { const s = KINDS.find(k => k.name === "item_frame").state(r), d = /facing=(\w+)/.exec(s)[1], p = spot(), o = OPP[d], b = [p[0] + DIRS6[o][0], p[1] + DIRS6[o][1], p[2] + DIRS6[o][2]];
     if (r.p(0.2) || (get(...b) !== "air" && get(...p) === "air")) hang(p, d, s); }
-  // what a frame drops as it falls would go into a hopper by it: none stands there
-  for (const f of frames) for (let a = -1; a <= 1; a++) for (let b = -2; b <= 0; b++) for (let c = -1; c <= 1; c++) { const q = key(f[0] + a, f[1] + b, f[2] + c); if (/^hopper/.test(g.get(q) || "")) g.delete(q); }
   // how dust is given: as a dot, as a cross, or left to the game (wake or put)
   const mode = r.pick(["raw", "raw", "wake", "put"]), cross = r.p(0.5);
   if (mode === "raw") for (const [k, s] of g) {
@@ -356,6 +353,11 @@ function circuit(seed, opts = {}) {
   // the steps follow what stands where: a put replaces a block, and what it leaves without a hold falls
   const usable = () => [...g].filter(([, s]) => USABLE.test(s)).map(([k]) => k.split(",").map(Number));
   for (let i = r.int(3, 10); i--;) {
+    // some items let fall, still or thrown
+    if (has("dropped") && r.p(0.4)) {
+      for (let n = r.int(1, 4); n--;) { const id = r.pick(LOOSE); steps.push({ drop: [ox + r.f() * W, oy + r.f() * (H - 1) + 1, oz + r.f() * L, ...[0, 1, 2].map(() => r.p(0.4) ? 0 : (r.f() - 0.5) * 0.8), id, r.p(0.2) ? F.stack(id) : r.int(1, Math.min(9, F.stack(id)))].map(v => typeof v === "number" ? Math.round(v * 1e4) / 1e4 : v) }); }
+      const n = r.int(1, 60); steps.push({ tick: n }); total += n; continue;
+    }
     if (sky && r.p(0.12)) { steps.push({ sky: [...skies(), r.p(0.5)] }, { tick: r.int(20, 130) }); continue; }
     const u = usable();
     const w = want.filter(c => USABLE.test(g.get(key(...c)) || ""));
@@ -396,15 +398,8 @@ function settle(g) {
 }
 function shuffle(r, a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r.f() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 
-// the first difference is a hopper beside a place where an item fell: the lab's caught it, the core doesn't run items;
-// or something was crafted, cooked or brewed, which it doesn't run either
-// so are a string beside one, which the item pulls, and a block that fell
-const caught = (core, d) => core.unmade.size > 0 || !!d.pos && core.lost().some(([x, y, z]) => {
-  const near = (a, b, c) => Math.abs(a) <= 2 && Math.abs(c) <= 2 && b >= -1 && b <= 3;
-  if (/^hopper/.test(d.b || d.a || "") && near(x - d.pos[0], y - d.pos[1], z - d.pos[2])) return true;
-  // a string or a plate it lies on tells what's round it
-  for (let a = -2; a <= 2; a++) for (let b = -3; b <= 1; b++) for (let c = -2; c <= 2; c++) if (/^tripwire(\[|$)|_pressure_plate/.test(core.raw(x + a, y + b, z + c).key)) return true;
-  return false; });
+// something was made or done that isn't run: from there on the two may differ
+const caught = core => core.unmade.size + core.unrun.size > 0;
 
 // cut a script down while it still fails; never moves it
 async function shrink(script, fails, log = () => {}) {
@@ -447,13 +442,18 @@ async function shrink(script, fails, log = () => {}) {
   return s;
 }
 
-module.exports = { circuit, shrink, KINDS, needs, mulberry32 };
+// the parts behind a word after --kinds
+function kindsOf(k) {
+  const names = f => KINDS.filter(x => f(x) && (!x.looks || k === "all" || k === "looks" || k === "sky") && (!x.sky || k === "all" || k === "sky") && (!x.loose || k === "all" || k === "loose")).map(x => x.name);
+  return k === "loose" ? names(x => !x.things && (!x.makers || x.name === "crafter")) : k === "sky" ? names(x => x.sky || !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "looks" ? names(x => x.looks || !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "falls" ? names(x => !x.items && !x.things && !x.makers && !x.flows) : k === "flows" ? names(x => !x.items && !x.things && !x.makers || x.name === "dispenser") : k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "things" ? names(x => !x.makers && !x.rails && !x.falls && !x.flows && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails && !x.falls && !x.flows) : k === "rails" ? names(x => !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
+}
+
+module.exports = { circuit, shrink, KINDS, kindsOf, needs, mulberry32 };
 
 if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
-  const names = f => KINDS.filter(x => f(x) && (!x.looks || k === "all" || k === "looks" || k === "sky") && (!x.sky || k === "all" || k === "sky")).map(x => x.name);
-  const kinds = k === "sky" ? names(x => x.sky || !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "looks" ? names(x => x.looks || !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "falls" ? names(x => !x.items && !x.things && !x.makers && !x.flows) : k === "flows" ? names(x => !x.items && !x.things && !x.makers || x.name === "dispenser") : k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "things" ? names(x => !x.makers && !x.rails && !x.falls && !x.flows && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails && !x.falls && !x.flows) : k === "rails" ? names(x => !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
+  const kinds = kindsOf(k);
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
@@ -463,9 +463,9 @@ if (require.main === module) (async () => {
       const s = circuit(seed, { kinds }); run++;
       const d = await compare(core, lab, s);
       if (!d) { agreed++; continue; }
-      if (caught(core, d)) { drops++; continue; }
+      if (caught(core)) { drops++; continue; }
       console.log(`seed ${seed} differs:\n` + explain(s, d).split("\nscript:")[0] + "\nshrinking");
-      let small = await shrink(s, async t => { const e = await compare(core, lab, t); return e !== null && !caught(core, e); }, m => console.log("  " + m));
+      let small = await shrink(s, async t => { const e = await compare(core, lab, t); return e !== null && !caught(core); }, m => console.log("  " + m));
       const d2 = await compare(core, lab, small);
       // agreeing now: the difference came from what ran before, not from this circuit; keep it whole
       if (!d2) { console.log("It agrees when run again: the lab or the core kept something from an earlier circuit."); small = s; }
@@ -476,6 +476,6 @@ if (require.main === module) (async () => {
       break;
     }
   } finally { await lab.close(); }
-  console.log(`${run} seeds run, ${agreed} agreed, ${drops ? drops + " left out (a dropped item was caught or pulled a string, something fell or was made, which isn't run), " : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  console.log(`${run} seeds run, ${agreed} agreed, ${drops ? drops + " left out (something isn't run there: a drop left to chance, a dispenser making an entity, a brew), " : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
   process.exit(run === agreed + drops ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(1); });

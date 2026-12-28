@@ -451,6 +451,59 @@ for (const [name, r, over] of [["in a shut room", 3, []], ["under a hole in the 
   sunny(name, [...room(r, over), [0, Y, 0, DD], [1, Y, 0, "redstone_wire"], [-1, Y, 0, DD + "[inverted=true]"]], [6000, "clear"], [T(45)]);
 sunny("under a piston's block", [...floor(5), [1, Y, 0, DD], ...room(3, [[0, Y + 4, 0, null]]).map(([x, y, z, s]) => [x + 1, y + 10, z, s]), [4, Y, 0, "redstone_lamp"]], [6000, "clear"], [T(25), { put: [1, Y + 14, 0, "stone"] }, T(25), { put: [1, Y + 14, 0, "air"] }, T(25)]);
 
+// items: thrown, lying, afloat, stuck, burning, joining, taken in, on plates and in strings, dropped by what breaks. Written with
+// their floor at y 0 and set down like the rest
+{
+  const floor = (b, r = 3, y = 0) => { const o = []; for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) o.push([x, y, z, b]); return o; }, t = n => ({ tick: n });
+  const down = p => [p[0], p[1] + Y - 1, ...p.slice(2)];
+  const add = (name, blocks, steps) => cases.push({ name: "item: " + name, script: { mode: "raw", blocks: blocks.map(down), steps: steps.map(s => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, k === "tick" ? v : down(v)]))) } });
+  add("falls on stone", floor("stone"), [{ drop: [.5, 3, .5, 0, 0, 0, "stick", 1] }, t(60)]);
+  for (const b of ["stone", "ice", "blue_ice", "slime_block", "honey_block", "soul_sand", "oak_slab", "white_bed"]) add("slides on " + b, floor(b), [{ drop: [-1.3, 2, -.7, .15, .1, .08, "stick", 3] }, t(90)]);
+  add("two join", floor("stone"), [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 3] }, { drop: [.7, 2, .9, 0, 0, 0, "stick", 5] }, t(90)]);
+  add("many join", floor("stone"), [...Array(6)].map((_, i) => ({ drop: [.2+i*.31, 2+i*.4, .5, 0, 0, 0, "stick", 3+i%3*20] })).concat([t(120)]));
+  add("cobweb", floor("stone").concat([[0, 1, 0, "cobweb"], [0, 2, 0, "cobweb"]]), [{ drop: [.5, 4, .5, 0, 0, 0, "stick", 3] }, t(120)]);
+  add("stuck in stone", floor("stone").concat([[0, 1, 0, "stone"], [1, 1, 0, "stone"]]), [{ drop: [.4, 1.4, .45, 0, 0, 0, "stick", 3] }, t(60)]);
+  for (const [n, h] of [["hopper", "hopper"], ["locked hopper", "hopper[enabled=false]"]]) add(n + " takes", floor("stone").concat([[0, 1, 0, h]]), [{ drop: [.5, 3, .5, 0, 0, 0, "stick", 3] }, { drop: [.5, 4, .5, 0, 0, 0, "stone", 64] }, t(60)]);
+  add("hopper chain", floor("stone").concat([[0, 1, 0, "hopper[facing=east]"], [1, 1, 0, "hopper[facing=east]"], [2, 1, 0, "chest"]]), [...Array(5)].map((_, i) => ({ drop: [.5, 3+i, .5, 0, 0, 0, "stick", 3] })).concat([t(100)]));
+  add("hopper under slab, soul sand", floor("hopper", 1).concat(floor("soul_sand", 1, 1)), [{ drop: [.5, 3, .5, 0.1, 0, 0, "stick", 3] }, t(60)]);
+  add("hopper under stone", floor("hopper", 1).concat(floor("stone", 1, 1)), [{ drop: [.5, 3, .5, 0.1, 0, 0, "stick", 3] }, t(60)]);
+  add("full hopper", [[0, 0, 0, "hopper", [0, 1, 2, 3, 4].map(i => [i, "stick", 62])], [0, -1, 0, "stone"]], [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 40] }, t(60)]);
+  for (const f of ["east", "up", "down", "north"]) for (const k of ["dropper", "dispenser"]) add(`${k} throws ${f}`, floor("stone").concat([[0, 2, 0, `${k}[facing=${f}]`, [[0, "stick", 5]]]]), [{ put: [0, 3, 0, "redstone_block"] }, t(70)]);
+  for (const p of ["oak_pressure_plate", "stone_pressure_plate", "heavy_weighted_pressure_plate", "light_weighted_pressure_plate"]) add("on " + p, floor("stone").concat([[0, 1, 0, p]]), [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 40] }, { drop: [.4, 2.4, .5, 0, 0, 0, "stone", 40] }, t(60)]);
+  add("string", floor("stone").concat([[-1, 1, 0, "tripwire_hook[facing=east,attached=true]"], [0, 1, 0, "tripwire[attached=true,east=true,west=true]"], [1, 1, 0, "tripwire_hook[facing=west,attached=true]"], [-2, 1, 0, "stone"], [2, 1, 0, "stone"]]), [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 40] }, t(60)]);
+  add("water", floor("stone", 4).concat([[-3, 1, 0, "water"]]), [t(40), { drop: [-2.5, 2, .5, 0, 0, 0, "stick", 40] }, { drop: [1.5, 2, 1.5, 0, 0, 0, "stick", 40] }, t(120)]);
+  add("still water", floor("stone", 3).concat(floor("water", 2, 1), floor("water", 2, 2), floor("stone", 3, 1).filter(([x, , z]) => Math.max(Math.abs(x), Math.abs(z)) === 3), floor("stone", 3, 2).filter(([x, , z]) => Math.max(Math.abs(x), Math.abs(z)) === 3)), [{ drop: [.5, 5, .5, .05, 0, 0.02, "stick", 40] }, { drop: [.5, 1.2, 1.5, 0, 0, 0, "stone", 40] }, t(120)]);
+  for (const b of ["water[level=8]", "water[level=3]"]) add("in " + b, floor("stone", 2).concat([[0, 1, 0, b], [0, 2, 0, "water[level=8]"], [0, 3, 0, "water"], [1, 1, 0, "stone"]]), [{ drop: [.5, 2.5, .5, 0, 0, 0, "stick", 40] }, t(60)]);
+  for (const b of ["lava", "fire", "soul_fire", "cactus", "lava_cauldron", "sweet_berry_bush", "campfire", "magma_block"]) add("in " + b, floor("netherrack", 2).concat([[0, 1, 0, b]]), [{ drop: [.5, 3, .5, 0, 0, 0, "stick", 40] }, { drop: [.5, 4, .5, 0, 0, 0, "netherite_ingot", 4] }, t(100)]);
+  add("powder snow", floor("stone").concat([[0, 1, 0, "powder_snow"], [0, 2, 0, "powder_snow"]]), [{ drop: [.5, 7, .5, 0, 0, 0, "stick", 40] }, { drop: [.5, 3.5, .5, 0, 0, 0, "stone", 40] }, t(60)]);
+  for (const b of ["torch", "redstone_torch", "repeater", "comparator", "redstone_wire", "rail", "white_carpet", "oak_sign", "oak_pressure_plate", "lantern", "shelf_mushroom", "candle", "poppy", "snow[layers=3]", "oak_door"]) add("breaks " + b, floor("stone").concat([[0, 1, 0, b]]), [{ put: [0, 0, 0, "air"] }, t(40)]);
+  add("piston breaks", floor("stone").concat([[0, 1, 0, "piston[facing=east]"], [1, 1, 0, "redstone_wire"]]), [{ put: [-1, 1, 0, "redstone_block"] }, t(40)]);
+  for (const b of ["chest", "barrel", "hopper", "dropper", "dispenser", "furnace"]) add("spills " + b, floor("stone").concat([[0, 1, 0, b, [[0, "stone", 64], [2, "stick", 7]]]]), [{ put: [0, 1, 0, "air"] }, t(60)]);
+  for (const b of ["shulker_box", "red_shulker_box"]) add("piston pops " + b, floor("stone").concat([[0, 1, 0, "piston[facing=east]"], [1, 1, 0, b, [[0, "stone", 64], [20, "stick", 7]]]]), [{ put: [-1, 1, 0, "redstone_block"] }, t(60)]);
+  add("shulker pops into hopper into dispenser", floor("stone").concat([[0, 2, 0, "piston[facing=down]"], [0, 1, 0, "shulker_box", [[0, "stone", 64], [20, "stick", 7]]], [0, 0, 0, "hopper[facing=down]"], [0, -1, 0, "dispenser[facing=down]"], [0, -3, 0, "stone"]]), [{ put: [1, 2, 0, "redstone_block"] }, t(30), { put: [1, -1, 0, "redstone_block"] }, t(20)]);
+  for (const f of ["north", "up", "down"]) add("frame falls " + f, floor("stone").concat([[0, 3, 0, "stone"], [0, 3+(f === "up")-(f === "down"), f === "north" ? -1 : 0, `item_frame[facing=${f}]`, [[0, "stone", 1]]]]), [{ put: [0, 3, 0, "air"] }, t(160)]);
+  add("sand on torch", floor("stone").concat([[0, 1, 0, "torch"], [0, 5, 0, "sand"], [0, 4, 0, "stone"]]), [{ put: [0, 4, 0, "air"] }, t(60)]);
+  add("jukebox", floor("stone").concat([[0, 1, 0, "jukebox"]]), [{ use: [0, 1, 0, "music_disc_13"] }, t(3), { use: [0, 1, 0] }, t(40), { use: [0, 1, 0, "music_disc_13"] }, t(3), { put: [0, 1, 0, "air"] }, t(40)]);
+  add("lectern", floor("stone").concat([[0, 1, 0, "lectern[facing=east]"]]), [{ use: [0, 1, 0, "written_book:15"] }, t(3), { put: [0, 1, 0, "air"] }, t(40)]);
+  for (const b of ["stone", "slime_block", "honey_block"]) for (const f of ["east", "up"]) add(`piston with ${b} ${f}`, floor("stone").concat([[0, 1, 0, `sticky_piston[facing=${f}]`], [f === "east", 1+(f === "up"), 0, b]].map(q => [+q[0], ...q.slice(1)])), [{ drop: [1.5, 3.2, .5, 0, 0, 0, "stick", 4] }, { drop: [2.3, 1.2, .5, 0, 0, 0, "stone", 4] }, { drop: [.5, 3.2, .5, 0, 0, 0, "dirt", 4] }, t(20), { put: [-1, 1, 0, "redstone_block"] }, t(12), { put: [-1, 1, 0, "air"] }, t(40)]);
+  add("bubbles", floor("stone", 2).concat([[0, 0, 0, "soul_sand"], ...[1, 2, 3, 4].flatMap(y => [[0, y, 0, "bubble_column[drag=false]"], [1, y, 0, "stone"], [-1, y, 0, "stone"], [0, y, 1, "stone"], [0, y, -1, "stone"]])]), [{ drop: [.5, 1.2, .5, 0, 0, 0, "stick", 4] }, t(80)]);
+  add("a bottle over a string into a dispenser's way", floor("stone").concat([[0, 2, 0, "dispenser[facing=east]", [[0, "glass_bottle", 4], [3, "stick", 60]]], [2, 1, -1, "tripwire_hook[facing=south,attached=true]"], [2, 1, 0, "tripwire[attached=true,north=true,south=true]"], [2, 1, 1, "tripwire_hook[facing=north,attached=true]"], [2, 1, -2, "stone"], [2, 1, 2, "stone"], [3, 1, 2, "redstone_lamp"]]), [{ put: [0, 3, 0, "redstone_block"] }, t(30), { put: [0, 3, 0, "air"] }, t(6), { put: [0, 3, 0, "redstone_block"] }, t(60)]);
+  // crafters
+  const nine = (...ids) => ids.map((id, i) => id && [i, ...[].concat(id)]).filter(Boolean).map(([i, id, n = 1]) => [i, id, n]), pulse = [{ put: [0, 2, 0, "redstone_block"] }, t(12), { put: [0, 2, 0, "air"] }, t(8)];
+  const crafts = (name, held, ahead, times = 1) => add("crafter: " + name, floor("stone").concat([[0, 1, 0, "crafter[orientation=east_up]", nine(...held)], ...(ahead ? [[1, 1, 0, ...ahead]] : []), [0, 1, 1, "comparator[facing=north]"], [0, 1, 2, "redstone_wire"]]), [...Array(times)].flatMap(() => pulse).concat([t(40)]));
+  crafts("planks thrown out", [["oak_log", 3]], null, 4);
+  crafts("into a chest", [["oak_log", 3]], ["chest"], 4);
+  crafts("into a hopper with no room", [["oak_log", 3]], ["hopper[enabled=false]", [0, 1, 2, 3, 4].map(i => [i, "oak_planks", 63])], 3);
+  crafts("into a crafter", [["oak_log", 9]], ["crafter[orientation=east_up]", [[1, "shut", 1], [4, "stick", 1]]], 9);
+  crafts("nothing by these", ["oak_log", "stone"], ["chest"]);
+  crafts("a cake and its buckets", ["milk_bucket", "milk_bucket", "milk_bucket", "sugar", "egg", "sugar", "wheat", "wheat", "wheat"], ["chest"]);
+  crafts("a cake and its buckets thrown out", ["milk_bucket", "milk_bucket", "milk_bucket", "sugar", "egg", "sugar", "wheat", "wheat", "wheat"], null);
+  crafts("honey and its bottles", [["honey_bottle", 2], ["honey_bottle", 2], null, ["honey_bottle", 2], ["honey_bottle", 2]], null, 3);
+  crafts("a dyed box keeps what's in it", ["shulker_box(0.stone.3+4.dirt.1)", "red_dye"], null);
+  crafts("a dispenser", ["cobblestone", "cobblestone", "cobblestone", "cobblestone", "bow", "cobblestone", "cobblestone", "redstone", "cobblestone"], ["chest"], 2);
+  for (const n of [1, 2, 3, 4]) crafts("rockets of " + n, ["paper", ...Array(n).fill("gunpowder")], ["chest"]);
+}
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?

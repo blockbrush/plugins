@@ -1,18 +1,19 @@
 // The Redstone tester's own part against the simulator: every hand-made case is played through examples/redstone-tester/main.js with
 // a stand-in for Blockbrush, tick by tick, and the build with its look on top must be what core.js has at every step.
 //   node scripts/redstone/check-plugin.js [word]
-// Contents too, as build.read hands them over. Left out: item frames, and uses a click in the tester doesn't make.
+// Contents too, as build.read hands them over, and how many items lie about. Both throw the same dice, as Start over's chance is held still here. Left out: item frames, and uses a click in the tester doesn't make.
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const { cases } = require("./cases"), core = require("./core"), F = require("./facts");
 const code = new vm.Script(fs.readFileSync(path.join(__dirname, "../../examples/redstone-tester/main.js"), "utf8"));
 const at = (x, y, z) => x + "," + y + "," + z, bare = s => s.replace(/^minecraft:/, "");
+const still = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(Math), random: { value: () => 0 } });
 const quiet = async () => { for (let i = 0; i < 60; i++) await null; };
 
 // Blockbrush, as far as this plugin sees it
 const given = (k, items) => {
   const at = k.split(",").map(Number), name = P => bare(P).split("[")[0];
   return s => name(s) === "lectern" ? { at, items: items.map(([, id]) => [0, "minecraft:" + id, 1, 0]), page: items[0][0], pages: items[0][2] }
-    : { at, items: items.filter(i => i[1] !== "shut").map(([slot, id, n]) => [slot, "minecraft:" + bare(id).split("#")[0], n, +(id.split("#")[1] || 0)]), ...(items.some(i => i[1] === "shut") ? { shut: items.filter(i => i[1] === "shut").map(i => i[0]) } : null) };
+    : { at, items: items.filter(i => i[1] !== "shut").map(([slot, id, n]) => [slot, "minecraft:" + bare(id).split(/[#(]/)[0], n, id.includes("(") ? 99 : +(id.split("#")[1] || 0)]), ...(items.some(i => i[1] === "shut") ? { shut: items.filter(i => i[1] === "shut").map(i => i[0]) } : null) };
 };
 function stand(build, held, [time, weather]) {
   const on = {}, look = new Map(), P = { values: { what: "all", speed: "1", time: (time / 1000 + 6) % 24, weather }, look, build, problems: [], fields: {}, sent: 0, fire: async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); } };
@@ -39,11 +40,12 @@ function stand(build, held, [time, weather]) {
     const first = core.open(), there = new Set(blocks.map(b => at(b[0], b[1], b[2]))); first.load(blocks, "raw"); first.settle();
     for (const b of blocks.slice()) if (first.raw(b[0], b[1], b[2]).air && !there.has(at(b[0], b[1] - 1, b[2]))) blocks.push([b[0], b[1] - 1, b[2], "glass"]);
     const build = new Map(blocks.map(b => [at(b[0], b[1], b[2]), "minecraft:" + b[3]])), held = new Map(blocks.filter(b => b[4]).map(b => [at(b[0], b[1], b[2]), b[4]])), sky = c.script.sky || [6000, "clear"], P = stand(build, held, sky);
-    code.runInNewContext({ blockbrush: P.api, performance: { now: () => 0 }, setTimeout: () => 0, clearTimeout: () => {}, console });
+    code.runInNewContext({ blockbrush: P.api, performance: { now: () => 0 }, setTimeout: () => 0, clearTimeout: () => {}, console, Math: still });
     await quiet();
     await P.fire("panel.pressed", { id: "play" });
-    const sim = core.open(); sim.load(blocks, "raw"); sim.sky(...sky); sim.settle();
+    const sim = core.open({ wild: true, seed: 1 });
     sim.ground = blocks.reduce((m, b) => Math.min(m, b[1]), Infinity);   // the tester has ground under the build
+    sim.load(blocks, "raw"); sim.sky(...sky); sim.settle();
     let wrong = "";
     const check = where => {
       // blocks in the air are drawn off their place, each where the simulator has it to a sixteenth
@@ -59,6 +61,8 @@ function stand(build, held, [time, weather]) {
         if (wrong) return false;
       }
       if (drawn !== air.length) wrong = `${where}: ${drawn} of ${air.length} blocks in the air shown`;
+      const lie = sim.lying().reduce((n, e) => n + e[4], 0), said = P.fields.lying && !P.fields.lying.hidden ? parseInt(P.fields.lying.text) || 0 : 0;
+      if (lie !== said) wrong = wrong || `${where}: the panel says ${said} items lie about, it's ${lie}`;
       return !wrong;
     };
     let ok = check("at the start"), stopped = false, i = 0;
@@ -73,7 +77,7 @@ function stand(build, held, [time, weather]) {
         const [time, weather] = st.sky; sim.sky(time, weather, true);
         Object.assign(P.values, { time: (time / 1000 + 6) % 24, weather });
         for (const id of ["time", "weather"]) await P.fire("panel.changed", { id, values: P.values });
-      } else if (st.put) {
+      } else if (st.drop) { stopped = true; break; } else if (st.put) {
         const [x, y, z, s] = st.put;
         if (/item_frame/.test(s)) { stopped = true; break; }
         const k = at(x, y, z), to = "minecraft:" + F.canon(s), was = build.get(k) || "minecraft:air";

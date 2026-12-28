@@ -20,13 +20,15 @@ const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
 async function open() {
   if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
   const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java"), cls = path.join(DIR, "lab-classes");
+  const agent = path.join(DIR, "lab-agent.jar");   // (says no more than that Lab.class is to look at the server's classes as they load)
+  if (!fs.existsSync(agent)) { fs.writeFileSync(DIR + "/lab-agent.txt", "Premain-Class: Lab\n"); execFileSync(JAVA + "jar", ["--create", "--file", agent, "--manifest", DIR + "/lab-agent.txt"]); }
   if (!fs.existsSync(cls + "/Lab.class") || fs.statSync(cls + "/Lab.class").mtimeMs < fs.statSync(src).mtimeMs) execFileSync(JAVA + "javac", ["-nowarn", "-d", cls, "-cp", cp, src], { stdio: "inherit" });
   // A new, empty world every time: what the last run left standing (a clock still running, say) would be in this one's way.
   const world = (/^level-name=(.*)$/m.exec(fs.readFileSync(DIR + "/server.properties", "utf8")) || [])[1];
   if (world !== "lab") throw new Error(`The server's world must be called "lab" (level-name in server.properties), as it's deleted at every start`);
   fs.rmSync(path.join(DIR, "lab"), { recursive: true, force: true });
   const log = fs.openSync(DIR + "/lab.log", "w");
-  const p = spawn(JAVA + "java", ["-Xmx1G", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED", "-cp", cls + ":" + cp, "Lab"], { cwd: DIR, stdio: ["pipe", "pipe", log] });
+  const p = spawn(JAVA + "java", ["-Xmx1G", "-javaagent:" + agent, "--add-opens", "java.base/java.lang=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED", "-cp", cls + ":" + cp, "Lab"], { cwd: DIR, stdio: ["pipe", "pipe", log] });
   let rest = "", lines = [], ready, dead = null; const waits = [], started = new Promise((a, b) => { ready = a; p.on("exit", c => { dead = new Error(`The server stopped (${c}), see ${DIR}/lab.log`); b(dead); for (const w of waits.splice(0)) w.no(dead); }); });
   p.stdout.setEncoding("utf8").on("data", d => {
     const all = (rest + d).split("\n"); rest = all.pop();
@@ -62,11 +64,13 @@ async function open() {
     sky: (time, weather = "clear", slow) => say(`sky ${time} ${weather}` + (slow ? " slow" : "")),
     use: (x, y, z, how) => say(`use ${x} ${y} ${z}` + (how === undefined ? "" : " " + how)),
     put: (x, y, z, s, items) => say(isFrame(s) ? `frame ${x} ${y} ${z} ${s} ${held(items)}` : `put ${x} ${y} ${z} ${s}`),
+    // an item in the air at x y z, moving so far a tick
+    drop: (x, y, z, vx, vy, vz, item, n = 1) => say(["drop", x, y, z, vx, vy, vz, item, n].join(" ")),
     fill: (x, y, z, items) => say(`fill ${x} ${y} ${z} ${held(items)}`),
     all: async () => (await say("all")).map(cell),
     async tick(n = 1) {
       const out = [];
-      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [] }); else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
+      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [], items: [] }); else if (l[0] === "i") { const a = l.split(" "), n = a.slice(3).map(v => v / 1e4); out[out.length - 1].items.push([...n.slice(0, 3), a[1], +a[2], ...n.slice(3)]); } else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
       return out;
     },
     // every block of the game with its properties, default and facts per state, as Lab.java's "facts" prints them
@@ -78,6 +82,7 @@ async function open() {
         else if (a[0] === "p") b.props.push([a[1], a[2].split(",")]);
         else if (a[0] === "d") b.def = a[1] === "-" ? [] : a[1].split(",");
         else if (a[0] === "s") b.states.push([a[1] === "-" ? [] : a[1].split(","), a.slice(2).map(x => isNaN(x) ? x : Number(x))]);
+        else if (a[0] === "c") (out.crafts || (out.crafts = [])).push(a.slice(1));
         else if (a[0] === "x") { const m = out.items || (out.items = {}), k = a[1] === "is" ? a[3] : a[1]; if (a[1] === "is") (m[k] || (m[k] = [])).push(a[2]); else (m[k] || (m[k] = {}))[a[2]] = /^[\d,]+$/.test(a[3]) ? a[3].split(",").map(Number) : a[3]; }
         else if (a[0] === "v") (out.veils || (out.veils = [null]))[+a[1]] = a[2].split(";").map(f => f ? f.split("|").map(r => r.split(",").map(Number)) : []);
         else if (a[0] === "h") (out.shapes || (out.shapes = []))[+a[1]] = a[2] === "-" ? [] : a[2].split(";").map(b => b.split(",").map(Number));
