@@ -2,6 +2,7 @@
 //   node scripts/redstone/check-servers.js
 // - "Will it work on a server?" finds the first block that differs between Minecraft's rules and Paper's, and none where they agree
 // - picking a server starts over with its rules; Custom shows its own fields, the others hide them
+// - with Eigencraft's dust the check tries each order it picks by chance, and says so when the build depends on it
 // - Sprint runs ahead of the clock, a typed tick rate and the server's TPS change what the status says in real time
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const { cases } = require("./cases"), F = require("./facts");
@@ -89,6 +90,47 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     ok("Custom keeps the dust choice and the order", !P.fields.dust.hidden && !P.fields.order.hidden);
     P.values.server = "spigot"; await P.fire("panel.changed", { id: "server", values: P.values });
     ok("Spigot hides them", P.fields.dust.hidden && P.fields.order.hidden && !/Alternate Current/.test(P.fields.srvsays.text));
+  }
+  // Eigencraft: the check runs the server side with each order it may pick by chance beside the first dust
+  {
+    const blocks = [...[-3, -2, -1, 0, 1, 2].flatMap(x => [-3, -2, -1, 0, 1, 2].map(z => [x, 0, z, "stone"])),
+      [0, 1, 0, "redstone_wire"], [0, 1, -1, "piston[facing=west]"], [-1, 1, 0, "piston[facing=north]"], [-1, 1, -1, "stone"]];
+    const P = stand(blocks);
+    P.run(); await quiet();
+    P.values.server = "paper"; await P.fire("panel.changed", { id: "server", values: P.values });
+    ok("Eigencraft is one of the dust choices", P.fields.dust.options.some(o => o.value === "EIGENCRAFT" && o.label === "Eigencraft"));
+    P.values.dust = "EIGENCRAFT"; await P.fire("panel.changed", { id: "dust", values: P.values });
+    ok("Eigencraft hides the order and says it leaves the order beside the first dust to chance", P.fields.order.hidden && /leaves the order beside the first dust to chance/.test(P.fields.srvsays.text), P.fields.srvsays.text);
+    const check = async () => {
+      await P.fire("panel.pressed", { id: "check" });
+      for (let i = 0; i < 20 && /^Checking/.test(P.fields.checked.text); i++) await P.later(0);
+      return P.fields.checked.text;
+    };
+    ok("before anything is done it runs the same", /runs the same/.test(await check()), P.fields.checked.text);
+    // a redstone block put over the dust: two pistons beside it push one stone, and the one told first wins
+    blocks.push([0, 2, 0, "redstone_block"]); await P.fire("build.changed", {});
+    for (let t = 0; t < 4; t++) await P.fire("panel.pressed", { id: "one" });
+    const said = await check();
+    console.log("  " + said);
+    ok("the check says the build depends on an order the server picks by chance", /by chance/.test(said) && /doesn't always end the same/.test(said) && /Paper/.test(said), said);
+    ok("and marks the block that differs", P.marks && P.marks.marks && P.marks.marks.palette.some(p => p.color === "#ff3b3b"), JSON.stringify(P.marks));
+    // the same build with dust as in Minecraft: one way only, and Paper's rules run it as Minecraft's
+    P.values.dust = "VANILLA"; await P.fire("panel.changed", { id: "dust", values: P.values });
+    for (let t = 0; t < 4; t++) await P.fire("panel.pressed", { id: "one" });
+    ok("dust as in Minecraft runs the same", /runs the same/.test(await check()), P.fields.checked.text);
+  }
+  // Eigencraft where no order shows: as for any server
+  {
+    const c = cases.find(c => c.name === "two pistons race for one gap, dust from a lever at 3"), P = stand(blocksOf(c));
+    P.run(); await quiet();
+    P.values.server = "custom"; await P.fire("panel.changed", { id: "server", values: P.values });
+    P.values.dust = "EIGENCRAFT"; await P.fire("panel.changed", { id: "dust", values: P.values });
+    for (const st of c.script.steps) if (st.use) await P.fire("pick.clicked", { at: st.use.slice(0, 3) }); else for (let t = 0; t < st.tick; t++) await P.fire("panel.pressed", { id: "one" });
+    await P.fire("panel.pressed", { id: "check" });
+    for (let i = 0; i < 20 && /^Checking/.test(P.fields.checked.text); i++) await P.later(0);
+    const said = P.fields.checked.text;
+    console.log("  " + said);
+    ok("with Eigencraft on Custom, a build whose ending chance doesn't change is checked as before", !/by chance/.test(said) && /runs the same|isn't the same/.test(said), said);
   }
   // speeds
   {

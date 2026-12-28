@@ -21,10 +21,13 @@ function tester(CORE, FACTS, SERVERS) {
     custom: "Paper or Spigot with your own settings, as in paper-world-defaults.yml and spigot.yml."
   };
   // How Paper works dust out, for Paper and Custom; with Alternate Current, the order it tells the blocks round a wire
-  const DUST_CHOICES = [["VANILLA", "As in Minecraft"], ["ALTERNATE_CURRENT", "Alternate Current"]];
+  const DUST_CHOICES = [["VANILLA", "As in Minecraft"], ["ALTERNATE_CURRENT", "Alternate Current"], ["EIGENCRAFT", "Eigencraft"]];
   const ORDER_CHOICES = [["HORIZONTAL_FIRST_OUTWARD", "Sideways first, nearest first"], ["HORIZONTAL_FIRST_INWARD", "Sideways first, farthest first"],
     ["VERTICAL_FIRST_OUTWARD", "Up and down first, nearest first"], ["VERTICAL_FIRST_INWARD", "Up and down first, farthest first"]];
-  const DUST_SAYS = "Alternate Current works dust out faster than the game does. What stands beside the dust can switch in another order, so two pistons may race the other way.";
+  const DUST_SAYS = {
+    ALTERNATE_CURRENT: "Alternate Current works dust out faster than the game does. What stands beside the dust can switch in another order, so two pistons may race the other way.",
+    EIGENCRAFT: "Eigencraft works dust out faster than the game does, and it leaves the order beside the first dust to chance. The check tries every order it can pick."
+  };
   const RANDOM_TICKS = "The randomTickSpeed rule is for crops, leaves and ice, not redstone, so it changes nothing here.";
   const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
   const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
@@ -52,7 +55,7 @@ function tester(CORE, FACTS, SERVERS) {
   const dusty = () => srvKey === "paper" || srvKey === "custom", dust = () => dusty() ? { redstone: values.dust || "VANILLA", acOrder: values.order } : {};
   const serverNow = () => srvKey === "custom" ? SERVERS.server({ hopperTransfer: values.transfer, hopperCheck: values.every, hopperAmount: values.amount, whenFull: values.full, dupe: values.dupe, ...dust() })
     : SERVERS.server(srvKey === "paper" ? { ...SERVERS.server("paper"), ...dust() } : srvKey);
-  const srvSays = () => SERVER_SAYS[srvKey] + (dusty() && values.dust === "ALTERNATE_CURRENT" ? " " + DUST_SAYS : "") + " " + RANDOM_TICKS;
+  const srvSays = () => SERVER_SAYS[srvKey] + (dusty() && DUST_SAYS[values.dust] ? " " + DUST_SAYS[values.dust] : "") + " " + RANDOM_TICKS;
   // what the simulator is told after Start over, kept so the check can do it all again
   const act = (name, ...a) => { acts.push([ticks, name, a]); return sim[name](...a); };
 
@@ -437,21 +440,36 @@ function tester(CORE, FACTS, SERVERS) {
     const other = srvKey === "vanilla" ? SERVERS.server("paper") : SERVERS.server("vanilla");
     const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
     const A = rerun(srvKey === "vanilla" ? mine : other), B = rerun(srvKey === "vanilla" ? other : mine);
-    const mA = new Map(), mB = new Map(), into = (m, list) => { for (const c of list) m.set(c[0] + "," + c[1] + "," + c[2], c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
-    into(mA, A.all()); into(mB, B.all());
+    // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well
+    const Bs = srvKey !== "vanilla" && mine.redstone === "EIGENCRAFT" ? [B, ...[1, 2, 3].map(f => rerun({ ...mine, eigFirst: f }))] : [B];
+    const at3 = c => c[0] + "," + c[1] + "," + c[2], into = (m, list) => { for (const c of list) m.set(at3(c), c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
+    const mA = new Map(), mBs = Bs.map(() => new Map());
+    into(mA, A.all()); Bs.forEach((b, j) => into(mBs[j], b.all()));
     const end = Math.max(ticks, 0) + CHECK_MORE;
-    let i = 0, found = null;
+    let i = 0, found = null, chance = null;
     await checked("Checking…");
-    for (let t = 0; t <= end && !found; t++) {
-      while (i < acts.length && acts[i][0] === t) { const [, name, a] = acts[i++]; A[name](...a); B[name](...a); }
-      const keys = new Set([...into(mA, A.changed()), ...into(mB, B.changed())].map(c => c[0] + "," + c[1] + "," + c[2]));
-      for (const k of keys) if ((mA.get(k) || "") !== (mB.get(k) || "")) { found = { k, t }; break; }
-      if (found || t === end) break;
-      A.step(); B.step();
+    for (let t = 0; t <= end && !chance; t++) {
+      while (i < acts.length && acts[i][0] === t) { const [, name, a] = acts[i++]; A[name](...a); for (const b of Bs) b[name](...a); }
+      const keys = new Set(into(mA, A.changed()).map(at3));
+      Bs.forEach((b, j) => { for (const c of into(mBs[j], b.changed())) keys.add(at3(c)); });
+      for (const k of keys) {
+        const v = mBs[0].get(k) || "", j = mBs.findIndex(m => (m.get(k) || "") !== v);
+        if (j > 0) { chance = { k, t, a: v, b: mBs[j].get(k) || "" }; break; }
+        if (!found && (mA.get(k) || "") !== v) found = { k, t, a: mA.get(k) || "", b: v };
+      }
+      // with only one way the server can go, the first difference is the answer; else it runs on to see whether chance matters
+      if (found && Bs.length === 1 || t === end) break;
+      A.step(); for (const b of Bs) b.step();
       if (t % 200 === 199) { await checked(`Checking… tick ${t + 1} of ${end}`); await new Promise(r => setTimeout(r, 0)); }
     }
+    if (chance) {
+      const at = chance.k.split(",").map(Number);
+      diff = at;
+      await checked(`At tick ${chance.t}, ${(chance.t / 20).toFixed(1)} seconds in, the block at ${at.join(" ")} doesn't always end the same. This build depends on an order that ${names[1]} picks by chance. One time: ${blockSays(chance.a)}. Another time: ${blockSays(chance.b)}. It's marked red.`);
+      return tell(true);
+    }
     if (!found) { diff = null; await checked(`It runs the same by both rules for ${end} ticks, ${(end / 20).toFixed(0)} seconds: ${names[0]} and ${names[1]}.`); return tell(true); }
-    const at = found.k.split(",").map(Number), a = mA.get(found.k) || "", b = mB.get(found.k) || "";
+    const at = found.k.split(",").map(Number), { a, b } = found;
     diff = at;
     await checked(`At tick ${found.t}, ${(found.t / 20).toFixed(1)} seconds in, the block at ${at.join(" ")} isn't the same. ${names[0]}: ${blockSays(a)}. ${names[1]}: ${blockSays(b)}. It's marked red.`);
     return tell(true);
@@ -747,8 +765,18 @@ const SERVERS = (() => { const module = { exports: {} }, require = () => null;
 //   redstone "VANILLA" the order dust works in (misc.redstone-implementation): VANILLA, EIGENCRAFT or ALTERNATE_CURRENT
 //   acOrder "HORIZONTAL_FIRST_OUTWARD"  with Alternate Current, the order it tells the blocks round a wire (misc.alternate-current-update-order):
 //                      HORIZONTAL_FIRST_OUTWARD, HORIZONTAL_FIRST_INWARD, VERTICAL_FIRST_OUTWARD or VERTICAL_FIRST_INWARD
+//   eigFirst 0         with EIGENCRAFT, the order the blocks right beside the first wire of a change are told in. Paper draws it at random
+//                      each time (ThreadLocalRandom.nextInt(0, 4)), so it isn't a setting on the server and the lab can't set it; here it
+//                      picks one of the four. After the two below and the two above, the four sides are told:
+//                        0  west, north, east, south (as if the change went north)
+//                        1  north, east, south, west (east)
+//                        2  east, south, west, north (south)
+//                        3  south, west, north, east (west)
+//                      Wires further on take their order from the way the change reached them, the same on every run. Paper draws
+//                      again for every change, so a build where dust changes more than once can end in more ways than these four:
+//                      the core takes the same one each time
 "use strict";
-const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD" };
+const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD", eigFirst: 0 };
 const REDSTONE = ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"], AC_ORDERS = ["HORIZONTAL_FIRST_OUTWARD", "HORIZONTAL_FIRST_INWARD", "VERTICAL_FIRST_OUTWARD", "VERTICAL_FIRST_INWARD"];
 const SERVERS = {
   vanilla: { ...VANILLA },
@@ -763,7 +791,7 @@ function server(s) {
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
   return { hopperTransfer: n(o.hopperTransfer, 1, 1000), hopperCheck: n(o.hopperCheck, 1, 1000), hopperAmount: n(o.hopperAmount, 1, 64), hangingCheck: n(o.hangingCheck, 1, 1000), whenFull: !!o.whenFull, dupe: o.dupe !== false,
     headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: REDSTONE.includes(o.redstone) ? o.redstone : "VANILLA",
-    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0] };
+    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0], eigFirst: Math.max(0, Math.min(3, Math.round(+o.eigFirst) || 0)) };
 }
 // all but Minecraft's own run as Paper does: there every entity throws one set of dice (only how things fly changes, by chance either way)
 for (const [k, v] of Object.entries(SERVERS)) v.onPaper = k !== "vanilla";
@@ -925,6 +953,7 @@ class World {
     this.bodies = []; this.fell = 0; this.made = 0; this.entered = 0; this.flows = [];
     this.ears = []; this.told = null;
     this.ac = { nodes: new Map(), q: [], B: Array.from({ length: 16 }, () => []), busy: false };
+    this.eig = { at: new Map(), q0: [], q1: [], q2: [], layer: 0 };
     this.top = -Infinity; this.low = Infinity; this.lights = 0; this.days = []; this.columns = null;
     this.sky(6000, "clear");
   }
@@ -1951,6 +1980,7 @@ function hashOrder(x, y, z) {
   return at.map((p, i) => [p, i]).sort((a, b) => a[0][3] - b[0][3] || a[1] - b[1]).map(a => a[0]);
 }
 function dustUpdate(w, s, x, y, z) {
+  if (w.srv && w.srv.redstone === "EIGENCRAFT") return eigenDust(w, s, x, y, z);
   const want = dustWants(w, x, y, z);
   if (s.v.power === want) return;
   if (w.get(x, y, z) === s) w.set(x, y, z, w.T.with(s, "power", want), SHOWS);
@@ -2204,6 +2234,121 @@ function acShapes(w, n) {
     const m = acNb(w, n, a);
     if (!m.wire && !m.s.air) w.shapeNow({ dir: AC_C[acOpp(a)], x: m.x, y: m.y, z: m.z, nx: n.x, ny: n.y, nz: n.z, ns: n.s, flags: SHOWS, depth: DEPTH });
   }
+}
+
+// ----- dust on Paper with redstone-implementation EIGENCRAFT -----
+// How it works was learnt from theosib's RedstoneWireTurbo as fabric-carpet publishes it (carpet/helpers/RedstoneWireTurbo.java),
+// under this licence:
+//   MIT License. Copyright (c) 2020 gnembon
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+//   (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+//   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+//   subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or
+//   substantial portions of the Software.
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+//   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR
+//   ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH
+//   THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+// Placed, gone and told, dust goes here in place of dustUpdate. The dust's own power is worked out as vanilla's, written without
+// shape updates (they're made at once, not queued), then a walk goes out over the wire in layers: each wire that changes lists the
+// 24 places within two steps, in an order set by the way the change came, and the next layer works out those wires or tells the
+// other blocks there, straight away. A wire keeps the state it was first seen in, so what it writes may undo a shape change since.
+// Where the way can't be told (always so at the first wire, as nothing gives a direction outside redstone experiments) Paper draws
+// it at random; here it is the server's eigFirst (servers.js), north unless set.
+const EG_AT = [[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-2,0,0],[-1,-1,0],[-1,1,0],[-1,0,-1],[-1,0,1],[2,0,0],[1,-1,0],[1,1,0],
+  [1,0,-1],[1,0,1],[0,-2,0],[0,-1,-1],[0,-1,1],[0,2,0],[0,1,-1],[0,1,1],[0,0,-2],[0,0,2]];
+const EG_WIRES = 0b1101100011000110110011;   // which of those a wire hears of; another wire's place is otherwise left out
+// the order they're told in, going north, east, south, west: below, above, two below, two above, then the rest
+const EG_ORDER = [[0,4,1,5,7,8,17,20,12,13,18,21,6,9,22,14,11,10,23,15], [4,1,5,0,17,20,12,13,18,21,7,8,22,14,11,15,23,9,6,10],
+  [1,5,0,4,12,13,18,21,7,8,17,20,11,15,23,10,6,14,22,9], [5,0,4,1,18,21,7,8,17,20,12,13,23,10,6,9,22,15,11,14]].map(o => [2, 3, 16, 19, ...o]);
+const EG_WIRE = 1, EG_OTHER = 2;
+const egHeading = (dx, dz) => dz < 0 ? 0 : dz > 0 ? 2 : dx > 0 ? 1 : dx < 0 ? 3 : 0;
+function egSeen(w, n) {
+  const s = n.s = w.get(n.x, n.y, n.z);
+  if (!s.wire) { n.type = EG_OTHER; return; }
+  if (!dustStays(w.get(n.x, n.y - 1, n.z))) { dropsOf(w, s, n.x, n.y, n.z); w.remove(n.x, n.y, n.z); n.type = EG_OTHER; return; }
+  n.type = EG_WIRE;
+}
+function egNode(w, x, y, z, seen) {
+  const E = w.eig, k = K(x, y, z);
+  let n = E.at.get(k);
+  if (!n) { n = { x, y, z, s: null, type: 0, nb: null, layer: 0, visited: seen, xb: 0, zb: 0 }; E.at.set(k, n); egSeen(w, n); }
+  return n;
+}
+function egNeighbours(w, n) {
+  const raw = EG_AT.map(([dx, dy, dz], i) => { const m = egNode(w, n.x + dx, n.y + dy, n.z + dz, false); return EG_WIRES >> i & 1 || m.type !== EG_WIRE ? m : null; });
+  const from = (a, b, c) => raw[a].visited || raw[b].visited || raw[c].visited;
+  let cx = from(0, 7, 8) - from(1, 12, 13), cz = from(4, 17, 20) - from(5, 18, 21);
+  if (!cx && !cz) { cx = n.xb; cz = n.zb; }
+  else if (cx && cz) { if (n.xb) cz = 0; if (n.zb) cx = 0; }
+  for (const m of raw) if (m) { m.xb = cx; m.zb = cz; }
+  n.nb = EG_ORDER[cx || cz ? egHeading(cx, cz) : w.srv.eigFirst || 0].map(i => raw[i]);
+}
+function egQueue(w, n, layer) {
+  const E = w.eig;
+  if (!n.nb) egNeighbours(w, n);
+  for (const m of n.nb) if (m && m.layer < layer + 1) { m.layer = layer + 1; E.q1.push(m); }
+  for (let i = 0; i < 4; i++) { const m = n.nb[i]; if (m && m.layer < layer + 2) { m.layer = layer + 2; E.q2.push(m); } }
+}
+// the new power written with its shapes made at once: the far ones queued, the six round it straight away
+function egWrite(w, s, x, y, z) {
+  if (!w.set(x, y, z, s, SHOWS | KNOWN_SHAPE)) return;
+  dust.farShapes(w, s, x, y, z, SHOWS | KNOWN_SHAPE, DEPTH);
+  for (const d of SHAPES) w.shapeNow({ dir: OPP[d], x: x + DX[d], y: y + DY[d], z: z + DZ[d], nx: x, ny: y, nz: z, ns: s, flags: SHOWS, depth: DEPTH });
+}
+const egPower = n => n.type === EG_WIRE ? n.s.v.power : 0;
+function egWork(w, n) {
+  const was = n.s, x = n.x, y = n.y, z = n.z;
+  w.wireOn = false;
+  const k = w.bestPower(x, y, z);
+  w.wireOn = true;
+  let l = 0;
+  if (k < 15) {
+    if (!n.nb) egNeighbours(w, n);
+    const open = !n.nb[1].s.conductor;
+    for (let m = 0; m < 4; m++) {
+      const b = n.nb[4 + m];
+      l = Math.max(l, egPower(b));
+      if (!b.s.conductor) l = Math.max(l, egPower(n.nb[8 + 2 * m]));
+      else if (open) l = Math.max(l, egPower(n.nb[9 + 2 * m]));
+    }
+  }
+  const j = Math.max(k, l - 1);
+  if (was.v.power === j) return was;
+  const s = w.T.with(was, "power", j);
+  if (dustStays(w.get(x, y - 1, z))) egWrite(w, s, x, y, z);
+  return s;
+}
+function eigenDust(w, s, x, y, z) {
+  const E = w.eig;
+  const want = dustWants(w, x, y, z);
+  if (s.v.power === want || w.get(x, y, z) !== s) return;
+  const to = w.T.with(s, "power", want);
+  egWrite(w, to, x, y, z);
+  if (E.layer > 0 || E.at.size) {
+    // told again while a walk is on: it joins the walk from where it is
+    const n = egNode(w, x, y, z, true);
+    n.s = to;
+    if (n.nb) for (const m of n.nb) if (m) { m.type = 0; m.s = null; egSeen(w, m); }
+    egQueue(w, n, E.layer);
+    return;
+  }
+  const root = { x, y, z, s: to, type: EG_WIRE, nb: null, layer: 0, visited: true, xb: 0, zb: 0 };
+  E.at.set(K(x, y, z), root);
+  egQueue(w, root, 0);
+  const shift = () => { const t = E.q0; t.length = 0; E.q0 = E.q1; E.q1 = E.q2; E.q2 = t; };
+  shift();
+  for (E.layer = 1; E.q0.length || E.q1.length; E.layer++) {
+    for (const n of E.q0) {
+      if (n.type !== EG_WIRE) { w.hear(w.get(n.x, n.y, n.z), n.x, n.y, n.z, "redstone_wire"); continue; }
+      n.visited = true;
+      const was = n.s, now = egWork(w, n);
+      if (now !== was) { n.s = now; egQueue(w, n, E.layer); }
+    }
+    shift();
+  }
+  E.layer = 0;
+  E.at.clear();
 }
 
 // ----- comparators -----

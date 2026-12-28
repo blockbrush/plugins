@@ -18,8 +18,18 @@
 //   redstone "VANILLA" the order dust works in (misc.redstone-implementation): VANILLA, EIGENCRAFT or ALTERNATE_CURRENT
 //   acOrder "HORIZONTAL_FIRST_OUTWARD"  with Alternate Current, the order it tells the blocks round a wire (misc.alternate-current-update-order):
 //                      HORIZONTAL_FIRST_OUTWARD, HORIZONTAL_FIRST_INWARD, VERTICAL_FIRST_OUTWARD or VERTICAL_FIRST_INWARD
+//   eigFirst 0         with EIGENCRAFT, the order the blocks right beside the first wire of a change are told in. Paper draws it at random
+//                      each time (ThreadLocalRandom.nextInt(0, 4)), so it isn't a setting on the server and the lab can't set it; here it
+//                      picks one of the four. After the two below and the two above, the four sides are told:
+//                        0  west, north, east, south (as if the change went north)
+//                        1  north, east, south, west (east)
+//                        2  east, south, west, north (south)
+//                        3  south, west, north, east (west)
+//                      Wires further on take their order from the way the change reached them, the same on every run. Paper draws
+//                      again for every change, so a build where dust changes more than once can end in more ways than these four:
+//                      the core takes the same one each time
 "use strict";
-const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD" };
+const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD", eigFirst: 0 };
 const REDSTONE = ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"], AC_ORDERS = ["HORIZONTAL_FIRST_OUTWARD", "HORIZONTAL_FIRST_INWARD", "VERTICAL_FIRST_OUTWARD", "VERTICAL_FIRST_INWARD"];
 const SERVERS = {
   vanilla: { ...VANILLA },
@@ -34,7 +44,7 @@ function server(s) {
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
   return { hopperTransfer: n(o.hopperTransfer, 1, 1000), hopperCheck: n(o.hopperCheck, 1, 1000), hopperAmount: n(o.hopperAmount, 1, 64), hangingCheck: n(o.hangingCheck, 1, 1000), whenFull: !!o.whenFull, dupe: o.dupe !== false,
     headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: REDSTONE.includes(o.redstone) ? o.redstone : "VANILLA",
-    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0] };
+    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0], eigFirst: Math.max(0, Math.min(3, Math.round(+o.eigFirst) || 0)) };
 }
 // all but Minecraft's own run as Paper does: there every entity throws one set of dice (only how things fly changes, by chance either way)
 for (const [k, v] of Object.entries(SERVERS)) v.onPaper = k !== "vanilla";

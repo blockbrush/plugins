@@ -19,10 +19,13 @@ function tester(CORE, FACTS, SERVERS) {
     custom: "Paper or Spigot with your own settings, as in paper-world-defaults.yml and spigot.yml."
   };
   // How Paper works dust out, for Paper and Custom; with Alternate Current, the order it tells the blocks round a wire
-  const DUST_CHOICES = [["VANILLA", "As in Minecraft"], ["ALTERNATE_CURRENT", "Alternate Current"]];
+  const DUST_CHOICES = [["VANILLA", "As in Minecraft"], ["ALTERNATE_CURRENT", "Alternate Current"], ["EIGENCRAFT", "Eigencraft"]];
   const ORDER_CHOICES = [["HORIZONTAL_FIRST_OUTWARD", "Sideways first, nearest first"], ["HORIZONTAL_FIRST_INWARD", "Sideways first, farthest first"],
     ["VERTICAL_FIRST_OUTWARD", "Up and down first, nearest first"], ["VERTICAL_FIRST_INWARD", "Up and down first, farthest first"]];
-  const DUST_SAYS = "Alternate Current works dust out faster than the game does. What stands beside the dust can switch in another order, so two pistons may race the other way.";
+  const DUST_SAYS = {
+    ALTERNATE_CURRENT: "Alternate Current works dust out faster than the game does. What stands beside the dust can switch in another order, so two pistons may race the other way.",
+    EIGENCRAFT: "Eigencraft works dust out faster than the game does, and it leaves the order beside the first dust to chance. The check tries every order it can pick."
+  };
   const RANDOM_TICKS = "The randomTickSpeed rule is for crops, leaves and ice, not redstone, so it changes nothing here.";
   const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
   const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
@@ -50,7 +53,7 @@ function tester(CORE, FACTS, SERVERS) {
   const dusty = () => srvKey === "paper" || srvKey === "custom", dust = () => dusty() ? { redstone: values.dust || "VANILLA", acOrder: values.order } : {};
   const serverNow = () => srvKey === "custom" ? SERVERS.server({ hopperTransfer: values.transfer, hopperCheck: values.every, hopperAmount: values.amount, whenFull: values.full, dupe: values.dupe, ...dust() })
     : SERVERS.server(srvKey === "paper" ? { ...SERVERS.server("paper"), ...dust() } : srvKey);
-  const srvSays = () => SERVER_SAYS[srvKey] + (dusty() && values.dust === "ALTERNATE_CURRENT" ? " " + DUST_SAYS : "") + " " + RANDOM_TICKS;
+  const srvSays = () => SERVER_SAYS[srvKey] + (dusty() && DUST_SAYS[values.dust] ? " " + DUST_SAYS[values.dust] : "") + " " + RANDOM_TICKS;
   // what the simulator is told after Start over, kept so the check can do it all again
   const act = (name, ...a) => { acts.push([ticks, name, a]); return sim[name](...a); };
 
@@ -435,21 +438,36 @@ function tester(CORE, FACTS, SERVERS) {
     const other = srvKey === "vanilla" ? SERVERS.server("paper") : SERVERS.server("vanilla");
     const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
     const A = rerun(srvKey === "vanilla" ? mine : other), B = rerun(srvKey === "vanilla" ? other : mine);
-    const mA = new Map(), mB = new Map(), into = (m, list) => { for (const c of list) m.set(c[0] + "," + c[1] + "," + c[2], c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
-    into(mA, A.all()); into(mB, B.all());
+    // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well
+    const Bs = srvKey !== "vanilla" && mine.redstone === "EIGENCRAFT" ? [B, ...[1, 2, 3].map(f => rerun({ ...mine, eigFirst: f }))] : [B];
+    const at3 = c => c[0] + "," + c[1] + "," + c[2], into = (m, list) => { for (const c of list) m.set(at3(c), c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
+    const mA = new Map(), mBs = Bs.map(() => new Map());
+    into(mA, A.all()); Bs.forEach((b, j) => into(mBs[j], b.all()));
     const end = Math.max(ticks, 0) + CHECK_MORE;
-    let i = 0, found = null;
+    let i = 0, found = null, chance = null;
     await checked("Checking…");
-    for (let t = 0; t <= end && !found; t++) {
-      while (i < acts.length && acts[i][0] === t) { const [, name, a] = acts[i++]; A[name](...a); B[name](...a); }
-      const keys = new Set([...into(mA, A.changed()), ...into(mB, B.changed())].map(c => c[0] + "," + c[1] + "," + c[2]));
-      for (const k of keys) if ((mA.get(k) || "") !== (mB.get(k) || "")) { found = { k, t }; break; }
-      if (found || t === end) break;
-      A.step(); B.step();
+    for (let t = 0; t <= end && !chance; t++) {
+      while (i < acts.length && acts[i][0] === t) { const [, name, a] = acts[i++]; A[name](...a); for (const b of Bs) b[name](...a); }
+      const keys = new Set(into(mA, A.changed()).map(at3));
+      Bs.forEach((b, j) => { for (const c of into(mBs[j], b.changed())) keys.add(at3(c)); });
+      for (const k of keys) {
+        const v = mBs[0].get(k) || "", j = mBs.findIndex(m => (m.get(k) || "") !== v);
+        if (j > 0) { chance = { k, t, a: v, b: mBs[j].get(k) || "" }; break; }
+        if (!found && (mA.get(k) || "") !== v) found = { k, t, a: mA.get(k) || "", b: v };
+      }
+      // with only one way the server can go, the first difference is the answer; else it runs on to see whether chance matters
+      if (found && Bs.length === 1 || t === end) break;
+      A.step(); for (const b of Bs) b.step();
       if (t % 200 === 199) { await checked(`Checking… tick ${t + 1} of ${end}`); await new Promise(r => setTimeout(r, 0)); }
     }
+    if (chance) {
+      const at = chance.k.split(",").map(Number);
+      diff = at;
+      await checked(`At tick ${chance.t}, ${(chance.t / 20).toFixed(1)} seconds in, the block at ${at.join(" ")} doesn't always end the same. This build depends on an order that ${names[1]} picks by chance. One time: ${blockSays(chance.a)}. Another time: ${blockSays(chance.b)}. It's marked red.`);
+      return tell(true);
+    }
     if (!found) { diff = null; await checked(`It runs the same by both rules for ${end} ticks, ${(end / 20).toFixed(0)} seconds: ${names[0]} and ${names[1]}.`); return tell(true); }
-    const at = found.k.split(",").map(Number), a = mA.get(found.k) || "", b = mB.get(found.k) || "";
+    const at = found.k.split(",").map(Number), { a, b } = found;
     diff = at;
     await checked(`At tick ${found.t}, ${(found.t / 20).toFixed(1)} seconds in, the block at ${at.join(" ")} isn't the same. ${names[0]}: ${blockSays(a)}. ${names[1]}: ${blockSays(b)}. It's marked red.`);
     return tell(true);
