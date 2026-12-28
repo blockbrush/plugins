@@ -179,7 +179,7 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     ok("the next press counts from nothing", /^Running for 0\.\d+ seconds/.test(says()), says());
     await P.fire("panel.pressed", { id: "play" });
     ok("paused, it says so and what a step is", /^Paused after/.test(says()) && /Next step/.test(says()), says());
-    await P.fire("panel.pressed", { id: "over" }); ok("Reset makes it ready again", /^Ready/.test(says()), says());
+    await P.fire("panel.pressed", { id: "over" }); ok("Start over makes it ready again", /^Ready/.test(says()), says());
   }
   // speeds
   {

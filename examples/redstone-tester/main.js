@@ -305,7 +305,7 @@ function tester(CORE, FACTS, SERVERS) {
   function looksOff(e) {
     if (e.code === "stopped") return;
     playing = false; stopWatch(); buttons();
-    broken = e.code === "taken" ? "Another plugin is showing blocks in the view. Stop it, then press Reset." : e.code === "too-big" ? "That's more changing blocks than can be shown at once." : "It can't be shown: " + e.message;
+    broken = e.code === "taken" ? "Another plugin is showing blocks in the view. Stop it, then press Start over." : e.code === "too-big" ? "That's more changing blocks than can be shown at once." : "It can't be shown: " + e.message;
     tell(true);
   }
 
@@ -366,13 +366,13 @@ function tester(CORE, FACTS, SERVERS) {
   function say(text) { broken = text; return tell(true); }
   function status() {
     if (broken) return broken;
-    if (tooFar) return "Something flew too far from the build. Press Reset to bring it back.";
+    if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
     // Redstone counts in ticks, so a server that lags only takes longer over the same ticks
     const real = values.speed === "rate" ? rate : tps, n = run ? (run.on ? ticks : run.last) - run.from : 0;
     const secs = per => { const v = +(n / per).toFixed(2); return v + (v === 1 ? " second" : " seconds"); }, took = `${secs(20)}, ${n} ${n === 1 ? "tick" : "ticks"}.`;
     const at = n && real !== 20 ? ` On a server at ${real} ticks a second that's ${secs(real)}.` : "";
     const t = (!run ? playing ? "Ready." : "" : run.on ? (playing ? "Running for " : "Paused after ") + took : n ? "Finished after " + took : "Finished at once, in the same tick.") + at + (lit && sim ? ` It's ${clock(sim.day)}.` : "")
-      + (hasty ? " You used that again while pistons were still moving. That can jam a build in the game too. Reset puts it back." : "");
+      + (hasty ? " You used that again while pistons were still moving. That can jam a build in the game too. Start over puts it back." : "");
     if (!playing) return (t + (run && run.on ? "" : " Paused.")).trim() + " Next step moves it on by one tick, a twentieth of a second.";
     if (values.speed === "sprint" && playing) return t + " Sprinting.";
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
@@ -382,7 +382,7 @@ function tester(CORE, FACTS, SERVERS) {
     if (!sim || broken) return "";
     const n = sim.lying().reduce((sum, e) => sum + e[4], 0);
     if (n) thrown = true; else if (!thrown) return "";
-    return (n ? n === 1 ? "1 item lies on the ground." : n + " items lie on the ground." : "Nothing lies on the ground now.") + " Items aren't drawn. They're thrown a little differently after every Reset, as in the game.";
+    return (n ? n === 1 ? "1 item lies on the ground." : n + " items lie on the ground." : "Nothing lies on the ground now.") + " Items aren't drawn. They're thrown a little differently after every Start over, as in the game.";
   }
   // the panel's words, a few times a second at most, and only when they say something new
   let told = 0, telling = false, again = false;
@@ -419,7 +419,7 @@ function tester(CORE, FACTS, SERVERS) {
     await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }, { color: "#ff3b3b", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
   }
   // (a step at a time only while it's paused: pressed while it runs it would pause it, which nobody expects)
-  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, ...(playing ? [] : [{ id: "one", label: "Next step" }]), { id: "over", label: "Reset" }];
+  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, ...(playing ? [] : [{ id: "one", label: "Next step" }]), { id: "over", label: "Start over" }];
   const buttons = () => blockbrush.panel.update({ buttons: three() }).catch(() => {});
 
   // ---------- will it work on a server? ----------
