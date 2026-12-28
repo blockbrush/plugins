@@ -5,6 +5,9 @@
 //            Checked on Paper set the way Spigot is (Paper took those settings over), not on Spigot itself
 //   paper    Paper's defaults (docs.papermc.io): hoppers wait when what they push into or pull from has no room for the item, no piston
 //            duplication, no headless pistons
+//   purpur   Purpur, which is Paper with settings of its own on top. Read off a new Purpur 26.4.1 server: Paper's settings have Paper's defaults
+//            there, and its own that touch redstone (observer.disable-clock, piston.block-push-limit, powered-rail.activation-range)
+//            are Minecraft's numbers until they're changed
 //   vanilla-paper  Paper set back to Minecraft's own rules: for checking that the lab on Paper agrees where nothing differs
 // Every setting, with Minecraft's own value:
 //   hopperTransfer 8   ticks a hopper waits after moving something (tick-rates.hopper-transfer)
@@ -39,6 +42,7 @@ const SERVERS = {
   vanilla: { ...VANILLA },
   spigot: { ...VANILLA },
   paper: { ...VANILLA, whenFull: true, dupe: false, headless: false },
+  purpur: { ...VANILLA, whenFull: true, dupe: false, headless: false },
   "vanilla-paper": { ...VANILLA },
 };
 // a server by name, or settings over Minecraft's own; checked, so a plugin's panel or a file can't hand the core anything odd
@@ -62,9 +66,9 @@ function fromArgs(argv) {
   const i = argv.indexOf("--server");
   if (i < 0) return { server: server("vanilla"), paper: false, rest: argv };
   const v = argv[i + 1], o = server(/^\{/.test(v) ? JSON.parse(v) : v);
-  return { server: o, paper: v !== "vanilla", name: v, rest: argv.filter((_, j) => j !== i && j !== i + 1) };
+  return { server: o, paper: v === "purpur" ? "purpur" : v !== "vanilla", name: v, rest: argv.filter((_, j) => j !== i && j !== i + 1) };
 }
-// a lab for these settings: Mojang's server, or Paper set this way
+// a lab for these settings: Mojang's server, or Paper set this way (Purpur itself for purpur)
 async function openLab(a) {
   const lab = await require("./lab").open({ paper: a.paper });
   if (a.paper) await lab.paper(paperSettings(a.server));

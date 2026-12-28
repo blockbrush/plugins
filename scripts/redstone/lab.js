@@ -9,7 +9,7 @@
 // Needs a folder with Mojang's server.jar, started once, and an eula.txt its owner has accepted: REDSTONE_SERVER, else
 // ~/Documents/Projects/redstone-server. Nothing from it belongs in this repository.
 // open({ paper: true }) runs Paper instead, from PAPER_SERVER, else ~/Documents/Projects/paper-server (paper.jar started once, so
-// it has unpacked itself into versions/ and libraries/); lab.paper({ "hopper-transfer": 8, ... }) sets its settings, see Lab.java.
+// it has unpacked itself into versions/ and libraries/); { paper: "purpur" } Purpur, from PURPUR_SERVER, else purpur-server beside it; lab.paper({ "hopper-transfer": 8, ... }) sets its settings, see Lab.java.
 const { spawn, execFileSync } = require("child_process"), fs = require("fs"), os = require("os"), path = require("path");
 const SERVER = process.env.REDSTONE_SERVER || path.join(os.homedir(), "Documents/Projects/redstone-server");
 const JAVA = ["/opt/homebrew/opt/openjdk/bin/", ""].find(d => !d || fs.existsSync(d + "java"));
@@ -20,7 +20,7 @@ function jars(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap
 const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
 
 async function open(opts = {}) {
-  const DIR = opts.paper ? process.env.PAPER_SERVER || path.join(os.homedir(), "Documents/Projects/paper-server") : SERVER;
+  const DIR = opts.paper === "purpur" ? process.env.PURPUR_SERVER || path.join(os.homedir(), "Documents/Projects/purpur-server") : opts.paper ? process.env.PAPER_SERVER || path.join(os.homedir(), "Documents/Projects/paper-server") : SERVER;
   if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
   const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java");
   // compiled once for each Lab.java there is: several checkouts share the server, each with its own

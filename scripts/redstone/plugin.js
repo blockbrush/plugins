@@ -10,15 +10,11 @@ function tester(CORE, FACTS, SERVERS) {
   const DIRS = { down: [0, -1, 0], up: [0, 1, 0], north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
   const SIX = Object.values(DIRS), BACK = { down: "up", up: "down", north: "south", south: "north", west: "east", east: "west" };
   const SPEEDS = [["sprint", "Sprint, as fast as it goes"], ["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"], ["rate", "A tick rate you type"]];
-  // The servers: Spigot and Paper run as Paper does, Spigot with Minecraft's own numbers till they're changed
-  const SERVER_CHOICES = [["vanilla", "Normal Minecraft"], ["spigot", "Spigot"], ["paper", "Paper"], ["custom", "Custom"]];
-  const SERVER_SAYS = {
-    vanilla: "As in singleplayer and on Mojang's own server.",
-    spigot: "Spigot's hoppers move one item every 8 ticks, as in the game, until its settings are changed. Item drops fly a little differently than in singleplayer.",
-    paper: "Paper's defaults: a hopper that can't pass an item on or take one in waits 8 ticks before it tries again, and pistons don't duplicate blocks. Headless pistons are off too, but only explosions make those, and they aren't run here.",
-    custom: "Paper or Spigot with your own settings, as in paper-world-defaults.yml and spigot.yml."
-  };
-  // How Paper works dust out, for Paper and Custom; with Alternate Current, the order it tells the blocks round a wire
+  // The servers: each is a set of the switches below, and Custom is any other set. Purpur has Paper's settings with Paper's defaults
+  const SERVER_CHOICES = [["vanilla", "Normal Minecraft"], ["paper", "Paper"], ["purpur", "Purpur"], ["spigot", "Spigot"], ["custom", "Custom"]];
+  // the switches by the field each has in the panel, and what the server files call it
+  const SWITCHES = { transfer: "hopperTransfer", every: "hopperCheck", amount: "hopperAmount", full: "whenFull", dupe: "dupe", dust: "redstone", order: "acOrder" };
+  // How dust is worked out; with Alternate Current, the order it tells the blocks round a wire
   const DUST_CHOICES = [["VANILLA", "As in Minecraft"], ["ALTERNATE_CURRENT", "Alternate Current"], ["EIGENCRAFT", "Eigencraft"]];
   const ORDER_CHOICES = [["HORIZONTAL_FIRST_OUTWARD", "Sideways first, nearest first"], ["HORIZONTAL_FIRST_INWARD", "Sideways first, farthest first"],
     ["VERTICAL_FIRST_OUTWARD", "Up and down first, nearest first"], ["VERTICAL_FIRST_INWARD", "Up and down first, farthest first"]];
@@ -39,7 +35,8 @@ function tester(CORE, FACTS, SERVERS) {
   let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
   let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
   let thrown = false, lying0 = "";
-  let srvKey = "vanilla", tps = 20, rate = 20, drawn = 0, acts = [], copies = 0, diff = null;   // the server, its TPS, a typed tick rate; what was done since Start over, for the check   // has anything been thrown or dropped since the start; what the panel says of it
+  let stirred = -99, usedAt = new Map(), hasty = false;   // the tick a piston last moved something, when each switch was last used, and whether one was used again before the pistons were done
+  let srvKey = "vanilla", from = "vanilla", tps = 20, rate = 20, drawn = 0, acts = [], copies = 0, diff = null;   // the server, the one picked last, its TPS, a typed tick rate; what was done since Start over, for the check   // has anything been thrown or dropped since the start; what the panel says of it
 
   // The time of day and the weather, asked for only while the build has a daylight detector. `day` and `weather` are what the player
   // picked last, so Start over goes back to them; the clock goes on from there with the ticks.
@@ -49,11 +46,28 @@ function tester(CORE, FACTS, SERVERS) {
   const hours = d => Math.floor((d / 1000 + 6) % 24 * 10) / 10, ofHours = h => Math.round((h + 18) % 24 * 1000) % 24000;
   const clock = d => { const m = Math.floor((d / 1000 + 6) % 24 * 60); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); };
 
-  // the server as picked, Custom from its own fields
-  const dusty = () => srvKey === "paper" || srvKey === "custom", dust = () => dusty() ? { redstone: values.dust || "VANILLA", acOrder: values.order } : {};
-  const serverNow = () => srvKey === "custom" ? SERVERS.server({ hopperTransfer: values.transfer, hopperCheck: values.every, hopperAmount: values.amount, whenFull: values.full, dupe: values.dupe, ...dust() })
-    : SERVERS.server(srvKey === "paper" ? { ...SERVERS.server("paper"), ...dust() } : srvKey);
-  const srvSays = () => SERVER_SAYS[srvKey] + (dusty() && DUST_SAYS[values.dust] ? " " + DUST_SAYS[values.dust] : "") + " " + RANDOM_TICKS;
+  // the server as its switches stand; all but Minecraft's own run as Paper does
+  const presetOf = key => SERVERS.server(key), serverNow = () => {
+    const o = { ...presetOf(srvKey === "custom" ? "paper" : srvKey) };
+    for (const [id, k] of Object.entries(SWITCHES)) if (values[id] !== undefined) o[k] = values[id];
+    return SERVERS.server(o);
+  };
+  // the server menu puts the switches where that server has them
+  const switchTo = key => { const o = presetOf(key); for (const [id, k] of Object.entries(SWITCHES)) values[id] = o[k]; };
+  const isAs = key => { const o = presetOf(key), n = serverNow(); return Object.values(SWITCHES).every(k => o[k] === n[k]); };
+  const switchFields = () => Object.keys(SWITCHES).map(id => ({ id, value: values[id], hidden: !values.rules || id === "order" && values.dust !== "ALTERNATE_CURRENT" }));
+  // what the panel says of the server: only what isn't as in Minecraft
+  function srvSays() {
+    const o = serverNow(), v = SERVERS.VANILLA, has = [], ticks = n => n === 1 ? "tick" : n + " ticks";
+    if (o.hopperTransfer !== v.hopperTransfer) has.push(`A hopper moves something every ${ticks(o.hopperTransfer)}, not every ${v.hopperTransfer}.`);
+    if (o.hopperCheck !== v.hopperCheck) has.push(`A hopper with nothing to do looks again every ${ticks(o.hopperCheck)}, not every tick.`);
+    if (o.hopperAmount !== v.hopperAmount) has.push(`Hoppers move ${o.hopperAmount} items at once.`);
+    if (o.whenFull) has.push(`A hopper that can't pass an item on or take one in waits ${o.hopperTransfer === 1 ? "a tick" : o.hopperTransfer + " ticks"} before it tries again.`);
+    if (!o.dupe) has.push("Pistons don't duplicate blocks.");
+    if (DUST_SAYS[o.redstone]) has.push(DUST_SAYS[o.redstone]);
+    const flies = srvKey === "vanilla" ? "" : " Item drops fly a little differently than in singleplayer.";
+    return (srvKey === "vanilla" ? "As in singleplayer and on Mojang's own server." : has.length ? "Not as in normal Minecraft: " + has.join(" ") : "The same rules as normal Minecraft.") + flies + " " + RANDOM_TICKS;
+  }
   // what the simulator is told after Start over, kept so the check can do it all again
   const act = (name, ...a) => { acts.push([ticks, name, a]); return sim[name](...a); };
 
@@ -116,7 +130,7 @@ function tester(CORE, FACTS, SERVERS) {
   async function begin() {
     const got = await read(true);
     stopWatch();
-    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false; thrown = false;
+    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false; thrown = false; stirred = -99; usedAt = new Map(); hasty = false;
     if (!got) { lit = hears = false; base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
     base = got;
     const blocks = [];
@@ -156,7 +170,7 @@ function tester(CORE, FACTS, SERVERS) {
       if (more && more[0] === "~") {
         const [, carries, how] = more.split("~"), d = DIRS[/facing=(\w+)/.exec(text)[1]];
         now = { carries, d, out: how[0] === "e", own: how[1] === "s", n: +how[2] };
-        moving.set(k, now);
+        moving.set(k, now); stirred = ticks;
       } else if (was) moving.delete(k);
       // a piston coming in draws its head in the places ahead of it
       for (const f of [was, now]) if (f && f.own && !f.out) for (const n of [1, 2]) dirty.add(keyOf(x + n * f.d[0], y + n * f.d[1], z + n * f.d[2]));
@@ -311,6 +325,8 @@ function tester(CORE, FACTS, SERVERS) {
   async function click(at) {
     if (!sim) return;
     const [x, y, z] = at, s = sim.raw(x, y, z);
+    // the same switch again while its pistons still move jams many a door for good, in the game too, and looks like a fault of the tester's
+    const k = keyOf(x, y, z); if (isUsed(s.name)) { hasty = ticks - stirred < 5 && ticks - usedAt.get(k) < 100; usedAt.set(k, ticks); }
     if (isUsed(s.name)) { act("use", x, y, z); spot = null; }
     else if (s.name === "observer") { const d = DIRS[s.p.facing], n = [x + d[0], y + d[1], z + d[2]]; act("poke", x, y, z); spot = at; }
     else spot = at;
@@ -362,7 +378,8 @@ function tester(CORE, FACTS, SERVERS) {
     if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
     // Redstone counts in ticks, so a server that lags only takes longer over the same ticks
     const real = values.speed === "rate" ? rate : tps, at = real !== 20 ? ` On a server at ${real} ticks a second that's ${(ticks / real).toFixed(1)} seconds.` : "";
-    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.${at}` + (lit && sim ? ` It's ${clock(sim.day)}.` : "");
+    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.${at}` + (lit && sim ? ` It's ${clock(sim.day)}.` : "")
+      + (hasty ? " You used that again while pistons were still moving. That can jam a build in the game too. Start over puts it back." : "");
     if (values.speed === "sprint" && playing) return t + " Sprinting.";
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
   }
@@ -435,8 +452,8 @@ function tester(CORE, FACTS, SERVERS) {
   async function check() {
     if (!sim || !begin.blocks) return;
     const mine = serverNow();
-    const other = srvKey === "vanilla" ? SERVERS.server("paper") : SERVERS.server("vanilla");
-    const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
+    const other = presetOf(srvKey === "vanilla" ? "paper" : "vanilla");
+    const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper and Purpur"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
     const A = rerun(srvKey === "vanilla" ? mine : other), B = rerun(srvKey === "vanilla" ? other : mine);
     // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well, and four
     // times with a new pick at every change, as a build that changes its dust more than once can end in ways none of the four gives
@@ -507,13 +524,13 @@ function tester(CORE, FACTS, SERVERS) {
   blockbrush.on("panel.changed", e => then(async () => {
     values = e.values;
     if (e.id === "what") return over();
-    if (e.id === "server" || ["transfer", "every", "amount", "full", "dupe", "dust", "order"].includes(e.id)) {
+    if (e.id === "rules") return blockbrush.panel.update({ fields: switchFields() });
+    if (e.id === "server" || SWITCHES[e.id]) {
+      // Custom begins with the switches as they stand; a switch moved by hand makes any server Custom, and moved back it's that server again
+      if (e.id === "server") { srvKey = values.server; if (srvKey === "custom") values.rules = true; else switchTo(from = srvKey); }
+      else srvKey = values.server = isAs(from) ? from : "custom";
+      await blockbrush.panel.update({ fields: [{ id: "server", value: srvKey }, { id: "rules", value: !!values.rules }, ...switchFields(), { id: "srvsays", text: srvSays() }] });
       // other rules from the start: the circuit is read again and runs on from tick 0
-      srvKey = values.server;
-      const own = srvKey === "custom", fields = ["transfer", "every", "amount", "full", "dupe"].map(id => ({ id, hidden: !own }));
-      if (e.id === "server" && own) { const p = SERVERS.server("spigot"); Object.assign(values, { transfer: p.hopperTransfer, every: p.hopperCheck, amount: p.hopperAmount, full: p.whenFull, dupe: p.dupe }); fields.forEach(f => { f.value = values[f.id]; }); }
-      fields.push({ id: "dust", hidden: !dusty() }, { id: "order", hidden: !dusty() || values.dust !== "ALTERNATE_CURRENT" });
-      await blockbrush.panel.update({ fields: [...fields, { id: "srvsays", text: srvSays() }] });
       playing = true; await over(); return buttons();
     }
     if (e.id === "tps" || e.id === "rate") { tps = +values.tps || 20; rate = Math.max(1, Math.min(1000, +values.rate || 20)); next = performance.now(); wind(); return tell(true); }
@@ -545,6 +562,8 @@ function tester(CORE, FACTS, SERVERS) {
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "rate", kind: "number", label: "Ticks a second", min: 1, max: 1000, value: 20, hidden: true },
         { id: "server", kind: "choice", label: "Server", value: "vanilla", options: SERVER_CHOICES.map(([value, label]) => ({ value, label })) },
+        { id: "srvsays", kind: "note", text: srvSays() },
+        { id: "rules", kind: "toggle", label: "Show its settings", value: false },
         { id: "transfer", kind: "number", label: "Hopper transfer, ticks", min: 1, max: 1000, value: 8, hidden: true },
         { id: "every", kind: "number", label: "Hopper check, ticks", min: 1, max: 1000, value: 1, hidden: true },
         { id: "amount", kind: "number", label: "Hopper amount, items", min: 1, max: 64, value: 1, hidden: true },
@@ -553,7 +572,6 @@ function tester(CORE, FACTS, SERVERS) {
         { id: "dust", kind: "choice", label: "Redstone dust", value: "VANILLA", options: DUST_CHOICES.map(([value, label]) => ({ value, label })), hidden: true },
         { id: "order", kind: "choice", label: "Order round the dust", value: ORDER_CHOICES[0][0], options: ORDER_CHOICES.map(([value, label]) => ({ value, label })), hidden: true },
         { id: "tps", kind: "slider", label: "Server TPS", min: 1, max: 20, step: 1, value: 20 },
-        { id: "srvsays", kind: "note", text: SERVER_SAYS.vanilla + " " + RANDOM_TICKS },
         { id: "checked", kind: "note", text: "", hidden: true },
         { id: "status", kind: "note", text: "Reading the build." },
         { id: "lying", kind: "note", text: "Nothing lies on the ground.", hidden: true },
@@ -567,7 +585,7 @@ function tester(CORE, FACTS, SERVERS) {
       buttons: three()
     })).values;
     day = ofHours(values.time); weather = values.weather;
-    srvKey = values.server || "vanilla"; tps = +values.tps || 20; rate = +values.rate || 20;
+    srvKey = values.server || "vanilla"; if (srvKey !== "custom") from = srvKey; tps = +values.tps || 20; rate = +values.rate || 20;
     await begin();
     await blockbrush.pick.start({ hint: "click a lever, button or door" });
   });

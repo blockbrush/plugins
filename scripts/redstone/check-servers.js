@@ -1,7 +1,9 @@
 // The Redstone tester's server settings, with a stand-in for Blockbrush as in check-plugin.js:
 //   node scripts/redstone/check-servers.js
 // - "Will it work on a server?" finds the first block that differs between Minecraft's rules and Paper's, and none where they agree
-// - picking a server starts over with its rules; Custom shows its own fields, the others hide them
+// - picking a server puts the switches where it has them and starts over; a switch moved by hand makes it Custom with the rest kept, and
+//   moved back it's that server again
+// - a switch in the build used again while its pistons still move says that this can jam it
 // - with Eigencraft's dust the check tries each order it picks by chance, and says so when the build depends on it
 // - Sprint runs ahead of the clock, a typed tick rate and the server's TPS change what the status says in real time
 const fs = require("fs"), path = require("path"), vm = require("vm");
@@ -59,22 +61,52 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
   }
   // the server choice
   {
-    const c = cases.find(c => c.name === "dust corner"), P = stand(blocksOf(c));
+    const c = cases.find(c => c.name === "dust corner"), P = stand(blocksOf(c)), IDS = ["transfer", "every", "amount", "full", "dupe", "dust"];
+    const set = async (id, v) => { P.values[id] = v; await P.fire("panel.changed", { id, values: P.values }); }, hidden = () => IDS.every(id => P.fields[id].hidden), shown = () => IDS.every(id => !P.fields[id].hidden);
+    const text = () => P.fields.srvsays.text, menu = () => P.fields.server.value;
     P.run(); await quiet();
-    ok("Custom's fields are hidden at first", ["transfer", "every", "amount", "full", "dupe"].every(id => P.fields[id].hidden));
-    P.values.server = "custom"; await P.fire("panel.changed", { id: "server", values: P.values });
-    ok("Custom shows its fields, with Spigot's numbers", ["transfer", "every", "amount", "full", "dupe"].every(id => !P.fields[id].hidden) && P.values.transfer === 8 && P.values.dupe === true);
-    ok("the note says what the server does and that randomTickSpeed isn't for redstone", /own settings/.test(P.fields.srvsays.text) && /randomTickSpeed/.test(P.fields.srvsays.text));
-    P.values.server = "paper"; await P.fire("panel.changed", { id: "server", values: P.values });
-    ok("Paper hides them again and says what it changes", P.fields.transfer.hidden && /duplicate/.test(P.fields.srvsays.text));
+    ok("the switches are hidden at first", hidden() && P.fields.order.hidden);
+    ok("the menu has Paper and Purpur", ["paper", "purpur", "spigot"].every(v => P.fields.server.options.some(o => o.value === v)));
+    await set("rules", true);
+    ok("they show when asked for, but for Alternate Current's order", shown() && P.fields.order.hidden);
+    await set("server", "paper");
+    ok("Paper moves its switches", P.fields.full.value === true && P.fields.dupe.value === false && P.fields.transfer.value === 8 && P.fields.dust.value === "VANILLA");
+    ok("and only what differs from Minecraft is said", /Not as in normal Minecraft/.test(text()) && /duplicate/.test(text()) && /can't pass an item on/.test(text()) && !/looks again/.test(text()) && /randomTickSpeed/.test(text()), text());
+    await set("dupe", true);
+    ok("a switch moved by hand makes it Custom, the rest as Paper has them", menu() === "custom" && P.fields.full.value === true && P.fields.dupe.value === true && !/duplicate/.test(text()) && /can't pass/.test(text()), menu() + text());
+    await set("dupe", false);
+    ok("moved back it's Paper again", menu() === "paper", menu());
+    await set("server", "purpur");
+    ok("Purpur has the same", menu() === "purpur" && P.fields.full.value === true && P.fields.dupe.value === false);
+    await set("every", 8);
+    ok("Custom from Purpur", menu() === "custom" && P.fields.dupe.value === false && /looks again every 8 ticks/.test(text()), text());
+    await set("server", "spigot");
+    ok("Spigot puts them all back", P.fields.every.value === 1 && P.fields.full.value === false && P.fields.dupe.value === true && /same rules/.test(text()), text());
+    await set("rules", false);
+    ok("and they can be hidden again", hidden());
+    await set("server", "custom");
+    ok("Custom shows them and starts from the server before it", shown() && P.fields.dupe.value === true && menu() === "custom");
+    await set("server", "vanilla");
+    ok("back to normal Minecraft", menu() === "vanilla" && /singleplayer/.test(text()) && !/Not as/.test(text()), text());
+  }
+  // a door that is still moving
+  {
+    const P = stand([[0, 0, 0, "stone"], [0, 1, 0, "lever[face=floor,facing=north,powered=false]"], [1, 0, 0, "piston[facing=up]"], [1, 1, 0, "stone"]]), use = () => P.fire("pick.clicked", { at: [0, 1, 0] }), one = async n => { for (let t = 0; t < n; t++) await P.fire("panel.pressed", { id: "one" }); };
+    P.run(); await quiet();
+    await use(); await one(2);
+    ok("one use says nothing of jamming", !/jam/.test(P.fields.status.text), P.fields.status.text);
+    await use(); ok("used again while its piston moves, it says that can jam a build", /can jam a build in the game too/.test(P.fields.status.text), P.fields.status.text);
+    await one(20); await use(); await one(1);
+    ok("used once it's done, it doesn't", !/jam/.test(P.fields.status.text), P.fields.status.text);
+    await one(1); await use(); await P.fire("panel.pressed", { id: "over" });
+    ok("nor after Start over", !/jam/.test(P.fields.status.text), P.fields.status.text);
   }
   // Paper's and Custom's dust: Alternate Current and its order are handed on, so the check sees the race go the other way
   {
     const c = cases.find(c => c.name === "two pistons race for one gap, dust from a lever at 3"), P = stand(blocksOf(c));
     P.run(); await quiet();
-    ok("the dust choice is hidden for Minecraft's own rules", P.fields.dust.hidden && P.fields.order.hidden);
+    P.values.rules = true; await P.fire("panel.changed", { id: "rules", values: P.values });
     P.values.server = "paper"; await P.fire("panel.changed", { id: "server", values: P.values });
-    ok("Paper shows the dust choice, not the order yet", !P.fields.dust.hidden && P.fields.order.hidden);
     const run = async () => {
       for (const st of c.script.steps) if (st.use) await P.fire("pick.clicked", { at: st.use.slice(0, 3) }); else for (let t = 0; t < st.tick; t++) await P.fire("panel.pressed", { id: "one" });
       await P.fire("panel.pressed", { id: "check" });
@@ -85,11 +117,9 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     P.values.dust = "ALTERNATE_CURRENT"; P.values.order = "HORIZONTAL_FIRST_OUTWARD"; await P.fire("panel.changed", { id: "dust", values: P.values });
     ok("Alternate Current shows the order and says what it changes", !P.fields.order.hidden && /Alternate Current/.test(P.fields.srvsays.text));
     const said = await run();
-    console.log("  " + said); ok("with Alternate Current the check finds the race won the other way", /isn't the same/.test(said) && /Paper/.test(said), said);
-    P.values.server = "custom"; await P.fire("panel.changed", { id: "server", values: P.values });
-    ok("Custom keeps the dust choice and the order", !P.fields.dust.hidden && !P.fields.order.hidden);
+    console.log("  " + said); ok("with Alternate Current the check finds the race won the other way", /isn't the same/.test(said) && /Custom/.test(said), said);
     P.values.server = "spigot"; await P.fire("panel.changed", { id: "server", values: P.values });
-    ok("Spigot hides them", P.fields.dust.hidden && P.fields.order.hidden && !/Alternate Current/.test(P.fields.srvsays.text));
+    ok("Spigot has the game's own dust", P.fields.dust.value === "VANILLA" && P.fields.order.hidden && !/Alternate Current/.test(P.fields.srvsays.text));
   }
   // Eigencraft: the check runs the server side with each order it may pick by chance beside the first dust
   {
@@ -112,7 +142,7 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     for (let t = 0; t < 4; t++) await P.fire("panel.pressed", { id: "one" });
     const said = await check();
     console.log("  " + said);
-    ok("the check says the build depends on an order the server picks by chance", /by chance/.test(said) && /doesn't always end the same/.test(said) && /Paper/.test(said), said);
+    ok("the check says the build depends on an order the server picks by chance", /by chance/.test(said) && /doesn't always end the same/.test(said) && /Custom/.test(said), said);
     ok("and marks the block that differs", P.marks && P.marks.marks && P.marks.marks.palette.some(p => p.color === "#ff3b3b"), JSON.stringify(P.marks));
     // the same build with dust as in Minecraft: one way only, and Paper's rules run it as Minecraft's
     P.values.dust = "VANILLA"; await P.fire("panel.changed", { id: "dust", values: P.values });
