@@ -11,6 +11,7 @@
 // States go through facts.js first, so short forms are fine. a is the machine on trial, b the one trusted:
 //   "missing": b has a block (or a change) there and a hasn't; "extra": a has one b hasn't; "state": both, different;
 //   "contents": the same state, but a container holds something else or a comparator gives out another strength;
+//   "noise": what a sculk sensor could hear isn't the same, or not in the same order;
 //   "waiting": the number of block ticks waiting differs; "error": one side threw (both throwing the same kind of error agrees).
 // Only the space the lab watches is compared, the script's places and two blocks round them: a piston can push blocks out of it.
 // Command line:
@@ -43,12 +44,14 @@ function room(script) {
 
 // one machine through the script: a list of observations, ending at the first error
 async function trace(m, script) {
+  // (a shelf tells what it holds of how it's joined, which can be older than what stands there: that much is left out)
+  const noise = l => l.map(e => `${e[0]} ${e.slice(1, 4).map(fine)} ${e[4] === "-" ? "-" : canon(e[4]).replace(/,side_chain=\w+/, "")}`);
   const rm = room(script), mode = script.mode || "raw";
   const lo = [0, 1, 2].map(i => rm.reduce((m, p) => Math.min(m, p[i]), Infinity) - 2), hi = [0, 1, 2].map(i => rm.reduce((m, p) => Math.max(m, p[i]), -Infinity) + 2);
   const tidy = cells => tidyAll(cells.filter(c => c[0] >= lo[0] && c[0] <= hi[0] && c[1] >= lo[1] && c[1] <= hi[1] && c[2] >= lo[2] && c[2] <= hi[2]));
   const out = [];
   let step = -1, tick = null;
-  m.seed = script.rand || 1;
+  m.seed = script.rand || 1; m.noise();
   try {
     if (mode === "put") {
       await m.load([], "raw", rm);
@@ -57,16 +60,16 @@ async function trace(m, script) {
     }
     else await m.load(script.blocks, mode, rm);
     if (script.sky || script.blocks.some(b => /daylight_detector/.test(b[3]))) await m.sky(...(script.sky || [6000, "clear"]));
-    out.push({ step, tick, all: tidy(await m.all()) });
+    out.push({ step, tick, all: tidy(await m.all()), noise: noise(m.noise()) });
     for (step = 0; step < (script.steps || []).length; step++) {
       const s = script.steps[step]; tick = null;
-      if (s.use) { await m.use(...s.use); out.push({ step, tick, all: tidy(await m.all()) }); }
+      if (s.use) { await m.use(...s.use); out.push({ step, tick, all: tidy(await m.all()), noise: noise(m.noise()) }); }
       else if (s.sky) await m.sky(...s.sky);
-      else if (s.put) { await m.put(...s.put); out.push({ step, tick, all: tidy(await m.all()) }); }
+      else if (s.put) { await m.put(...s.put); out.push({ step, tick, all: tidy(await m.all()), noise: noise(m.noise()) }); }
       else if (s.tick) {
         const T = await m.tick(s.tick);
         if (!Array.isArray(T) || T.length !== s.tick) throw new Error(`tick(${s.tick}) gave ${Array.isArray(T) ? T.length : typeof T} ticks`);
-        T.forEach((t, i) => out.push({ step, tick: i + 1, waiting: t.waiting, changed: tidy(t.changed.concat((t.falling || []).map(inAir))) }));
+        T.forEach((t, i) => out.push({ step, tick: i + 1, waiting: t.waiting, noise: noise(t.noise), changed: tidy(t.changed.concat((t.falling || []).map(inAir))) }));
       } else throw new Error("unknown step " + JSON.stringify(s));
     }
   } catch (e) { out.push({ step, tick, error: String(e && e.message || e), kind: errKind(e) }); }
@@ -95,8 +98,9 @@ async function compare(a, b, script) {
       if (x && y && x.error && y.error && x.kind === y.kind) return null;
       return { ...base, kind: "error", pos: null, a: x ? x.error || "(went on)" : "(stopped)", b: y ? y.error || "(went on)" : "(stopped)" };
     }
-    if (x.all) { const d = cellDiff(x.all, y.all, base); if (d) return d; continue; }
-    const d = cellDiff(x.changed, y.changed, base); if (d) return d;
+    const d = cellDiff(x.all || x.changed, y.all || y.changed, base); if (d) return d;
+    const n = x.noise.findIndex((e, i) => e !== y.noise[i]);
+    if (n >= 0 || x.noise.length !== y.noise.length) return { ...base, kind: "noise", pos: null, a: x.noise.join("; ") || null, b: y.noise.join("; ") || null };
     if (x.waiting !== y.waiting) return { ...base, kind: "waiting", pos: null, a: x.waiting, b: y.waiting };
   }
   return null;
@@ -113,7 +117,7 @@ function explain(script, d, names = ["core", "lab"]) {
   const ch = d.what === "changed";
   const what = { state: "a different state", contents: "a different content or output", missing: ch ? `no change where ${names[1]} has one` : `nothing where ${names[1]} has a block`,
     extra: ch ? `a change ${names[1]} hasn't` : `a block where ${names[1]} has none`,
-    waiting: "a different number of block ticks waiting", error: "an error on one side" }[d.kind];
+    noise: "other noises", waiting: "a different number of block ticks waiting", error: "an error on one side" }[d.kind];
   const head = `${names[0]} and ${names[1]} differ ${where}${pos} (${d.what === "all" ? "all blocks" : "what changed"}): ${names[0]} has ${what}.\n` +
     `  ${names[0]}: ${d.a === null ? "(nothing)" : d.a}\n  ${names[1]}: ${d.b === null ? "(nothing)" : d.b}\n`;
   return head + "\nscript:\n" + literal(script) + "\n";

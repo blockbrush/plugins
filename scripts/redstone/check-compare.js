@@ -11,7 +11,7 @@ const scripts = [
     [1, Y, 1, "repeater[facing=east]"], [0, Y, 1, "redstone_wire[east=side,north=side]"], [0, Y, 0, "redstone_wire[east=side,south=side]"]], steps: [{ put: [-1, Y, 0, "redstone_block"] }, { put: [-1, Y, 0, "air"] }, { tick: 20 }] } },
 ];
 // a lab whose ticks are bent by f(ticks, callNumber)
-function bent(lab, f) { let n = 0; return { load: (...a) => lab.load(...a), use: (...a) => lab.use(...a), put: (...a) => lab.put(...a), all: () => lab.all(), tick: async k => f(await lab.tick(k), n++) }; }
+function bent(lab, f) { let n = 0; return { load: (...a) => lab.load(...a), use: (...a) => lab.use(...a), put: (...a) => lab.put(...a), all: () => lab.all(), noise: () => lab.noise(), tick: async k => f(await lab.tick(k), n++) }; }
 (async () => {
   const lab = await require("./lab").open(); let bad = 0;
   const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "PASS " : "FAIL ") + what + (good ? "" : "\n" + more)); };

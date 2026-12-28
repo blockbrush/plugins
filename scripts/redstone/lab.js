@@ -32,17 +32,23 @@ async function open() {
     const all = (rest + d).split("\n"); rest = all.pop();
     for (const l of all) {
       if (l.startsWith("ready ")) ready(l.slice(6));
+      else if (l.startsWith("g ") && !/^tick/.test(waits[0].s)) { const a = heard(l); noise.push(a); }
       else if (l === "ok") { waits.shift().yes(lines); lines = []; }
       else if (l.startsWith("err ")) { waits.shift().no(new Error(l.slice(4))); lines = []; }
       else lines.push(l);
     }
   });
-  const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no }); p.stdin.write(s + "\n"); });
+  // [event, x, y, z, state or "-", what made it]
+  const heard = l => { const a = l.split(" "); return [a[1], a[2] / 1e4, a[3] / 1e4, a[4] / 1e4, a[5].replace(/^minecraft:/, ""), a[6]]; };
+  let noise = [];
+  const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no, s }); p.stdin.write(s + "\n"); });
   const cell = l => { const a = l.split(" "), c = [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; if (a[5] !== undefined) c.push(a[5].replace(/minecraft:/g, "")); return c; };
   const held = items => items && items.length ? items.map(([slot, id, n]) => `${slot}:${String(id).replace(/^minecraft:/, "")}:${n}`).join(",") : "-";
   const version = await started;
   return {
     version, say,
+    // what a sculk sensor could have heard from uses and puts since this was last asked; a tick has its own in `noise`
+    noise: () => { const n = noise; noise = []; return n; },
     // an emptied space with room round the circuit; mode "raw" leaves it as it is, "wake" has every block look round once;
     // room: more positions [x, y, z] the space must also hold (for blocks put there later)
     async load(blocks, mode = "raw", room = []) {
@@ -66,7 +72,7 @@ async function open() {
     all: async () => (await say("all")).map(cell),
     async tick(n = 1) {
       const out = [];
-      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [] }); else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
+      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [], noise: [] }); else if (l[0] === "g") out[out.length - 1].noise.push(heard(l)); else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
       return out;
     },
     // every block of the game with its properties, default and facts per state, as Lab.java's "facts" prints them
