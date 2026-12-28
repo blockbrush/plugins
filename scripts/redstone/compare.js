@@ -1,7 +1,8 @@
 // Runs one script on two machines with the lab's interface (the core and the lab) and finds the first point they disagree.
 //   const d = await compare(core, lab, script);   null when they agree everywhere, else the first difference
 //   explain(script, d)                            that difference in words, then the script, ready to paste and run again
-// A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z, how] } | { put: [x, y, z, state] } | { tick: n }] }
+// A script: { blocks: [[x, y, z, state], ...], mode: "raw" | "wake" | "put", steps: [{ use: [x, y, z, how] } | { put: [x, y, z, state] } | { sky: [time, weather, slow] } | { tick: n }],
+//   sky: [time, weather] at the start: noon and clear when it's left out and there's a daylight detector }
 //   raw and wake: load(blocks, mode, room); put: load([], "raw", room), then put each block in the order listed.
 //   room is every position a block or step names, so the space holds whatever comes later.
 // What is compared: all() once loaded, all() after every use and put, and after every tick its changed list and waiting count;
@@ -55,10 +56,12 @@ async function trace(m, script) {
       for (const b of script.blocks) if (b[4] && !isFrame(b[3])) await m.fill(...b.slice(0, 3), b[4]);
     }
     else await m.load(script.blocks, mode, rm);
+    if (script.sky || script.blocks.some(b => /daylight_detector/.test(b[3]))) await m.sky(...(script.sky || [6000, "clear"]));
     out.push({ step, tick, all: tidy(await m.all()) });
     for (step = 0; step < (script.steps || []).length; step++) {
       const s = script.steps[step]; tick = null;
       if (s.use) { await m.use(...s.use); out.push({ step, tick, all: tidy(await m.all()) }); }
+      else if (s.sky) await m.sky(...s.sky);
       else if (s.put) { await m.put(...s.put); out.push({ step, tick, all: tidy(await m.all()) }); }
       else if (s.tick) {
         const T = await m.tick(s.tick);

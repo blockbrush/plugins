@@ -2,12 +2,12 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|all]
+//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|sky|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
 //   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
 //   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, walls, string, leaves, scaffolding, with pistons;
 //   falls: sand and what falls like it, plates and what it lands in, with rails'; flows: those, water, lava, buckets;
-//   looks: stairs, mushroom blocks and others that change beside a neighbour, ladders, signs, lanterns, with pistons; all: everything
+//   sky: daylight detectors under roofs, by day, night and in bad weather, with looks'; looks: stairs, mushroom blocks and others that change beside a neighbour, ladders, signs, lanterns, with pistons; all: everything
 const F = require("./facts");
 
 const FLATS = ["north_south", "east_west", "north_south", "east_west", "ascending_east", "ascending_north", "ascending_west", "ascending_south"];
@@ -80,6 +80,9 @@ const KINDS = [
   { name: "skins", w: 5, looks: true, state: r => r.pick(["mushroom_stem", "red_mushroom_block", "brown_mushroom_block", "mushroom_stem", "grass_block", "snow_block", "podzol", "campfire", "hay_block"]) },
   { name: "hung", w: 5, looks: true, state: r => r.pick([`ladder[facing=${r.pick(H4)}]`, `wall_torch[facing=${r.pick(H4)}]`, `oak_wall_sign[facing=${r.pick(H4)}]`, `red_wall_banner[facing=${r.pick(H4)}]`, "lantern", "lantern[hanging=true]", "oak_sign", "red_banner", "oak_hanging_sign",
     `oak_wall_hanging_sign[facing=${r.pick(H4)}]`, "white_candle", `amethyst_cluster[facing=${r.pick(H6)}]`, "soul_lantern[hanging=true]", `soul_wall_torch[facing=${r.pick(H4)}]`]) },
+  { name: "daylight_detector", w: 9, sky: true, state: r => r.p(0.7) ? "daylight_detector" : `daylight_detector[inverted=${r.p(0.5)},power=${r.int(0, 15)}]` },
+  { name: "roof", w: 14, sky: true, state: r => r.pick(["stone", "glass", "tinted_glass", "stone_slab[type=top]", "stone_slab[type=bottom]", "oak_leaves[persistent=true]", "snow[layers=8]", "snow[layers=3]", "ice", "enchanting_table", "stonecutter", "end_portal_frame",
+    `oak_stairs[facing=${r.pick(H4)},half=${r.pick(["top", "bottom"])},shape=${r.pick(["straight", "inner_left", "outer_right"])}]`, `piston[facing=${r.pick(H6)}]`]) },
   { name: "unmoved", w: 1, pistons: true, state: r => r.pick(["obsidian", "white_glazed_terracotta", "white_glazed_terracotta"]) },
 ];
 const COPPER = ["copper_chest", "waxed_copper_chest", "weathered_copper_chest", "waxed_oxidized_copper_chest"];
@@ -135,7 +138,7 @@ const HOW = {
 };
 const shelfHow = r => r.int(0, 2) + (r.p(0.6) ? ":" + r.pick(ITEMS) : "");
 const howTo = s => HOW[nameOf(s)] || (/_shelf$/.test(nameOf(s)) ? shelfHow : null);
-const USABLE = /^(lectern|jukebox|chiseled_bookshelf|decorated_pot|crafter|oak_shelf|warped_shelf|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b|^tripwire(\[|$)/;
+const USABLE = /^(daylight_detector|lectern|jukebox|chiseled_bookshelf|decorated_pot|crafter|oak_shelf|warped_shelf|lever|stone_button|oak_button|repeater|comparator|oak_door|oak_trapdoor|note_block|oak_fence_gate|spruce_fence_gate)\b|^tripwire(\[|$)/;
 
 function rng(seed) {
   const f = mulberry32(seed * 2654435761 >>> 0);
@@ -163,7 +166,7 @@ const key = (x, y, z) => x + "," + y + "," + z;
 
 function circuit(seed, opts = {}) {
   const r = rng(seed);
-  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails && !k.falls && !k.flows && !k.looks).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
+  const allow = opts.kinds || KINDS.filter(k => !k.later && !k.items && !k.pistons && !k.things && !k.makers && !k.rails && !k.falls && !k.flows && !k.looks && !k.sky).map(k => k.name), kinds = KINDS.filter(k => allow.includes(k.name));
   const has = n => allow.includes(n);
   const W = r.int(3, 7), L = r.int(3, 7), levels = r.int(1, 3), H = 1 + 2 * levels;
   const g = new Map(), inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < L && y >= 0 && y < H;
@@ -323,6 +326,9 @@ function circuit(seed, opts = {}) {
       if (/^hopper/.test(g.get(q) || "") && (a || b || c)) g.delete(q);
     }
   }
+  // a roof over it all, with holes
+  if (has("roof") && r.p(0.6)) { const y = r.p(0.6) ? H - 1 : r.int(2, H - 1), holes = r.pick([0, 0.05, 0.2]), k = KINDS.find(k => k.name === "roof"); for (let x = 0; x < W; x++) for (let z = 0; z < L; z++) if (!r.p(holes)) set(x, y, z, r.p(0.7) ? "stone" : k.state(r)); }
+  const skies = () => [r.p(0.7) ? r.pick([r.int(10500, 14000), r.int(21500, 23999), r.int(0, 1500)]) : r.int(0, 23999), r.pick(["clear", "clear", "rain", "thunder"])], sky = has("roof") ? skies() : null;
   settle(g);
   // frames hung on what's there, some where they can't stay
   if (has("item_frame")) for (let i = r.int(0, 4); i--;) { const s = KINDS.find(k => k.name === "item_frame").state(r), d = /facing=(\w+)/.exec(s)[1], p = spot(), o = OPP[d], b = [p[0] + DIRS6[o][0], p[1] + DIRS6[o][1], p[2] + DIRS6[o][2]];
@@ -350,6 +356,7 @@ function circuit(seed, opts = {}) {
   // the steps follow what stands where: a put replaces a block, and what it leaves without a hold falls
   const usable = () => [...g].filter(([, s]) => USABLE.test(s)).map(([k]) => k.split(",").map(Number));
   for (let i = r.int(3, 10); i--;) {
+    if (sky && r.p(0.12)) { steps.push({ sky: [...skies(), r.p(0.5)] }, { tick: r.int(20, 130) }); continue; }
     const u = usable();
     const w = want.filter(c => USABLE.test(g.get(key(...c)) || ""));
     if (hung.length && r.p(0.35)) { const f = r.pick(hung), d = /facing=(\w+)/.exec(f[3])[1]; steps.push({ use: [f[0] + ox, f[1] + oy, f[2] + oz, d + (r.p(0.5) ? ":" + r.pick(ITEMS) : "")] }); }
@@ -367,7 +374,7 @@ function circuit(seed, opts = {}) {
   }
   // a long wait, then something changes: a burnt-out torch lights again only when a neighbour changes
   if (long) { const p = spot(); steps.push({ tick: r.int(200, 260) }, { put: [p[0] + ox, p[1] + oy, p[2] + oz, r.pick(["stone", "glass", "air"])] }, { tick: 20 }); }
-  return { seed, rand: seed, mode, blocks, steps };
+  return { seed, rand: seed, mode, ...(sky ? { sky } : null), blocks, steps };
 }
 // has a frame a block to hang on still, and nothing solid in its place
 function settledFrame(get, f) {
@@ -445,8 +452,8 @@ module.exports = { circuit, shrink, KINDS, needs, mulberry32 };
 if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
-  const names = f => KINDS.filter(x => f(x) && (!x.looks || k === "all" || k === "looks")).map(x => x.name);
-  const kinds = k === "looks" ? names(x => x.looks || !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "falls" ? names(x => !x.items && !x.things && !x.makers && !x.flows) : k === "flows" ? names(x => !x.items && !x.things && !x.makers || x.name === "dispenser") : k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "things" ? names(x => !x.makers && !x.rails && !x.falls && !x.flows && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails && !x.falls && !x.flows) : k === "rails" ? names(x => !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
+  const names = f => KINDS.filter(x => f(x) && (!x.looks || k === "all" || k === "looks" || k === "sky") && (!x.sky || k === "all" || k === "sky")).map(x => x.name);
+  const kinds = k === "sky" ? names(x => x.sky || !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "looks" ? names(x => x.looks || !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "falls" ? names(x => !x.items && !x.things && !x.makers && !x.flows) : k === "flows" ? names(x => !x.items && !x.things && !x.makers || x.name === "dispenser") : k === "later" ? names(x => !x.items && !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "items" ? names(x => !x.pistons && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "pistons" ? names(x => !x.items && !x.things && !x.makers && !x.rails && !x.falls && !x.flows) : k === "things" ? names(x => !x.makers && !x.rails && !x.falls && !x.flows && (!x.pistons || /piston$/.test(x.name))) : k === "makers" ? names(x => !x.pistons && !x.things && !x.rails && !x.falls && !x.flows) : k === "rails" ? names(x => !x.items && !x.things && !x.makers && !x.falls && !x.flows) : k === "all" ? names(() => true) : k ? k.split(",") : undefined;
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
   try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }

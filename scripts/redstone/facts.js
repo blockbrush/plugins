@@ -2,13 +2,15 @@
 //
 // facts.json:
 //   { version: "26.4.1",
-//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push", "shape"],
+//     keys: ["conductor", "sturdy", "center", "rigid", "source", "air", "solid", "fluid", "analog", "instrument", "firm", "replace", "drops", "push", "shape", "light"],
 //     kinds: [[1, 63, 63, 63, 0, 0, 1, 0], ...],   every different set of facts once, in the order of keys
 //     blocks: { name: { p, d, by, f } },           name without "minecraft:"
 //     stacks: { item: n } }                        every item, with how many of it one slot holds
 //     items: { songs: { disc: [signal, ticks] }, compost: { item: which chance }, makes: { furnace: { item: [made, how many, ticks, experience] }, ... },
 //              burns: { furnace: [[ticks, times faster, what's left of it or null, [items...]]...], ... }, lectern_books: [items...], jukebox_containers: [blocks...]... }
 //     shapes: [[[x0, y0, z0, x1, y1, z1]...]...] }  every different set of boxes, in sixteenths of a block
+//     veils: [null, [[[a0, b0, a1, b1]...] x 6]...] }  what a block that isn't whole covers of its six sides, for light: x z on the lower
+//              and upper side, x y on the north and south, z y on the west and east, in sixteenths
 //   p   { prop: [values...] }: the block's properties, names alphabetical, values in the game's order; left out when it has none
 //   d   [values...]: the default state's value of each property, in p's order
 //   f   a number: every state has kinds[f]; or, with by, a flat table of kind numbers
@@ -29,6 +31,7 @@
 //   push       what a piston does with it: 0 moves it, 1 only pushes it, 2 breaks it, 3 can't move it, 4 as 0;
 //              plus 8 when nothing can break it, plus 16 when it has a block entity (neither moves)
 //   shape      what things bump into, as its place in shapes
+//   light      how many levels of light it takes (0, 1 or 15), plus 16 times its place in veils
 //
 // require("./facts") reads facts.json itself; elsewhere (a web worker) call use(json) first with the parsed file.
 let D = null;
@@ -102,4 +105,11 @@ function burns(kind, item) {
 // the boxes of a shape by its number, in blocks
 let boxes = null;
 function shape(i) { const d = data(); if (!boxes || boxes.d !== d) { boxes = d.shapes.map(l => l.map(b => b.map(v => v / 16))); boxes.d = d; } return boxes[i]; }
-module.exports = { use, shape, is, song, compost, cooks, burns, parse, str, canon, facts, props, defaults, names, isItem, stack, dispense, has: n => !!data().blocks[n] };
+// what a block's sides keep the light from passing, by the number of its veil: six masks of 256 bits, null for none
+let masks = null;
+function veil(i) {
+  const d = data();
+  if (!masks || masks.d !== d) { masks = d.veils.map(v => v && v.map(rects => { let m = 0n; for (const [a0, b0, a1, b1] of rects) for (let a = a0; a < a1; a++) for (let b = b0; b < b1; b++) m |= 1n << BigInt(a * 16 + b); return m; })); masks.d = d; }
+  return masks[i];
+}
+module.exports = { use, shape, veil, is, song, compost, cooks, burns, parse, str, canon, facts, props, defaults, names, isItem, stack, dispense, has: n => !!data().blocks[n] };

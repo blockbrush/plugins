@@ -17,6 +17,9 @@
 //                           nothing hears of it. It's listed as if it were a block, "gone" after it when it has fallen
 //   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing;
 //                           "stick#2" is a stick named 2, "3:shut:1" a crafter's shut slot
+//   sky time weather [slow] the time of day and "clear", "rain" or "thunder"; slow lets the weather come over five seconds, as in the game. After a
+//                           box the game's own time is a multiple of 20, as daylight detectors look every 20 ticks of it
+//   sun                     for every time of day "u <the sun's angle> <how much darker the sky is when clear> <in rain> <in thunder>"
 //   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
 //   Dropped items and experience are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
@@ -56,6 +59,7 @@ public class Lab {
   static String[] seenMore;
   static Map<String, String> seenFrames = new HashMap<>();
   static long seed = Long.MIN_VALUE, steps;
+  static boolean lit;       // a sky was set: light is worked out by the end of every tick, not whenever the light's own thread gets to it
   static boolean escaped;   // a piston pushed something out of the space: the next emptying has to look further
 
   public static void main(String[] args) throws Exception {
@@ -264,7 +268,9 @@ public class Lab {
         if (!ticking()) throw new IllegalStateException("the chunks never started ticking");
         step(); step();
         empty();
-        steps = 0;
+        steps = 0; lit = false;
+        var data = (net.minecraft.world.level.storage.ServerLevelData) level.getLevelData();
+        data.setGameTime((level.getGameTime() + 19) / 20 * 20);
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
         Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true);
         ((Map<?, ?>) f.get(null)).clear();
@@ -272,6 +278,8 @@ public class Lab {
       case "facts" -> facts();
       case "fill" -> fill(at(a, 1), a[4]);
       case "frame" -> hang(at(a, 1), a[4], a[5]);
+      case "sky" -> { lit = true; sky(Long.parseLong(a[1]), a[2], a.length > 3); light(); }
+      case "sun" -> sun();
       case "seed" -> seed = Long.parseLong(a[1]);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
       case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); watch(); }
@@ -311,7 +319,30 @@ public class Lab {
     return true;
   }
 
+  static void clock(long time) { var c = server.clockManager(); c.setTotalTicks(server.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK).getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD), time); }
+  static void sky(long time, String weather, boolean slow) throws Exception {
+    clock(time);
+    level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.ADVANCE_WEATHER, false, server);
+    var w = level.getWeatherData(); w.setRaining(!weather.equals("clear")); w.setThundering(weather.equals("thunder"));
+    if (!slow) { level.setRainLevel(w.isRaining() ? 1 : 0); level.setThunderLevel(w.isThundering() ? 1 : 0); level.updateSkyBrightness(); }
+  }
+  static void sun() throws Exception {
+    for (int t = 0; t < 24000; t++) {
+      StringBuilder b = new StringBuilder();
+      for (String w : new String[] { "clear", "rain", "thunder" }) { sky(t, w, false); b.append(" ").append(level.getSkyDarken()); }
+      out.println("u " + level.environmentAttributes().getValue(net.minecraft.world.attribute.EnvironmentAttributes.SUN_ANGLE, BlockPos.ZERO) + b);
+    }
+    sky(6000, "clear", false);
+  }
+  static void light() throws Exception {
+    if (!lit) return;
+    var engine = (net.minecraft.server.level.ThreadedLevelLightEngine) level.getLightEngine();
+    var done = engine.waitForPendingTasks(box[0] >> 4, box[2] >> 4);
+    while (!done.isDone() || engine.hasLightWork()) { engine.tryScheduleUpdate(); Thread.sleep(0, 20000); }
+  }
+
   static void step() throws Exception {
+    light();
     server.tickRateManager().setFrozenTicksToRun(1);
     long was = level.getGameTime();
     tickServer.invoke(server, (BooleanSupplier) () -> true);
@@ -363,6 +394,12 @@ public class Lab {
     }
     BlockState s = level.getBlockState(p);
     Block b = s.getBlock();
+    if (b instanceof DaylightDetectorBlock) {
+      light();
+      BlockState t = s.cycle(DaylightDetectorBlock.INVERTED); level.setBlock(p, t, 2);
+      Method m = DaylightDetectorBlock.class.getDeclaredMethod("updateSignalStrength", BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class); m.setAccessible(true); m.invoke(null, t, level, p);
+      return;
+    }
     if (b == Blocks.IRON_DOOR || b == Blocks.IRON_TRAPDOOR) throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
     if (b instanceof LeverBlock l) l.pull(s, level, p, null);
     else if (b instanceof ButtonBlock k) { if (!s.getValue(BlockStateProperties.POWERED)) k.press(s, level, p, null); }
@@ -465,6 +502,24 @@ public class Lab {
     }
     return shapes.computeIfAbsent(b.length() == 0 ? "-" : b.toString(), k -> shapes.size());
   }
+  // what a block that isn't a whole one keeps the light from passing, side by side in the game's order, each as the rectangles it covers
+  static final Map<String, Integer> veils = new LinkedHashMap<>();
+  static int veil(BlockState s) {
+    if (!s.canOcclude() || !s.useShapeForLightOcclusion()) return 0;
+    StringBuilder b = new StringBuilder(); boolean any = false;
+    for (var d : net.minecraft.core.Direction.values()) {
+      StringBuilder f = new StringBuilder();
+      for (AABB q : s.getFaceOcclusionShape(d).toAabbs()) {
+        double[] v = d.getAxis() == net.minecraft.core.Direction.Axis.Y ? new double[] { q.minX, q.minZ, q.maxX, q.maxZ } : d.getAxis() == net.minecraft.core.Direction.Axis.Z ? new double[] { q.minX, q.minY, q.maxX, q.maxY } : new double[] { q.minZ, q.minY, q.maxZ, q.maxY };
+        if (f.length() > 0) f.append("|");
+        for (int i = 0; i < 4; i++) { if (v[i] * 16 != Math.rint(v[i] * 16)) throw new IllegalStateException("odd face on " + s); f.append(i > 0 ? "," : "").append((int) (v[i] * 16)); }
+        any = true;
+      }
+      b.append(b.length() > 0 || d.ordinal() > 0 ? ";" : "").append(f);
+    }
+    if (!any) return 0;
+    return veils.computeIfAbsent(b.toString(), k -> veils.size() + 1);
+  }
   static void facts() throws Exception {
     var g = net.minecraft.world.level.EmptyBlockGetter.INSTANCE; BlockPos o = BlockPos.ZERO;
     for (Block b : BuiltInRegistries.BLOCK) {
@@ -479,7 +534,7 @@ public class Lab {
         out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
           + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0) + " " + (s.canBeReplaced() ? 1 : 0) + " " + drops(s)
-          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)) + " " + shape(s));
+          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)) + " " + shape(s) + " " + (s.getLightDampening() + 16 * veil(s)));
       }
     }
     for (Block b : BuiltInRegistries.BLOCK) {
@@ -489,6 +544,7 @@ public class Lab {
       if (s.is(net.minecraft.tags.BlockTags.WALL_POST_OVERRIDE)) out.println("x is " + name + " wall_post_override");
       if (s.is(net.minecraft.tags.BlockTags.WALL_SIDE_SHAPE_OVERRIDE)) out.println("x is " + name + " wall_side_shape_override");
     }
+    veils.forEach((k, i) -> out.println("v " + i + " " + k));
     shapes.forEach((k, i) -> out.println("h " + i + " " + k));
     Set<String> listed = new HashSet<>();
     for (var item : BuiltInRegistries.ITEM) {

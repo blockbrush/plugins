@@ -24,7 +24,8 @@
 // go down and up again on a use, a target gives what an arrow in its middle would. Fences, panes and walls join, leaves
 // count their way to a log, scaffolding its way to the ground. Sand and what falls like it falls as an entity, pushed by
 // pistons, thrown by slime, carried by honey, bubble columns and geysers. Water and lava flow, wash things away, turn to stone where they
-// meet; dispensers fill and empty buckets. Not run there: chance (anvils cracking, geysers over magma, lava setting fire).
+// meet; dispensers fill and empty buckets. Daylight detectors see the sky's light through the build, by the time of day and the weather
+// (`sim.sky(time, "clear" | "rain" | "thunder", slow)`: noon and clear unless told; time goes on with the ticks). Not run there: chance (anvils cracking, geysers over magma, lava setting fire).
 // Dispensers fire what's run without entities (see "droppers and dispensers"); thrown items aren't followed, nor what a
 // piston breaks (`w.unrun` keeps where it lay). Item frames, which share a place with what stands there: read through their
 // block, turned, falling when they can't stay (see "item frames"). Lecterns, jukeboxes (songs ending, a chest's discs), chiseled
@@ -78,7 +79,7 @@ class States {
     for (const k in props) { const t = props[k]; v[k] = t === "true" ? true : t === "false" ? false : /^\d+$/.test(t) ? +t : t; }
     s = {
       name, p: props, v, key, others: null, kind: kindOf(name),
-      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, boxes: this.F.shape(f.shape), replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
+      conductor: !!f.conductor, analog: !!f.analog, sturdy: f.sturdy, center: f.center, rigid: f.rigid, source: !!f.source, air: !!f.air, firm: !!f.firm, boxes: this.F.shape(f.shape), light: f.light, dims: f.light & 15, veil: this.F.veil(f.light >> 4), replace: !!f.replace, fluid: !!f.fluid, drops: f.drops ?? 0, push: f.push ?? 0,
       moving: name === "moving_piston", wire: name === "redstone_wire", diode: name === "repeater" || name === "comparator", trapdoor: /trapdoor$/.test(name),
       rail: name === "rail" || /_rail$/.test(name), door: /_door$/.test(name), wall: /_wall$/.test(name), instrument: f.instrument || "harp",
       dir: props.facing in DIR ? DIR[props.facing] : -1,
@@ -122,6 +123,8 @@ class World {
     this.events = []; this.asked = new Set(); this.handling = false;
     this.frames = []; this.seenFrames = new Map(); this.turning = false;
     this.falling = []; this.fell = 0; this.flows = [];
+    this.top = -Infinity; this.low = Infinity; this.lights = 0; this.days = []; this.columns = null;
+    this.sky(6000, "clear");
   }
 
   // ----- the same calls as the lab -----
@@ -165,7 +168,7 @@ class World {
   }
   // does this comparator read a container with nothing in it? Builds often come without what their chests hold
   emptyBehind(s, x, y, z) {
-    for (const n of [1, 2]) { const e = this.be.get(K(x + n * DX[s.dir], y, z + n * DZ[s.dir])); if (e && e.items && e.items.every(t => !t || !(t.n > 0))) return true; }
+    for (const n of [1, 2]) { const e = this.be.get(K(x + n * DX[s.dir], y, z + n * DZ[s.dir])); if (e && e.items && e.items.length && e.items.every(t => !t || !(t.n > 0))) return true; }
     return false;
   }
   all() {
@@ -207,6 +210,11 @@ class World {
     const s = this.get(x, y, z);
     if (!s.kind.use) throw new Error("can't use " + s.key);
     s.kind.use(this, s, x, y, z, how);
+  }
+  // the time of day, 0 to 23999, and "clear", "rain" or "thunder"; slow: rain and thunder take five seconds to come and go, as in the game
+  sky(time, weather = "clear", slow = false) {
+    this.day = time; this.raining = weather !== "clear"; this.thundering = weather === "thunder";
+    if (!slow) { this.rain = +this.raining; this.thunder = +this.thundering; }
   }
   tick(n = 1) {
     const out = [];
@@ -262,6 +270,8 @@ class World {
     const k = K(x, y, z), old = this.m.get(k) || this.AIR;
     if (s.air) this.m.delete(k); else this.m.set(k, s);
     this.dirty.add(k);
+    if (old.light !== s.light) this.lights++;
+    if (!s.air) { if (y > this.top) this.top = y; if (y < this.low) this.low = y; }
     // a block entity goes with its block, and a new one comes with a new block: the same block in another state keeps it
     const e = this.be.get(k);
     if (e && old.kind.keeps && old.kind.keeps(s)) { e.name = s.name; return; }
@@ -276,6 +286,7 @@ class World {
       const f = { x, y, z, k, name: s.name, kind: s.kind, items: new Array(s.kind.slots || 0).fill(null), dead: false, ...(s.kind.entity ? s.kind.entity() : null) };
       if (s.kind.slots) f.c = (s.kind.box || boxOf)(this, f);
       this.be.set(k, f); this.extras.add(k);
+      if (s.kind === daylight) this.days.push(f);
       if (s.kind.turn) this.taking(f, !s.kind.turns || s.kind.turns(s));
     } else if (s.name === "comparator") this.extras.add(k);
     else if (e) this.extras.delete(k);
@@ -402,6 +413,10 @@ class World {
   step() {
     this.time++; this.handling = true;
     this.rand.setSeed(this.seed + this.time - 1);
+    this.day++;
+    this.rain = toward(this.rain, this.raining); this.thunder = toward(this.thunder, this.thundering);
+    // light is worked out beside the game, between its ticks: a detector sees it as it was when this one began
+    if (this.days.length && this.time % 20 === 0) { this.days = this.days.filter(f => !f.dead); for (const f of this.days) lightFor(this, f); }
     const due = [], rest = [];
     for (const t of this.waiting) (t.at <= this.time ? due : rest).push(t);
     this.waiting = rest;
@@ -1882,6 +1897,94 @@ const pistonHead = {
   heard(w, s, x, y, z, by) { if (headStays(w, s, x, y, z)) w.tell(x - DX[s.dir], y - DY[s.dir], z - DZ[s.dir], by); },
 };
 
+// ----- daylight detectors -----
+// Every 20 ticks of the game's time each looks at the light of the sky where it stands, less what night and weather take, and at
+// where the sun is: the lower, the less it gives. One turned over by a click gives what's missing to 15 instead.
+const f32 = Math.fround, toward = (v, on) => Math.min(1, Math.max(0, f32(v + (on ? f32(0.01) : -f32(0.01)))));
+// how bright the day is by its time: whole from 133 to 11867, down to 4 of 15 at 13670, up again from 22330
+const NIGHT = f32(0.26666668);
+function dayLight(t) {
+  if (t >= 133 && t <= 11867) return 1;
+  if (t >= 13670 && t <= 22330) return NIGHT;
+  if (t < 133) t += 24000;
+  const falls = t < 13670, a = f32(falls ? (t - 11867) / 1803 : (t - 22330) / 1803);
+  return falls ? f32(1 + f32(a * f32(NIGHT - 1))) : f32(NIGHT + f32(a * f32(1 - NIGHT)));
+}
+// how many of the sky's 15 levels are gone
+function skyDark(w) {
+  let v = f32(15 * dayLight(w.day % 24000));
+  const thunder = f32(w.thunder * w.rain), rain = f32(w.rain - thunder), mix = (by, a) => f32(v + f32(by * f32(f32(v + f32(a * f32(4 - v))) - v)));
+  if (rain > 0) v = mix(rain, 0.3125);
+  if (thunder > 0) v = mix(thunder, 0.52734375);
+  return Math.trunc(f32(15 - v));
+}
+// the sun's way round in degrees, 0 at noon: a little slower when it's low, on a curve (0.362, 0.241, 0.638, 0.759)
+// It's followed as near as the game does, four steps of Newton's to a hundred thousandth: a hair more or less turns a signal at some times.
+const curve = (a, b) => { const p = f32(f32(f32(3 * f32(a)) - f32(3 * f32(b))) + 1), q = f32(f32(-6 * f32(a)) + f32(3 * f32(b))), r = f32(3 * f32(a));
+  return { at: t => f32(f32(f32(f32(f32(p * t) + q) * t) + r) * t), slope: t => f32(f32(f32(f32(f32(3 * p) * t) + f32(2 * q)) * t) + r) }; };
+const curveX = curve(0.362, 0.638), curveY = curve(0.241, 0.759);
+function sunAt(t) {
+  const x = f32(((t + 18000) % 24000) / 24000);
+  let m = x;
+  for (let i = 0; i < 4; i++) { const off = f32(curveX.at(m) - x); if (Math.abs(off) < 1e-5) break; m = f32(m - Math.min(0.25, Math.max(-0.25, f32(off / curveX.slope(m))))); }
+  return f32(curveY.at(m) * 360);
+}
+// the game's cosine: a table of 65536 steps round
+const cosine = v => f32(Math.sin((Math.trunc(v * 10430.378350470453 + 16384.5) & 65535) / 10430.378350470453));
+// Light of the sky, 15 in every open column, falls by one a block to the sides and under a roof, and goes through no whole block and
+// no side two blocks cover between them. This looks for the way back out: the nearest place in an open column.
+const SHUT = (1n << 256n) - 1n;
+const shuts = (a, b, d) => { const p = a.veil && a.veil[d], q = b.veil && b.veil[OPP[d]]; return !!(p || q) && ((p || 0n) | (q || 0n)) === SHUT; };
+function openFrom(w, x, z, seen) {
+  const k = K(x, 0, z); let y = seen.get(k);
+  if (y !== undefined) return y;
+  let over = w.AIR;
+  for (y = w.top; y >= w.low; y--) { const s = w.raw(x, y, z); if (s.dims || shuts(over, s, D)) break; over = s; }
+  y = y < w.low ? -Infinity : y + 1;
+  seen.set(k, y);
+  return y;
+}
+function skyAt(w, x, y, z, seen = new Map()) {
+  if (y >= openFrom(w, x, z, seen)) return 15;
+  let now = [[x, y, z]]; const been = new Set([K(x, y, z)]);
+  let taken = Math.max(1, w.raw(x, y, z).dims);
+  // each round is a block further, and so a level less: what takes more takes all of it
+  for (; taken < 15; taken++) {
+    const next = [];
+    for (const [cx, cy, cz] of now) {
+      const c = w.raw(cx, cy, cz);
+      for (const d of ALL) {
+        const nx = cx + DX[d], ny = cy + DY[d], nz = cz + DZ[d], k = K(nx, ny, nz);
+        if (been.has(k) || w.isGround(ny)) continue;
+        const n = w.raw(nx, ny, nz);
+        if (n.dims > 1 || shuts(c, n, d)) continue;
+        if (ny >= openFrom(w, nx, nz, seen)) return 15 - taken;
+        been.add(k); next.push([nx, ny, nz]);
+      }
+    }
+    if (!next.length) return 0;
+    now = next;
+  }
+  return 0;
+}
+function lightFor(w, f) {
+  if (f.at === w.lights) return;
+  if (!w.columns || w.columns.at !== w.lights) { w.columns = new Map(); w.columns.at = w.lights; }
+  f.at = w.lights; f.light = skyAt(w, f.x, f.y, f.z, w.columns);
+}
+function dayLook(w, s, x, y, z, light) {
+  let v = Math.max(0, light - skyDark(w));
+  if (s.v.inverted) v = 15 - v;
+  else if (v > 0) { let a = f32(sunAt(w.day % 24000) * f32(0.017453292)); a = f32(a + f32(f32((a < f32(Math.PI) ? 0 : f32(2 * Math.PI)) - a) * f32(0.2))); v = Math.max(0, Math.round(f32(v * cosine(a)))); }
+  if (v !== s.v.power) w.set(x, y, z, w.T.with(s, "power", v), TELLS | SHOWS);
+}
+const daylight = {
+  entity: () => ({ at: -1, light: 0 }), more: () => undefined,
+  power: (w, s) => s.v.power,
+  turn(w, f, s) { if (w.time % 20) return; if (f.at < 0) lightFor(w, f); dayLook(w, s, f.x, f.y, f.z, f.light); },
+  use(w, s, x, y, z) { const light = skyAt(w, x, y, z); s = w.T.with(s, "inverted", !s.v.inverted); w.set(x, y, z, s, SHOWS); dayLook(w, s, x, y, z, light); },
+};
+
 // ----- blocks a comparator reads by their state alone -----
 // cake stands only on a solid block
 const onSolid = (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !ns.firm ? w.AIR : s;
@@ -2435,8 +2538,12 @@ const falls = {
 const EARTH = /^((coarse_|rooted_)?dirt|mud|muddy_mangrove_roots|(pale_)?moss_block|grass_block|podzol|mycelium|farmland)$/;
 const lies = holds => ({ shape(w, s, x, y, z) { return holds(w.get(x, y - 1, z)) ? s : w.AIR; } });
 const carpet = lies(b => !b.air), plant = lies(b => EARTH.test(b.name)), standing = lies(b => !!(b.center & bit(U)));
-const fullTop = b => b.boxes.some(a => a[4] >= 1 && a[0] <= 0 && a[2] <= 0 && a[3] >= 1 && a[5] >= 1);
-const snowLayer = lies(b => !/^(ice|barrier)$/.test(b.name) && (/^(honey_block|soul_sand|mud)$/.test(b.name) || b.name === "scaffolding" || fullTop(b) || b.name === "snow" && b.v.layers === 8));
+const fullTop = boxes => covers(boxes.filter(a => a[1] < 0.9999999 && a[4] > 0.9999999).map(a => [a[0], 0, a[2], a[3], 1, a[5]]), [0, 0, 16, 16]);
+// (on a moving block too, where its top is up there: a piston drawing in from below keeps the snow on its back)
+const snowLayer = { shape(w, s, x, y, z) {
+  const b = w.get(x, y - 1, z);
+  return !/^(ice|barrier)$/.test(b.name) && (/^(honey_block|soul_sand|mud|scaffolding)$/.test(b.name) || fullTop(b.moving ? moverBoxes(w, x, y - 1, z) : b.boxes) || b.name === "snow" && b.v.layers === 8) ? s : w.AIR;
+} };
 const PLANTS = /^(short_grass|fern|dandelion|golden_dandelion|torchflower|poppy|blue_orchid|allium|azure_bluet|(red|orange|white|pink)_tulip|oxeye_daisy|cornflower|lily_of_the_valley)$/;
 // what hangs or stands on another block and goes with it: `side` says which way that block is, `holds` whether it's enough
 const leans = (side, holds) => ({
@@ -2676,7 +2783,7 @@ const geyser = {
 const KINDS = {
   snow: snowLayer, torch: standing, soul_torch: standing, copper_torch: standing, moss_carpet: carpet, cobweb, honey_block: honey, powder_snow: snowdrift, bubble_column: bubbles, water: fluidKind, lava: fluidKind, potent_sulfur: geyser,
   ladder, campfire, soul_campfire: campfire, grass_block: snowy, podzol: snowy, mycelium: snowy, mushroom_stem: mushroom, red_mushroom_block: mushroom, brown_mushroom_block: mushroom,
-  target, scaffolding, tripwire: strand, tripwire_hook: hook,
+  target, daylight_detector: daylight, scaffolding, tripwire: strand, tripwire_hook: hook,
   rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
   ...READS,
   redstone_block: redstoneBlock, lever, redstone_lamp: lamp, redstone_torch: torch, redstone_wall_torch: wallTorch,
@@ -2697,4 +2804,4 @@ function kindOf(name) {
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file
 function open(opts = {}) { const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; return w; }
-module.exports = { open, World, hashOrder };
+module.exports = { open, World, hashOrder, skyDark, sunAt, dayLook };

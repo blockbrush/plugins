@@ -14,10 +14,18 @@ function tester(CORE, FACTS) {
   const NAMED = { redstone_wire: "Redstone dust", redstone_wall_torch: "Redstone torch" };
   const words = name => { if (NAMED[name]) return NAMED[name]; const t = name.replace(/_/g, " "); return t[0].toUpperCase() + t.slice(1); };
 
+  let lit = false;   // is there a daylight detector in it?
   let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
   let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
-  let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", missing = new Map(), marks0 = "";
+  let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
+
+  // The time of day and the weather, asked for only while the build has a daylight detector. `day` and `weather` are what the player
+  // picked last, so Start over goes back to them; the clock goes on from there with the ticks.
+  let day = 6000, weather = "clear", handsOff = 0;   // (handsOff: the slider was moved just now, so the clock leaves it alone for a moment)
+  const hasSky = () => { for (const s of base.values()) if (s.startsWith("daylight_detector")) return true; return false; };
+  const hours = d => Math.floor((d / 1000 + 6) % 24 * 10) / 10, ofHours = h => Math.round((h + 18) % 24 * 1000) % 24000;
+  const clock = d => { const m = Math.floor((d / 1000 + 6) % 24 * 60); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); };
 
   // ---------- reading the build ----------
   // a block as Blockbrush names it, as the simulator does; null for what it hasn't got
@@ -65,7 +73,7 @@ function tester(CORE, FACTS) {
   // Dust on the open ground, or a lever whose wall wasn't picked, has nothing to hold on to: ice nobody sees goes there. Brittle
   // ice is the one block that holds things, carries no power and gives way to a piston.
   // blocks that do something with redstone in the game, or give a signal, and stand still here
-  const STILL = /^(daylight_detector|(calibrated_)?sculk_sensor|tnt|big_dripleaf|(chain_|repeating_)?command_block|test_block)(\[|$)/;
+  const STILL = /^((calibrated_)?sculk_sensor|tnt|big_dripleaf|(chain_|repeating_)?command_block|test_block)(\[|$)/;
   const HOLD = FACTS.canon("brittle_ice");
   function holds(s) {
     const at = /facing=(\w+)/.exec(s), face = /face=(\w+)/.exec(s);
@@ -79,7 +87,7 @@ function tester(CORE, FACTS) {
     const got = await read(true);
     stopWatch();
     sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false;
-    if (!got) { base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
+    if (!got) { lit = false; base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
     base = got;
     const blocks = [];
     let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
@@ -95,6 +103,8 @@ function tester(CORE, FACTS) {
     sim = CORE.open({ facts: FACTS }); falling = new Map();
     sim.ground = lo[1];   // what falls stops on the ground the build stands on
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
+    sim.sky(day, weather);
+    lit = hasSky();
     sim.settle();
     absorb(sim.changed());
     await clear();
@@ -244,7 +254,7 @@ function tester(CORE, FACTS) {
   }
 
   // ---------- the panel ----------
-  const isUsed = s => /^(lever|target|note_block|tripwire)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
+  const isUsed = s => /^(lever|target|note_block|tripwire|daylight_detector)$|_button$|_pressure_plate$|_fence_gate$/.test(s) || /_(trap)?door$/.test(s) && !/^iron_/.test(s);
   async function click(at) {
     if (!sim) return;
     const [x, y, z] = at, s = sim.raw(x, y, z);
@@ -264,6 +274,7 @@ function tester(CORE, FACTS) {
     else if (s.wire) say("signal " + s.p.power);
     else if (name === "comparator") say("gives " + (+(sim.moreAt(x, y, z) || "=0").slice(1)));
     else if (name === "repeater") say(s.v.locked ? "locked, " + (s.v.powered ? "on" : "off") : s.v.powered ? "on" : "off", [{ text: "Delay in game ticks", value: s.v.delay * 2 }]);
+    else if (name === "daylight_detector") say((s.v.inverted ? "inverted, " : "") + "gives " + s.p.power);
     else if (name === "tripwire") say(s.v.powered ? "somebody in it" : "nobody in it");
     else if (name === "note_block") say("note " + s.v.note + (s.v.powered ? ", gets a signal" : ""));
     else if (/torch$/.test(name)) say(s.v.lit ? "on" : "off");
@@ -283,7 +294,7 @@ function tester(CORE, FACTS) {
   function status() {
     if (broken) return broken;
     if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
-    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.`;
+    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.` + (lit && sim ? ` It's ${clock(sim.day)}.` : "");
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
   }
   // the panel's words, a few times a second at most, and only when they say something new
@@ -298,9 +309,11 @@ function tester(CORE, FACTS) {
       const rows = JSON.stringify([here, off]), fields = [];
       if (text !== words0) { words0 = text; fields.push({ id: "status", kind: "note", text }); }
       if (rows !== rows0) { rows0 = rows; fields.push({ id: "here", kind: "list", rows: here, hidden: !here.length }, { id: "off", kind: "list", rows: off, hidden: !off.length }); }
+      const sky = !lit || !sim ? "" : t < handsOff ? sky0 : hours(sim.day) + weather;
+      if (sky !== sky0) { sky0 = sky; fields.push({ id: "time", hidden: !sky, ...(sky ? { value: hours(sim.day) } : null) }, { id: "weather", hidden: !sky }, { id: "sky", hidden: !sky }); }
       if (fields.length) await blockbrush.panel.update({ fields });
       await mark();
-    } catch (e) { if (e.code !== "stopped" && e.code !== "rate-limited") throw e; words0 = rows0 = ""; }
+    } catch (e) { if (e.code !== "stopped" && e.code !== "rate-limited") throw e; words0 = rows0 = ""; sky0 = "?"; }
     finally { telling = false; }
     if (again) { again = false; return tell(true); }
   }
@@ -333,7 +346,7 @@ function tester(CORE, FACTS) {
     const filled = [...new Set([...got.items.keys(), ...base.items.keys()])].filter(k => got.has(k) && (got.items.has(k) || base.get(k) === got.get(k)) && ((base.get(k) || "").split("[")[0] !== got.get(k).split("[")[0] || text(base, k) !== text(got, k)));
     if (!change.length && !filled.length) return;
     if (change.length > 2000) return over();
-    base = got;
+    base = got; lit = hasSky();
     for (const [k, s] of change) {
       const c = cellOf(k), d = s !== "air" && holds(s), h = d && keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]);
       held.delete(k);
@@ -350,6 +363,12 @@ function tester(CORE, FACTS) {
   blockbrush.on("panel.changed", e => then(() => {
     values = e.values;
     if (e.id === "what") return over();
+    if (e.id === "time" || e.id === "weather") {
+      if (e.id === "time") { day = ofHours(values.time); handsOff = performance.now() + 1500; } else weather = values.weather;
+      // rain comes and goes slowly, as in the game
+      if (sim) sim.sky(e.id === "time" ? day : sim.day, weather, true);
+      return tell(true);
+    }
     speed = +values.speed; next = performance.now(); wind();
   }));
   blockbrush.on("panel.pressed", e => then(async () => {
@@ -369,10 +388,14 @@ function tester(CORE, FACTS) {
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "status", kind: "note", text: "Reading the build." },
         { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
+        { id: "time", kind: "slider", label: "Time of day in hours", min: 0, max: 23.9, step: 0.1, value: 12, live: true, hidden: true },
+        { id: "weather", kind: "choice", label: "Weather", value: "clear", options: [{ value: "clear", label: "Clear" }, { value: "rain", label: "Rain" }, { value: "thunder", label: "Thunder" }], hidden: true },
+        { id: "sky", kind: "note", text: "A daylight detector looks at the sky once a second. Click one to invert it.", hidden: true },
         { id: "off", kind: "list", label: "Not run here", rows: [], hidden: true }
       ],
       buttons: three()
     })).values;
+    day = ofHours(values.time); weather = values.weather;
     await begin();
     await blockbrush.pick.start({ hint: "click a lever, button or door" });
   });

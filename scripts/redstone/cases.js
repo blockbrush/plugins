@@ -437,6 +437,20 @@ const HANGS = [["ladder[facing=east]", 1, 0], ["wall_torch[facing=east]", 1, 0],
   ["oak_wall_hanging_sign[facing=south]", 1, 0], ["amethyst_cluster[facing=up]", 0, 1], ["ladder[facing=east,waterlogged=true]", 1, 0]];
 for (const [what, dx, dy] of HANGS) add("its hold goes: " + what, [[0, Y, 0, "stone"], [dx, Y + dy, 0, what]], [T(2), { put: [0, Y, 0, "glass"] }, T(2), { put: [0, Y, 0, "oak_slab"] }, T(2), { put: [0, Y, 0, "air"] }, T(8)]);
 
+// daylight detectors: the time, the weather, and what stands over them
+const DD = "daylight_detector", sunny = (name, blocks, sky, steps, mode) => { add("daylight detector " + name, blocks, steps, mode); cases[cases.length - 1].script.sky = sky; };
+const EYE = [...floor(4), [1, Y, 0, DD], [2, Y, 0, "redstone_wire"], [3, Y, 0, "redstone_lamp"]];
+for (const [name, time] of [["at noon", 6000], ["in the morning", 23500], ["at nightfall", 11900], ["when it gets dark", 13300]]) sunny(name, EYE, [time, "clear"], [T(45), { use: [1, Y, 0] }, T(45)], "wake");
+sunny("through a whole evening", EYE, [11000, "clear"], [T(3000)], "wake");
+sunny("in rain, then thunder", EYE, [6000, "clear"], [T(25), { sky: [6000, "rain", true] }, T(130), { sky: [6000, "thunder", true] }, T(130), { sky: [6000, "clear", true] }, T(130), { sky: [18000, "thunder"] }, T(30)], "wake");
+// a room four high with walls of stone, its roof whole but for what's given
+const room = (r, over) => { const o = []; for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) for (let y = -1; y <= 4; y++) if (y < 0 || y > 3 || Math.abs(x) === r || Math.abs(z) === r) o.push([x, Y + y, z, "stone"]); return [...o.filter(b => !over.some(c => c[0] === b[0] && c[1] === b[1] && c[2] === b[2])), ...over.filter(b => b[3])]; };
+for (const [name, r, over] of [["in a shut room", 3, []], ["under a hole in the roof", 3, [[2, Y + 4, 1, null]]], ["far from a hole", 6, [[5, Y + 4, 5, null]]], ["under glass", 3, [[0, Y + 4, 0, "glass"]]], ["under tinted glass", 3, [[0, Y + 4, 0, "tinted_glass"]]],
+  ["under leaves", 3, [[0, Y + 4, 0, "oak_leaves[persistent=true]"]]], ["under a slab", 3, [[0, Y + 4, 0, "stone_slab[type=bottom]"]]], ["beside a slab in the wall", 3, [[3, Y, 0, "stone_slab[type=bottom]"]]], ["behind stairs", 3, [[3, Y + 1, 0, "oak_stairs[facing=east]"]]],
+  ["behind stairs the other way", 3, [[3, Y + 1, 0, "oak_stairs[facing=west]"]]], ["under water", 3, [[0, Y + 4, 0, "glass"], [0, Y + 5, 0, "ice"]]], ["with a door", 3, [[3, Y, 0, "oak_door[facing=east,half=lower]"], [3, Y + 1, 0, "oak_door[facing=east,half=upper]"]]]])
+  sunny(name, [...room(r, over), [0, Y, 0, DD], [1, Y, 0, "redstone_wire"], [-1, Y, 0, DD + "[inverted=true]"]], [6000, "clear"], [T(45)]);
+sunny("under a piston's block", [...floor(5), [1, Y, 0, DD], ...room(3, [[0, Y + 4, 0, null]]).map(([x, y, z, s]) => [x + 1, y + 10, z, s]), [4, Y, 0, "redstone_lamp"]], [6000, "clear"], [T(25), { put: [1, Y + 14, 0, "stone"] }, T(25), { put: [1, Y + 14, 0, "air"] }, T(25)]);
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?

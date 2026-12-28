@@ -14,14 +14,14 @@ const given = (k, items) => {
   return s => name(s) === "lectern" ? { at, items: items.map(([, id]) => [0, "minecraft:" + id, 1, 0]), page: items[0][0], pages: items[0][2] }
     : { at, items: items.filter(i => i[1] !== "shut").map(([slot, id, n]) => [slot, "minecraft:" + bare(id).split("#")[0], n, +(id.split("#")[1] || 0)]), ...(items.some(i => i[1] === "shut") ? { shut: items.filter(i => i[1] === "shut").map(i => i[0]) } : null) };
 };
-function stand(build, held) {
-  const on = {}, look = new Map(), P = { look, build, problems: [], fields: {}, sent: 0, fire: async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); } };
+function stand(build, held, [time, weather]) {
+  const on = {}, look = new Map(), P = { values: { what: "all", speed: "1", time: (time / 1000 + 6) % 24, weather }, look, build, problems: [], fields: {}, sent: 0, fire: async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); } };
   const read = () => { const palette = [], xyz = [], ids = []; for (const [k, s] of build) { let i = palette.indexOf(s); if (i < 0) i = palette.push(s) - 1; xyz.push(...k.split(",").map(Number)); ids.push(i); } return { count: ids.length, blocks: { palette, xyz: Int32Array.from(xyz), ids: Uint16Array.from(ids) }, contents: [...held].filter(([k]) => build.has(k)).map(([k, i]) => given(k, i)(build.get(k))) }; };
   const take = f => { for (const g of f || []) P.fields[g.id] = { ...P.fields[g.id], ...g }; };
   P.api = {
     on: (n, f) => (on[n] || (on[n] = [])).push(f), notify: async () => {},
     build: { read: async () => read() }, selection: { read: async () => ({ count: 0 }) }, pick: { start: async () => ({ on: true }) },
-    panel: { show: async s => { take(s.fields); return { values: { what: "all", speed: "1" } }; }, update: async s => { take(s.fields); return { values: {} }; } },
+    panel: { show: async s => { take(s.fields); return { values: P.values }; }, update: async s => { take(s.fields); return { values: {} }; } },
     view: { mark: async () => ({}), look: async ({ blocks: b, fresh }) => {
       if (fresh) look.clear();
       if (b) { P.sent += b.ids.length; for (let i = 0; i < b.ids.length; i++) { const k = at(...b.xyz.slice(i * 3, i * 3 + 3)), v = b.palette[b.ids[i]]; if (v === null) look.delete(k); else look.set(k, v); } }
@@ -38,11 +38,11 @@ function stand(build, held) {
     // what hangs in the air in a case gets glass under it here too: the tester holds such blocks up, the simulator alone wouldn't
     const first = core.open(), there = new Set(blocks.map(b => at(b[0], b[1], b[2]))); first.load(blocks, "raw"); first.settle();
     for (const b of blocks.slice()) if (first.raw(b[0], b[1], b[2]).air && !there.has(at(b[0], b[1] - 1, b[2]))) blocks.push([b[0], b[1] - 1, b[2], "glass"]);
-    const build = new Map(blocks.map(b => [at(b[0], b[1], b[2]), "minecraft:" + b[3]])), held = new Map(blocks.filter(b => b[4]).map(b => [at(b[0], b[1], b[2]), b[4]])), P = stand(build, held);
+    const build = new Map(blocks.map(b => [at(b[0], b[1], b[2]), "minecraft:" + b[3]])), held = new Map(blocks.filter(b => b[4]).map(b => [at(b[0], b[1], b[2]), b[4]])), sky = c.script.sky || [6000, "clear"], P = stand(build, held, sky);
     code.runInNewContext({ blockbrush: P.api, performance: { now: () => 0 }, setTimeout: () => 0, clearTimeout: () => {}, console });
     await quiet();
     await P.fire("panel.pressed", { id: "play" });
-    const sim = core.open(); sim.load(blocks, "raw"); sim.settle();
+    const sim = core.open(); sim.load(blocks, "raw"); sim.sky(...sky); sim.settle();
     sim.ground = blocks.reduce((m, b) => Math.min(m, b[1]), Infinity);   // the tester has ground under the build
     let wrong = "";
     const check = where => {
@@ -67,8 +67,12 @@ function stand(build, held) {
       if (st.tick) for (let t = 0; t < st.tick && ok; t++) { sim.tick(1); await P.fire("panel.pressed", { id: "one" }); ticks++; ok = check(`step ${i}, tick ${t + 1}`); }
       else if (st.use) {
         const [x, y, z, how] = st.use, name = sim.raw(x, y, z).name;
-        if (how != null || !(/^(lever|target)$|_button$|_pressure_plate$|_fence_gate$/.test(name) || /_(trap)?door$/.test(name) && !/^iron_/.test(name))) { stopped = true; break; }
+        if (how != null || !(/^(lever|target|daylight_detector)$|_button$|_pressure_plate$|_fence_gate$/.test(name) || /_(trap)?door$/.test(name) && !/^iron_/.test(name))) { stopped = true; break; }
         sim.use(x, y, z); await P.fire("pick.clicked", { at: [x, y, z] }); ok = check(`step ${i}`);
+      } else if (st.sky) {
+        const [time, weather] = st.sky; sim.sky(time, weather, true);
+        Object.assign(P.values, { time: (time / 1000 + 6) % 24, weather });
+        for (const id of ["time", "weather"]) await P.fire("panel.changed", { id, values: P.values });
       } else if (st.put) {
         const [x, y, z, s] = st.put;
         if (/item_frame/.test(s)) { stopped = true; break; }
