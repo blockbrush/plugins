@@ -30,6 +30,8 @@ A single `MessagePort` joins the plugin to Blockbrush. Everything that comes thr
 - Calls are limited in rate and size. A plugin that floods the port or keeps sending nonsense is stopped.
 - Answers are fresh copies of plain data, never Blockbrush's own objects.
 - Block names have to be blocks the game has.
+- A plugin never sees your files. It gets one only when you pick it with a button in its panel, and only that file's name and
+  contents. When it has a file for you, you're asked each time, with the name and size, and it only goes to your downloads.
 
 ## What you see
 
@@ -49,6 +51,9 @@ against the SHA-256 it was listed with. A reviewed plugin moves to a newer versi
 listed too. One loaded by its address changes only when you check it for an update and say yes; your
 own, from files on your computer, only when you pick them again.
 
-Plugins belong to the browser, not to a build: they aren't in project files or backups.
+A plugin may keep a little for next time, its settings or a list you made, up to 64 KB beside its copy. No other plugin can read
+it, not even one with the same id from another address, and it goes when you remove the plugin.
+
+Plugins belong to the browser, not to a build: they aren't in project files or backups, and neither is what they keep.
 
 Found a way out of the box? Please write to hello@blockbrush.app rather than opening an issue.

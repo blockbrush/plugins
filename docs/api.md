@@ -5,6 +5,7 @@ Blockbrush keeps plugins sealed off.
 
 - [Your first plugin](#your-first-plugin)
 - [Shapes](#shapes)
+- [Brushes](#brushes)
 - [Motions](#motions)
 - [Tools](#tools)
 - [How a plugin runs](#how-a-plugin-runs)
@@ -109,6 +110,68 @@ A shape needs no permission to be placed. It may also use `info`, `notify`, and 
 permissions; it has no panel, clicks or marks of its own. A plugin that needs those is a tool.
 
 [Spiral stairs](../examples/spiral-stairs/main.js) is a bigger one: up or down, round a pillar, clearing its way.
+
+## Brushes
+
+A brush is its settings and one function from settings to the blocks round one spot. With `"kind": "brush"` in `plugin.json`,
+it's in the bar of Build, Paint and Sculpt, beside the round one, and **the tool stays the tool**: Blockbrush does the stroke, the
+preview, live symmetry, locked objects, the block selection and one undo step a stroke, as with its own brush.
+
+```js
+blockbrush.brush({
+  fields: [
+    { id: "flowers", kind: "blocks", label: "Flowers", value: ["poppy", "dandelion"] },
+    { id: "apart", kind: "slider", label: "Apart", min: 1, max: 10, value: 3 }
+  ],
+  make({ flowers, apart }, { size }) {
+    const one = name => blockbrush.blocks().set(0, 0, 0, name);
+    return { variants: flowers.map(one), spacing: apart };
+  }
+});
+```
+
+### `blockbrush.brush({ fields, make })`
+
+Call it once, straight away.
+
+- `fields`: its settings, as in [Panels](#panels), all kinds but `list`, `copy` and `file`. Sliders are always live.
+- `make(values, { size, tool })`: called with every field's value by its `id`. `size` is the bar's Brush size, 1 to 10 (the round
+  brush reaches `size - 1` blocks from its middle), and `tool` is `"build"`, `"paint"` or `"sculpt"`. It may be `async`.
+
+**It's asked ahead, never during a stroke.** Blockbrush calls `make` when a setting, the size or the tool changes, keeps the answer
+and makes every dab from it. A stroke started before the answer is there uses the last one. So `make` can't know where the brush
+is, and chance goes into `variants`.
+
+**Where it goes:** `0, 0, 0` is the empty spot a click would fill in Build, and the block pointed at in Paint and Sculpt. The blocks
+lie the same way round whichever side is pointed at.
+
+**What it gives back:** the builder, `{ palette, xyz, ids }` ([Blocks](#blocks)), or more:
+
+```js
+return {
+  blocks: b,                // or variants: [b1, b2, …], 1 to 16 that take turns, dab after dab
+  spacing: 3,               // how many blocks the pointer moves before the next dab, 1 to 32; left out, 1
+  note: "Best on grass."    // shown under the settings
+};
+```
+
+| Tool | What it does with them |
+|---|---|
+| Build | puts each block in its spot where nothing stands. One that needs something to hold on to, a flower or a torch, is left out where it has nothing |
+| Paint | turns the blocks standing in those spots, on the side you see, into yours. In Paint's Weather and Clone it only says where |
+| Sculpt | uses only the spots: Grow, Shrink, Smooth and Flatten work there. Grab has a ball of its own |
+
+The block name `"held"` is the block or mix picked in the tool, so a brush can be only a shape: `b.set(x, y, z, "held")`. Air is nothing
+of the brush's: it never clears.
+
+A brush holds up to 8,000 blocks a variant, within 16 of its middle. When it can't be made, `throw new Error("…")`: the text is
+shown by the settings. One that hasn't answered after 15 seconds is given up on.
+
+By default it's for all three tools. `"tools": ["build", "paint"]` in `plugin.json` keeps it to those.
+
+A brush needs no permission: the strokes are the player's. Besides `brush` it has only `info` and `notify`.
+
+[Scatter](../examples/scatter/main.js) is a whole one.
 
 ## Motions
 
@@ -248,7 +311,7 @@ A plugin is two files, on your computer or at an https address: `plugin.json` (w
 3. Blockbrush puts a small client in front of the plugin's code. It gives the plugin one global, `blockbrush`,
    whose calls send [messages](#messages) and return promises. Its full source is [client.js](client.js).
 4. The plugin runs until it calls `blockbrush.close()`, the player closes its panel or presses Stop, or the player
-   switches to another build. At most three tools, three shapes and three motions run at once; one more
+   switches to another build. At most three tools, three shapes, three brushes and three motions run at once; one more
    stops the one started first of its kind.
 
 A plugin's script is a classic script, not a module: there's no `import` and no top-level `await`, so async code
@@ -278,7 +341,8 @@ goes in a function as above.
 | `author` | 1–40 characters, plain text. |
 | `description` | up to 200 characters, plain text. |
 | `api` | the API version it was written for: `1`. |
-| `kind` | optional: `"shape"` for a [shape](#shapes), `"motion"` for a [motion](#motions). Left out, it's a [tool](#tools). |
+| `kind` | optional: `"shape"` for a [shape](#shapes), `"brush"` for a [brush](#brushes), `"motion"` for a [motion](#motions). Left out, it's a [tool](#tools). |
+| `tools` | optional, for a brush: which of `build`, `paint` and `sculpt` it's for. Left out, all three. |
 | `motions` | optional, for a motion plugin with [several](#several-in-one-plugin): 1 to 20 of `{ "id", "name" }`, ids like the plugin's, names of 1–40 characters. |
 | `main` | optional, `main.js` if left out: the script's file name, in the same folder as `plugin.json` (no `/`, no `..`), ending `.js`. |
 | `permissions` | optional: a list of [permissions](#permissions), each at most once. |
@@ -382,6 +446,10 @@ responding: Stop / Wait". A plugin busy with a long loop is never stopped withou
 **Shapes:** `blockbrush.shape` sends the call `shape.define` with `{ fields }`. Blockbrush asks for blocks with the event
 `{ event: "shape.make", data: { n, values, face } }`, one at a time, and the client answers with the note
 `{ call: "shape.made", args: { n, blocks, name, note } }`, or `{ n, error }` when `make` threw.
+
+**Brushes:** `blockbrush.brush` sends the call `brush.define` with `{ fields }`. Blockbrush asks with the event
+`{ event: "brush.make", data: { n, values, size, tool } }`, one at a time, and the client answers with the note
+`{ call: "brush.made", args: { n, variants, spacing, note } }`, `variants` being a list of `{ palette, xyz, ids }`, or `{ n, error }`.
 
 **Motions:** `blockbrush.motion` sends the call `motion.define` with `{ id, fields, seconds, about }`, once for each motion. Blockbrush asks with the event
 `{ event: "motion.make", data: { n, motion, values, seconds, point, object, blocks, limits } }`, one at a time, `motion` being its id (`""` when it has none) and `blocks`
@@ -939,6 +1007,9 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxCopy` | 1,000 | characters in a `copy` field |
 | `maxFile` | 16 MB | a file picked in a `file` field, and one handed over with `download` |
 | `maxStore` | 65,536 | characters of JSON a plugin keeps with `store.set`, and as much again for remembered panel values |
+| `maxBrush` | 8,000 | blocks in one variant of a brush |
+| `brushReach` | 16 | how far a brush's blocks may lie from its middle, on each axis |
+| `maxVariants` | 16 | variants of a brush |
 
 A motion holds at most 2,000 moments for the whole object, 64 for each block and 400,000 for all of them, over at most 20,000 blocks or cubes of an object of up to
 200,000 blocks. A function's samples are thinned to what's needed, so it rarely comes near.
@@ -961,7 +1032,5 @@ A shape, or `objects.add` with `at`, keeps the object inside the build's area: x
 
 Nothing below works yet. It's here to show that each fits beside what there is, without changing a plugin written today.
 
-- **Brushes** for Build, Paint and Sculpt: `"kind": "brush"`, with the same bargain as a shape. `blockbrush.brush({ fields, make })`
-  gives the brush's blocks round `0, 0, 0` for its settings; Blockbrush does the strokes, symmetry, preview and undo.
 - More of the timeline: light and weather in keys, effects like fireworks.
 - Writing on signs, banners, cushions.

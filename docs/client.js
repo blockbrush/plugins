@@ -55,6 +55,7 @@
     }
     if (m.event === "ping") { port.postMessage({ bb: 1, call: "pong", args: { n: m.data && m.data.n } }); return; }
     if (m.event === "shape.make") { if (maker) make(m.data); return; }
+    if (m.event === "brush.make") { if (dabber) makeBrush(m.data); return; }
     if (m.event === "motion.make") { if (movers.size) makeMotion(m.data); return; }
     if (typeof m.event === "string") {
       for (const fn of [...(listeners.get(m.event) || [])]) {
@@ -150,6 +151,32 @@
       // the message is shown to the player beside the settings; the rest goes to the log
       report(err, "note");
       send({ bb: 1, call: "shape.made", args: { n, error: String((err && err.message) || err).slice(0, 500) } });
+    }
+  }
+
+  // ---- A plugin that is a brush ("kind": "brush" in plugin.json) ----
+  // brush({ fields, make }): the settings, and the function from settings to the brush's blocks round 0, 0, 0. Blockbrush asks
+  // with "brush.make" when the settings, the brush size or the tool change, never during a stroke, and is answered with "brush.made".
+  // What make gives back: a builder, { palette, xyz, ids }, or { blocks: either of those, or variants: a list of them, spacing, note }.
+  let dabber = null;
+  function brush(spec) {
+    if (!spec || typeof spec.make !== "function") throw new TypeError("brush() needs { fields, make }, make being a function");
+    if (dabber) throw new Error("brush() can only be called once");
+    dabber = spec.make;
+    return call("brush.define", { fields: spec.fields || [] });
+  }
+  async function makeBrush({ n, values, size, tool }) {
+    try {
+      let out = await dabber(values, { size, tool });
+      if (!out || typeof out !== "object") throw new Error("make() gave back no blocks");
+      if (!out.blocks && !out.variants) out = { blocks: out };
+      const args = { n, variants: Array.from(out.variants || [out.blocks], b => b && typeof b.done === "function" ? b.done() : b) };
+      if (out.spacing !== undefined) args.spacing = out.spacing;
+      if (out.note !== undefined) args.note = String(out.note);
+      send({ bb: 1, call: "brush.made", args });
+    } catch (err) {
+      report(err, "note");
+      send({ bb: 1, call: "brush.made", args: { n, error: String((err && err.message) || err).slice(0, 500) } });
     }
   }
 
@@ -257,6 +284,7 @@
     pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
     objects: Object.freeze({ add: args => call("objects.add", args), change: args => call("objects.change", args), list: () => call("objects.list") }),
     shape,
+    brush,
     motion,
     view: Object.freeze({ mark: args => call("view.mark", args), look: args => call("view.look", args) }),
     timeline: Object.freeze({ read: () => call("timeline.read"), change: args => call("timeline.change", args) }),

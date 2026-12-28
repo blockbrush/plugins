@@ -28,6 +28,9 @@ Two files at a web address:
 The simplest kind is a **shape**: its settings and one function that turns them into blocks. Blockbrush does the placing, the
 undo and changing it again later. [A whole one](docs/api.md#your-first-plugin) is about 15 lines.
 
+A **brush** is the same for Build, Paint and Sculpt: its settings and one function that gives the blocks round one spot. Blockbrush does
+the strokes, the preview, symmetry and undo. [How](docs/api.md#brushes).
+
 A **motion** is the same for videos: its settings and one function that turns them into movement, of a whole object or of each of
 its blocks. Blockbrush does the bar on the timeline, the playing and the video. [How](docs/api.md#motions).
 
@@ -37,7 +40,7 @@ Plugins live in their authors' own repos, not here.
 
 1. Copy [template/](template/) into a repo of your own.
 2. Fill in `plugin.json` and write `main.js`. [docs/api.md](docs/api.md) starts with a
-   whole one and then has every call; the [examples](examples/) show shapes, motions, click tools and more.
+   whole one and then has every call; the [examples](examples/) show shapes, a brush, motions, click tools and more.
 3. Load it in Blockbrush: **From this computer…** under **Load your own**, picking both files (again after each change). That's
    all a private plugin needs. To give it to others, push it and hand out the raw address of your `plugin.json`.
 
