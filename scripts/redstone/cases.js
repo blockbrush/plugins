@@ -582,6 +582,21 @@ add("dust order: comparators and repeaters off a dust line", [...floor(10, 4), [
 add("dust order: torches under a dust line into pistons", [...floor(10, 3), [0, Y + 1, 2, "lever[face=floor]"], ...line(0, 9, "stone", 2), ...line(1, 8, "redstone_wire", 2, Y + 1), [3, Y, 1, "redstone_wall_torch[facing=north]"], [3, Y, 0, "sticky_piston[facing=east]"], [4, Y, 0, "stone"], [7, Y, 1, "redstone_wall_torch[facing=north]"], [7, Y, 0, "sticky_piston[facing=west]"], [6, Y, 0, "oak_planks"]], onOff(0, Y + 1, 2, 8), "put");
 for (const n of ["dust order: repeaters off a dust line into pistons", "dust order: torches under a dust line into pistons"]) { const c = cases.find(c => c.name === n); add(n + ", woken", c.script.blocks, c.script.steps, "wake"); }
 
+// builds people reported as going otherwise on Paper, with the number of the report there; each holds on every server. What shows them:
+// hopper-check as high as hopper-transfer (#14392: everything skips the lower hopper), hopper-amount over 1 (#12847), cooldown-when-full (#13018)
+const LW = [0, Y, 1, "lever[face=wall,facing=west]"], railed = (p, r, n) => [...floor(8, 3), LW, [1, Y, 1, p], ...line(2, n, "slime_block", 1), ...line(2, n, r + "[shape=east_west]", 1, Y + 1)];
+add("reported: rails on slime pushed by a piston (Paper #5561)", railed("piston[facing=east]", "rail", 3), onOff(0, Y, 1, 20));
+add("reported: powered rails on slime pushed and pulled", railed("sticky_piston[facing=east]", "powered_rail", 2), onOff(0, Y, 1, 20));
+const ROOM1 = [0, Y, 0, "barrel", Array.from({ length: 27 }, (_, i) => [i, "dirt", i === 26 ? 63 : 64])];
+add("reported: a hopper with no room below for what it holds, and items sliding past (Paper #13018)", [...floor(4), ROOM1, [0, Y + 1, 0, "hopper[facing=down]", [[0, "stick", 1]]], ...[-1, 1, 2].map(x => [x, Y + 1, 0, "packed_ice"])],
+  [...[0, 1, 2, 3, 4].flatMap(() => [{ drop: [-0.6, Y + 2, 0.5, 0.4, 0, 0, "stone", 1] }, T(5)]), T(30)]);
+add("reported: a hopper with something in every slot under a dispenser with one thing (Paper #8441)", [...floor(4), [0, Y, 0, "hopper[facing=down]", ["stone", "dirt", "sand", "gravel", "clay"].map((n, i) => [i, n, 1])], [0, Y + 1, 0, "dispenser[facing=up]", [[0, "stick", 1]]],
+  [1, Y, 0, "stone"], [2, Y, 0, "stone"], [1, Y + 1, 0, "comparator[facing=west]"], [2, Y + 1, 0, "redstone_wire"]], [T(40)]);
+const FED = [0, Y + 2, 0, "hopper[facing=east]", [[0, "stone", 20]]], UPPER = [1, Y + 2, 0, "hopper[facing=east]"], UNDER = [1, Y + 1, 0, "hopper[facing=down]"], ENDS = [[1, Y, 0, "barrel"], [2, Y + 2, 0, "barrel"]];
+add("reported: a line of hoppers with one under it (Paper #14392)", [...floor(4), ...ENDS, UNDER, UPPER, FED], [T(180)]);
+add("reported: a line of hoppers with one under it, that one last", [...floor(4), ...ENDS, FED, UPPER, UNDER], [T(180)]);
+add("reported: a hopper feeding a crafter two things (Paper #12847)", [...floor(4), [0, Y + 1, 0, "hopper[facing=down]", [[0, "iron_ingot", 20], [1, "stick", 5]]], [0, Y, 0, "crafter[orientation=north_up]"], ...reader(1)], [T(260)]);
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?
