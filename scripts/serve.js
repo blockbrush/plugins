@@ -3,17 +3,20 @@
 //
 //   node scripts/serve.js            port 8910 (or: node scripts/serve.js 8911)
 //
-// Then open Blockbrush with ?debug&plugins=http://localhost:8910/index.json. Its index.json lists every plugin in
-// examples/ as it is on disk now, so an edit shows after a reload. No dependencies.
+// Then open Blockbrush with ?debug&plugins=http://localhost:8910/index.json. Its index.json lists the plugins in
+// examples/ as they are on disk now, so an edit shows after a reload. No dependencies.
 const fs = require("fs"), path = require("path"), http = require("http"), crypto = require("crypto");
 const ROOT = path.join(__dirname, ".."), PORT = +process.argv[2] || 8910, HOST = `http://localhost:${PORT}`;
 const TYPES = { ".json": "application/json", ".js": "text/javascript", ".md": "text/plain", ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
+
+// not for the shelf: the Redstone tester is part of the site (its tools/redstone.js puts it there), and Floor plan isn't good enough yet
+const HELD = new Set(["redstone-tester", "floor-plan"]);
 
 function shelf() {
   const plugins = [], dir = path.join(ROOT, "examples");
   for (const name of fs.readdirSync(dir).sort()) {
     const file = path.join(dir, name, "plugin.json");
-    if (!fs.existsSync(file)) continue;
+    if (HELD.has(name) || !fs.existsSync(file)) continue;
     try {
       const m = JSON.parse(fs.readFileSync(file, "utf8")), main = fs.readFileSync(path.join(dir, name, m.main || "main.js"));
       const picture = ["preview.jpg", "preview.png", "preview.webp"].find(f => fs.existsSync(path.join(dir, name, f)));
