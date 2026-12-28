@@ -35,6 +35,7 @@
 //   paper key value         on a Paper server, one of its settings: hopper-transfer, hopper-check, hopper-amount (ticks, items),
 //                           hanging-check (ticks between an item frame's looks at what holds it), cooldown-when-full, piston-duplication, headless-pistons (true or false), redstone (VANILLA, EIGENCRAFT,
 //                           ALTERNATE_CURRENT), update-order (Alternate Current's: HORIZONTAL_FIRST_OUTWARD...). Read with "paper"
+//   turbo                   on Paper, what Eigencraft's dust holds of a walk: "turbo cache=n layer=n q=n,n,n" (all 0 between walks; "turbo -" elsewhere)
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
 //                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops push shape" per state;
 //                           then "i name n" for every item, n how many one slot holds, and "x is name what" for the kinds of items and blocks
@@ -251,6 +252,20 @@ public class Lab {
   static Object field(Object o, String name) throws Exception { Field f = declared(o.getClass(), name); f.setAccessible(true); return f.get(o); }
   static Field declared(Class<?> c, String name) throws NoSuchFieldException { for (; c != null; c = c.getSuperclass()) try { return c.getDeclaredField(name); } catch (NoSuchFieldException e) {} throw new NoSuchFieldException(name); }
   static void field(Object o, String name, Object v) throws Exception { Field f = declared(o.getClass(), name); f.setAccessible(true); f.set(o, v); }
+  // Paper's Eigencraft dust keeps its walk in an object on the wire block: what it holds now (empty between walks)
+  static String turbo() throws Exception {
+    if (!paper) return "-";
+    Object t = field(Blocks.REDSTONE_WIRE, "turbo"); if (t == null) return "-";
+    return "cache=" + ((Map<?, ?>) field(t, "nodeCache")).size() + " layer=" + field(t, "currentWalkLayer") + " q=" + ((List<?>) field(t, "updateQueue0")).size() + "," + ((List<?>) field(t, "updateQueue1")).size() + "," + ((List<?>) field(t, "updateQueue2")).size();
+  }
+  // An exception inside a walk (Paper throws one for some wire put down, a null neighbour in calculateCurrentChanges) leaves the walk's
+  // nodes and layer behind, and from then on every dust change on the server only queues itself behind a walk that never ends: dust
+  // stops working until the server restarts. A circuit after such a one starts with an empty walk, as on a fresh server.
+  static void turboClean() throws Exception {
+    Object t = field(Blocks.REDSTONE_WIRE, "turbo"); if (t == null) return;
+    ((Map<?, ?>) field(t, "nodeCache")).clear(); field(t, "currentWalkLayer", 0);
+    for (String q : new String[] { "updateQueue0", "updateQueue1", "updateQueue2" }) ((List<?>) field(t, q)).clear();
+  }
   static int pages(LecternBlockEntity l) throws Exception { return (Integer) field(l, "pageCount"); }
   static net.minecraft.world.item.ItemStack book(String id, int pages) {
     var it = stack(id, 1);
@@ -387,9 +402,10 @@ public class Lab {
         var data = (net.minecraft.world.level.storage.ServerLevelData) level.getLevelData();
         data.setGameTime((level.getGameTime() + 19) / 20 * 20);
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
-        if (paper) field(level, "redstoneUpdateInfos", null);   // (Paper keeps them with the level)
+        if (paper) { field(level, "redstoneUpdateInfos", null); turboClean(); }   // (Paper keeps them with the level)
         else { Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true); ((Map<?, ?>) f.get(null)).clear(); }
       }
+      case "turbo" -> out.println("turbo " + turbo());
       case "facts" -> facts();
       case "fill" -> fill(at(a, 1), a[4]);
       case "frame" -> hang(at(a, 1), a[4], a[5]);

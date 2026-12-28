@@ -438,8 +438,9 @@ function tester(CORE, FACTS, SERVERS) {
     const other = srvKey === "vanilla" ? SERVERS.server("paper") : SERVERS.server("vanilla");
     const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
     const A = rerun(srvKey === "vanilla" ? mine : other), B = rerun(srvKey === "vanilla" ? other : mine);
-    // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well
-    const Bs = srvKey !== "vanilla" && mine.redstone === "EIGENCRAFT" ? [B, ...[1, 2, 3].map(f => rerun({ ...mine, eigFirst: f }))] : [B];
+    // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well, and four
+    // times with a new pick at every change, as a build that changes its dust more than once can end in ways none of the four gives
+    const Bs = srvKey !== "vanilla" && mine.redstone === "EIGENCRAFT" ? [B, ...[1, 2, 3].map(f => rerun({ ...mine, eigFirst: f })), ...[1, 2, 3, 4].map(n => rerun({ ...mine, eigFirst: "mixed", eigSeed: n }))] : [B];
     const at3 = c => c[0] + "," + c[1] + "," + c[2], into = (m, list) => { for (const c of list) m.set(at3(c), c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
     const mA = new Map(), mBs = Bs.map(() => new Map());
     into(mA, A.all()); Bs.forEach((b, j) => into(mBs[j], b.all()));

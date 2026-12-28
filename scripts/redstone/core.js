@@ -134,7 +134,7 @@ class World {
     this.bodies = []; this.fell = 0; this.made = 0; this.entered = 0; this.flows = [];
     this.ears = []; this.told = null;
     this.ac = { nodes: new Map(), q: [], B: Array.from({ length: 16 }, () => []), busy: false };
-    this.eig = { at: new Map(), q0: [], q1: [], q2: [], layer: 0 };
+    this.eig = { at: new Map(), q0: [], q1: [], q2: [], layer: 0, dice: null };
     this.top = -Infinity; this.low = Infinity; this.lights = 0; this.days = []; this.columns = null;
     this.sky(6000, "clear");
   }
@@ -1435,7 +1435,7 @@ function acShapes(w, n) {
 // 24 places within two steps, in an order set by the way the change came, and the next layer works out those wires or tells the
 // other blocks there, straight away. A wire keeps the state it was first seen in, so what it writes may undo a shape change since.
 // Where the way can't be told (always so at the first wire, as nothing gives a direction outside redstone experiments) Paper draws
-// it at random; here it is the server's eigFirst (servers.js), north unless set.
+// it at random; here it is the server's eigFirst (servers.js), north unless set, or drawn by the core's own dice with "mixed".
 const EG_AT = [[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-2,0,0],[-1,-1,0],[-1,1,0],[-1,0,-1],[-1,0,1],[2,0,0],[1,-1,0],[1,1,0],
   [1,0,-1],[1,0,1],[0,-2,0],[0,-1,-1],[0,-1,1],[0,2,0],[0,1,-1],[0,1,1],[0,0,-2],[0,0,2]];
 const EG_WIRES = 0b1101100011000110110011;   // which of those a wire hears of; another wire's place is otherwise left out
@@ -1463,7 +1463,14 @@ function egNeighbours(w, n) {
   if (!cx && !cz) { cx = n.xb; cz = n.zb; }
   else if (cx && cz) { if (n.xb) cz = 0; if (n.zb) cx = 0; }
   for (const m of raw) if (m) { m.xb = cx; m.zb = cz; }
-  n.nb = EG_ORDER[cx || cz ? egHeading(cx, cz) : w.srv.eigFirst || 0].map(i => raw[i]);
+  n.nb = EG_ORDER[cx || cz ? egHeading(cx, cz) : egChance(w)].map(i => raw[i]);
+}
+// the order Paper draws by chance: the server's eigFirst, or with "mixed" a new draw each time from eigSeed (started again with the world)
+function egChance(w) {
+  const f = w.srv.eigFirst;
+  if (f !== "mixed") return f || 0;
+  const E = w.eig;
+  return (E.dice || (E.dice = new JavaRandom(w.srv.eigSeed || 0))).nextInt(4);
 }
 function egQueue(w, n, layer) {
   const E = w.eig;

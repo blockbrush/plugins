@@ -27,9 +27,13 @@
 //                        3  south, west, north, east (west)
 //                      Wires further on take their order from the way the change reached them, the same on every run. Paper draws
 //                      again for every change, so a build where dust changes more than once can end in more ways than these four:
-//                      the core takes the same one each time
+//                      the core takes the same one each time.
+//                        "mixed"  the core draws one of the four anew every time Paper would, from a generator of its own started
+//                                 from eigSeed with the world, so a run with the same seed is the same run; several seeds show the
+//                                 ways a build with more than one dust change can end
+//   eigSeed 0          with eigFirst "mixed", where its draws start: any whole number
 "use strict";
-const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD", eigFirst: 0 };
+const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD", eigFirst: 0, eigSeed: 0 };
 const REDSTONE = ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"], AC_ORDERS = ["HORIZONTAL_FIRST_OUTWARD", "HORIZONTAL_FIRST_INWARD", "VERTICAL_FIRST_OUTWARD", "VERTICAL_FIRST_INWARD"];
 const SERVERS = {
   vanilla: { ...VANILLA },
@@ -44,7 +48,8 @@ function server(s) {
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
   return { hopperTransfer: n(o.hopperTransfer, 1, 1000), hopperCheck: n(o.hopperCheck, 1, 1000), hopperAmount: n(o.hopperAmount, 1, 64), hangingCheck: n(o.hangingCheck, 1, 1000), whenFull: !!o.whenFull, dupe: o.dupe !== false,
     headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: REDSTONE.includes(o.redstone) ? o.redstone : "VANILLA",
-    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0], eigFirst: Math.max(0, Math.min(3, Math.round(+o.eigFirst) || 0)) };
+    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0], eigFirst: o.eigFirst === "mixed" ? "mixed" : Math.max(0, Math.min(3, Math.round(+o.eigFirst) || 0)),
+    eigSeed: Math.max(-2147483648, Math.min(2147483647, Math.round(+o.eigSeed) || 0)) };
 }
 // all but Minecraft's own run as Paper does: there every entity throws one set of dice (only how things fly changes, by chance either way)
 for (const [k, v] of Object.entries(SERVERS)) v.onPaper = k !== "vanilla";

@@ -440,8 +440,9 @@ function tester(CORE, FACTS, SERVERS) {
     const other = srvKey === "vanilla" ? SERVERS.server("paper") : SERVERS.server("vanilla");
     const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
     const A = rerun(srvKey === "vanilla" ? mine : other), B = rerun(srvKey === "vanilla" ? other : mine);
-    // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well
-    const Bs = srvKey !== "vanilla" && mine.redstone === "EIGENCRAFT" ? [B, ...[1, 2, 3].map(f => rerun({ ...mine, eigFirst: f }))] : [B];
+    // Eigencraft picks the order beside the first dust by chance: the server side is run with each of the four as well, and four
+    // times with a new pick at every change, as a build that changes its dust more than once can end in ways none of the four gives
+    const Bs = srvKey !== "vanilla" && mine.redstone === "EIGENCRAFT" ? [B, ...[1, 2, 3].map(f => rerun({ ...mine, eigFirst: f })), ...[1, 2, 3, 4].map(n => rerun({ ...mine, eigFirst: "mixed", eigSeed: n }))] : [B];
     const at3 = c => c[0] + "," + c[1] + "," + c[2], into = (m, list) => { for (const c of list) m.set(at3(c), c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
     const mA = new Map(), mBs = Bs.map(() => new Map());
     into(mA, A.all()); Bs.forEach((b, j) => into(mBs[j], b.all()));
@@ -774,9 +775,13 @@ const SERVERS = (() => { const module = { exports: {} }, require = () => null;
 //                        3  south, west, north, east (west)
 //                      Wires further on take their order from the way the change reached them, the same on every run. Paper draws
 //                      again for every change, so a build where dust changes more than once can end in more ways than these four:
-//                      the core takes the same one each time
+//                      the core takes the same one each time.
+//                        "mixed"  the core draws one of the four anew every time Paper would, from a generator of its own started
+//                                 from eigSeed with the world, so a run with the same seed is the same run; several seeds show the
+//                                 ways a build with more than one dust change can end
+//   eigSeed 0          with eigFirst "mixed", where its draws start: any whole number
 "use strict";
-const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD", eigFirst: 0 };
+const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD", eigFirst: 0, eigSeed: 0 };
 const REDSTONE = ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"], AC_ORDERS = ["HORIZONTAL_FIRST_OUTWARD", "HORIZONTAL_FIRST_INWARD", "VERTICAL_FIRST_OUTWARD", "VERTICAL_FIRST_INWARD"];
 const SERVERS = {
   vanilla: { ...VANILLA },
@@ -791,7 +796,8 @@ function server(s) {
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
   return { hopperTransfer: n(o.hopperTransfer, 1, 1000), hopperCheck: n(o.hopperCheck, 1, 1000), hopperAmount: n(o.hopperAmount, 1, 64), hangingCheck: n(o.hangingCheck, 1, 1000), whenFull: !!o.whenFull, dupe: o.dupe !== false,
     headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: REDSTONE.includes(o.redstone) ? o.redstone : "VANILLA",
-    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0], eigFirst: Math.max(0, Math.min(3, Math.round(+o.eigFirst) || 0)) };
+    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0], eigFirst: o.eigFirst === "mixed" ? "mixed" : Math.max(0, Math.min(3, Math.round(+o.eigFirst) || 0)),
+    eigSeed: Math.max(-2147483648, Math.min(2147483647, Math.round(+o.eigSeed) || 0)) };
 }
 // all but Minecraft's own run as Paper does: there every entity throws one set of dice (only how things fly changes, by chance either way)
 for (const [k, v] of Object.entries(SERVERS)) v.onPaper = k !== "vanilla";
@@ -953,7 +959,7 @@ class World {
     this.bodies = []; this.fell = 0; this.made = 0; this.entered = 0; this.flows = [];
     this.ears = []; this.told = null;
     this.ac = { nodes: new Map(), q: [], B: Array.from({ length: 16 }, () => []), busy: false };
-    this.eig = { at: new Map(), q0: [], q1: [], q2: [], layer: 0 };
+    this.eig = { at: new Map(), q0: [], q1: [], q2: [], layer: 0, dice: null };
     this.top = -Infinity; this.low = Infinity; this.lights = 0; this.days = []; this.columns = null;
     this.sky(6000, "clear");
   }
@@ -2254,7 +2260,7 @@ function acShapes(w, n) {
 // 24 places within two steps, in an order set by the way the change came, and the next layer works out those wires or tells the
 // other blocks there, straight away. A wire keeps the state it was first seen in, so what it writes may undo a shape change since.
 // Where the way can't be told (always so at the first wire, as nothing gives a direction outside redstone experiments) Paper draws
-// it at random; here it is the server's eigFirst (servers.js), north unless set.
+// it at random; here it is the server's eigFirst (servers.js), north unless set, or drawn by the core's own dice with "mixed".
 const EG_AT = [[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-2,0,0],[-1,-1,0],[-1,1,0],[-1,0,-1],[-1,0,1],[2,0,0],[1,-1,0],[1,1,0],
   [1,0,-1],[1,0,1],[0,-2,0],[0,-1,-1],[0,-1,1],[0,2,0],[0,1,-1],[0,1,1],[0,0,-2],[0,0,2]];
 const EG_WIRES = 0b1101100011000110110011;   // which of those a wire hears of; another wire's place is otherwise left out
@@ -2282,7 +2288,14 @@ function egNeighbours(w, n) {
   if (!cx && !cz) { cx = n.xb; cz = n.zb; }
   else if (cx && cz) { if (n.xb) cz = 0; if (n.zb) cx = 0; }
   for (const m of raw) if (m) { m.xb = cx; m.zb = cz; }
-  n.nb = EG_ORDER[cx || cz ? egHeading(cx, cz) : w.srv.eigFirst || 0].map(i => raw[i]);
+  n.nb = EG_ORDER[cx || cz ? egHeading(cx, cz) : egChance(w)].map(i => raw[i]);
+}
+// the order Paper draws by chance: the server's eigFirst, or with "mixed" a new draw each time from eigSeed (started again with the world)
+function egChance(w) {
+  const f = w.srv.eigFirst;
+  if (f !== "mixed") return f || 0;
+  const E = w.eig;
+  return (E.dice || (E.dice = new JavaRandom(w.srv.eigSeed || 0))).nextInt(4);
 }
 function egQueue(w, n, layer) {
   const E = w.eig;
