@@ -14,7 +14,7 @@ const still = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(
 const quiet = async () => { for (let i = 0; i < 200; i++) await null; };
 
 function stand(blocks, items) {
-  const on = {}, P = { values: { what: "all", speed: "1", time: 12, weather: "clear", server: "vanilla", tps: 20, rate: 20, transfer: 8, every: 1, amount: 1, full: false, dupe: true }, fields: {}, marks: null, timers: [], now: 0 };
+  const on = {}, P = { values: { speed: "1", time: 12, weather: "clear", server: "vanilla", tps: 20, rate: 20, transfer: 8, every: 1, amount: 1, full: false, dupe: true }, fields: {}, marks: null, timers: [], now: 0 };
   P.fire = async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); };
   const take = f => { for (const g of f || []) P.fields[g.id] = { ...P.fields[g.id], ...g }; };
   const read = () => {
@@ -71,7 +71,7 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     ok("they show when asked for, but for Alternate Current's order", shown() && P.fields.order.hidden);
     await set("server", "paper");
     ok("Paper moves its switches", P.fields.full.value === true && P.fields.dupe.value === false && P.fields.transfer.value === 8 && P.fields.dust.value === "VANILLA");
-    ok("and only what differs from Minecraft is said", /Not as in normal Minecraft/.test(text()) && /duplicate/.test(text()) && /can't pass an item on/.test(text()) && !/looks again/.test(text()) && /randomTickSpeed/.test(text()), text());
+    ok("and only what differs from Minecraft is said", /Not as in normal Minecraft/.test(text()) && /duplicate/.test(text()) && /can't pass an item on/.test(text()) && !/looks again/.test(text()), text());
     await set("dupe", true);
     ok("a switch moved by hand makes it Custom, the rest as Paper has them", menu() === "custom" && P.fields.full.value === true && P.fields.dupe.value === true && !/duplicate/.test(text()) && /can't pass/.test(text()), menu() + text());
     await set("dupe", false);
@@ -87,7 +87,7 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     await set("server", "custom");
     ok("Custom shows them and starts from the server before it", shown() && P.fields.dupe.value === true && menu() === "custom");
     await set("server", "vanilla");
-    ok("back to normal Minecraft", menu() === "vanilla" && /singleplayer/.test(text()) && !/Not as/.test(text()), text());
+    ok("back to normal Minecraft", menu() === "vanilla" && text() === "" && P.fields.srvsays.hidden, text());
   }
   // a door that is still moving
   {
@@ -162,11 +162,32 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     console.log("  " + said);
     ok("with Eigencraft on Custom, a build whose ending chance doesn't change is checked as before", !/by chance/.test(said) && /runs the same|isn't the same/.test(said), said);
   }
+  // the stopwatch: from the click to the last thing that changes
+  {
+    const P = stand([[0, 0, 0, "stone"], [0, 1, 0, "stone_button[face=floor,facing=north,powered=false]"], [1, 0, 0, "stone"], [1, 1, 0, "redstone_wire"], [2, 0, 0, "stone"], [2, 1, 0, "repeater[facing=west,delay=4]"], [3, 0, 0, "stone"], [3, 1, 0, "redstone_wire"], [4, 1, 0, "redstone_lamp"]]);
+    P.run(); await quiet(); const says = () => P.fields.status.text;
+    for (let i = 0; i < 3; i++) await P.later(1000);
+    ok("before a click nothing is counted", /^Ready/.test(says()), says());
+    await P.fire("pick.clicked", { at: [0, 1, 0] }); await P.later(500);
+    ok("a button pressed, it counts", /^Running for/.test(says()), says());
+    for (let i = 0; i < 4; i++) await P.later(1000);
+    // a stone button is in for 20 ticks, a repeater on 4 lets go 8 later, and the lamp goes out 4 after that
+    ok("and stops once the lamp is out, 32 ticks on", /^Finished after 1\.6 seconds, 32 ticks\./.test(says()), says());
+    const was = says(); for (let i = 0; i < 3; i++) await P.later(1000);
+    ok("where it stays", says() === was, says());
+    await P.fire("pick.clicked", { at: [0, 1, 0] }); await P.later(250);
+    ok("the next press counts from nothing", /^Running for 0\.\d+ seconds/.test(says()), says());
+    await P.fire("panel.pressed", { id: "play" });
+    ok("paused, it says so and what a step is", /^Paused after/.test(says()) && /Next step/.test(says()), says());
+    await P.fire("panel.pressed", { id: "over" }); ok("Reset makes it ready again", /^Ready/.test(says()), says());
+  }
   // speeds
   {
-    const c = cases.find(c => c.name === "a chain of hoppers, each a tick behind"), P = stand(blocksOf(c));
+    const P = stand([[0, 0, 0, "observer[facing=east,powered=false]"], [1, 0, 0, "observer[facing=west,powered=false]"]]);   // two that set each other off for ever
     P.run(); await quiet();
-    const tick = () => +/Tick (\d+)/.exec(P.fields.status.text)[1];
+    ok("nothing set off: it's ready", /^Ready/.test(P.fields.status.text), P.fields.status.text);
+    await P.fire("pick.clicked", { at: [0, 0, 0] });
+    const tick = () => +(/(\d+) ticks?\./.exec(P.fields.status.text) || [0, 0])[1];
     await P.later(1000);
     ok("as in the game: about 20 ticks a second", Math.abs(tick() - 20) <= 1, P.fields.status.text);
     P.values.tps = 10; await P.fire("panel.changed", { id: "tps", values: P.values });

@@ -22,7 +22,6 @@ function tester(CORE, FACTS, SERVERS) {
     ALTERNATE_CURRENT: "Alternate Current works dust out faster than the game does. What stands beside the dust can switch in another order, so two pistons may race the other way.",
     EIGENCRAFT: "Eigencraft works dust out faster than the game does, and it leaves the order beside the first dust to chance. The check tries every order it can pick."
   };
-  const RANDOM_TICKS = "The randomTickSpeed rule is for crops, leaves and ice, not redstone, so it changes nothing here.";
   const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
   const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
   const cellOf = k => { const xy = Math.floor(k / 524288); return [Math.floor(xy / 8192) - 262144, xy % 8192 - 4096, k % 524288 - 262144]; };
@@ -30,11 +29,12 @@ function tester(CORE, FACTS, SERVERS) {
   const words = name => { if (NAMED[name]) return NAMED[name]; const t = name.replace(/_/g, " "); return t[0].toUpperCase() + t.slice(1); };
 
   let lit = false, hears = false, ears0 = false;   // is there a daylight detector in it, a sculk sensor?
-  let sim = null, base = new Map(), held = new Set(), outside = new Set(), box = null;   // the build as read, what holds it up unseen, blocks not picked
+  let sim = null, base = new Map(), held = new Set();   // the build as read, what holds it up unseen
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
   let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
   let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
   let thrown = false, lying0 = "";
+  let run = null;   // the stopwatch: { on, from, last, hand, was }, ticks; from what set the circuit off to the last thing that changed
   let stirred = -99, usedAt = new Map(), hasty = false;   // the tick a piston last moved something, when each switch was last used, and whether one was used again before the pistons were done
   let srvKey = "vanilla", from = "vanilla", tps = 20, rate = 20, drawn = 0, acts = [], copies = 0, diff = null;   // the server, the one picked last, its TPS, a typed tick rate; what was done since Start over, for the check   // has anything been thrown or dropped since the start; what the panel says of it
 
@@ -55,9 +55,10 @@ function tester(CORE, FACTS, SERVERS) {
   // the server menu puts the switches where that server has them
   const switchTo = key => { const o = presetOf(key); for (const [id, k] of Object.entries(SWITCHES)) values[id] = o[k]; };
   const isAs = key => { const o = presetOf(key), n = serverNow(); return Object.values(SWITCHES).every(k => o[k] === n[k]); };
-  const switchFields = () => Object.keys(SWITCHES).map(id => ({ id, value: values[id], hidden: !values.rules || id === "order" && values.dust !== "ALTERNATE_CURRENT" }));
-  // what the panel says of the server: only what isn't as in Minecraft
+  const switchFields = () => [...["tps", "check"].map(id => ({ id, hidden: !values.rules })), ...Object.keys(SWITCHES).map(id => ({ id, value: values[id], hidden: !values.rules || id === "order" && values.dust !== "ALTERNATE_CURRENT" }))];
+  // what the panel says of the server: only what isn't as in Minecraft, so nothing for normal Minecraft
   function srvSays() {
+    if (srvKey === "vanilla") return "";
     const o = serverNow(), v = SERVERS.VANILLA, has = [], ticks = n => n === 1 ? "tick" : n + " ticks";
     if (o.hopperTransfer !== v.hopperTransfer) has.push(`A hopper moves something every ${ticks(o.hopperTransfer)}, not every ${v.hopperTransfer}.`);
     if (o.hopperCheck !== v.hopperCheck) has.push(`A hopper with nothing to do looks again every ${ticks(o.hopperCheck)}, not every tick.`);
@@ -65,8 +66,7 @@ function tester(CORE, FACTS, SERVERS) {
     if (o.whenFull) has.push(`A hopper that can't pass an item on or take one in waits ${o.hopperTransfer === 1 ? "a tick" : o.hopperTransfer + " ticks"} before it tries again.`);
     if (!o.dupe) has.push("Pistons don't duplicate blocks.");
     if (DUST_SAYS[o.redstone]) has.push(DUST_SAYS[o.redstone]);
-    const flies = srvKey === "vanilla" ? "" : " Item drops fly a little differently than in singleplayer.";
-    return (srvKey === "vanilla" ? "As in singleplayer and on Mojang's own server." : has.length ? "Not as in normal Minecraft: " + has.join(" ") : "The same rules as normal Minecraft.") + flies + " " + RANDOM_TICKS;
+    return (has.length ? "Not as in normal Minecraft: " + has.join(" ") : "The same rules as normal Minecraft.") + " Item drops fly a little differently than in singleplayer.";
   }
   // what the simulator is told after Start over, kept so the check can do it all again
   const act = (name, ...a) => { acts.push([ticks, name, a]); return sim[name](...a); };
@@ -88,33 +88,14 @@ function tester(CORE, FACTS, SERVERS) {
     if (name === "crafter") for (const i of c.shut || []) has.push([i, "shut", 1]);
     return has;
   }
-  function toMap({ blocks: b, contents }, keep) {
+  async function read() {
+    const { blocks: b, contents } = await blockbrush.build.read({ allLevels: true, allStates: true, contents: true });
     const names = b.palette.map(known), out = new Map(), items = out.items = new Map();   // (items: what each container holds)
-    for (let i = 0; i < b.ids.length; i++) {
-      const s = names[b.ids[i]]; if (!s) continue;
-      const k = keyOf(b.xyz[i * 3], b.xyz[i * 3 + 1], b.xyz[i * 3 + 2]);
-      if (keep(k)) out.set(k, s);
-    }
+    for (let i = 0; i < b.ids.length; i++) { const s = names[b.ids[i]]; if (s) out.set(keyOf(b.xyz[i * 3], b.xyz[i * 3 + 1], b.xyz[i * 3 + 2]), s); }
     for (const c of contents || []) { const k = keyOf(...c.at), s = out.get(k); if (s) items.set(k, inside(s.split("[")[0], c)); }
     return out;
   }
-  async function read(first) {
-    if (first) {
-      outside = new Set(); box = null;
-      if (values.what === "picked") {
-        const got = await blockbrush.selection.read({ allStates: true, contents: true });
-        if (!got.count) return null;
-        const mine = toMap(got, () => true);
-        box = got.bounds;
-        const all = await blockbrush.build.read({ box, allLevels: true, allStates: true, contents: true });
-        for (const k of toMap(all, k => !mine.has(k)).keys()) outside.add(k);
-        return mine;
-      }
-    }
-    const all = await blockbrush.build.read({ ...(box ? { box } : null), allLevels: true, allStates: true, contents: true });
-    return toMap(all, k => !outside.has(k));
-  }
-  // Dust on the open ground, or a lever whose wall wasn't picked, has nothing to hold on to: ice nobody sees goes there. Brittle
+  // Dust on the open ground, or a lever with no wall behind it, has nothing to hold on to: ice nobody sees goes there. Brittle
   // ice is the one block that holds things, carries no power and gives way to a piston.
   // blocks that do something with redstone in the game, or give a signal, and stand still here
   const STILL = /^(tnt|big_dripleaf|(chain_|repeating_)?command_block|test_block)(\[|$)/;
@@ -128,10 +109,9 @@ function tester(CORE, FACTS, SERVERS) {
 
   // ---------- running ----------
   async function begin() {
-    const got = await read(true);
+    const got = await read();
     stopWatch();
-    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false; thrown = false; stirred = -99; usedAt = new Map(); hasty = false;
-    if (!got) { lit = hears = false; base = new Map(); base.items = new Map(); await clear(); return say("Pick an object, or some blocks with the Select tool, then press Start over."); }
+    sim = null; moving = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); held = new Set(); ticks = 0; spot = null; tooFar = false; slow = false; thrown = false; stirred = -99; usedAt = new Map(); hasty = false; run = null;
     base = got;
     const blocks = [];
     let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
@@ -154,7 +134,7 @@ function tester(CORE, FACTS, SERVERS) {
     sim.settle();
     absorb(sim.changed());
     await clear();
-    if (!base.size) return say("There's nothing to run yet. Build a circuit, then press Start over.");
+    if (!base.size) return say("There's nothing to run yet. Build a circuit or open one.");
     next = performance.now();
     await flush(); await tell(true);
     wind();
@@ -182,6 +162,13 @@ function tester(CORE, FACTS, SERVERS) {
     const now = sim.tick(1)[0];
     absorb(now.changed); drop(now.falling); if (now.items.length) thrown = true;
     ticks++;
+    // (a circuit that starts by itself, a clock or a daylight detector, is timed too)
+    if (now.changed.length || now.falling.length || sim.passed === sim.time) {
+      if (!run || !run.on) run = { on: true, from: ticks - 1, last: ticks, hand: false, was: run };
+      run.last = ticks;
+    }
+    // at rest: nothing is on its way, or nothing has come of it for ten seconds. What ran by itself leaves the last click's time on the panel
+    if (run && run.on && (!sim.busy() || ticks - run.last > 200)) { run.on = false; if (!run.hand) run = run.was; }
     notRun();
     if (sim.copied.size !== copies) copied();
   }
@@ -316,7 +303,7 @@ function tester(CORE, FACTS, SERVERS) {
   function looksOff(e) {
     if (e.code === "stopped") return;
     playing = false; stopWatch(); buttons();
-    broken = e.code === "taken" ? "Another plugin is showing blocks in the view. Stop it, then press Start over." : e.code === "too-big" ? "That's more changing blocks than can be shown at once." : "It can't be shown: " + e.message;
+    broken = e.code === "taken" ? "Another plugin is showing blocks in the view. Stop it, then press Reset." : e.code === "too-big" ? "That's more changing blocks than can be shown at once." : "It can't be shown: " + e.message;
     tell(true);
   }
 
@@ -330,7 +317,9 @@ function tester(CORE, FACTS, SERVERS) {
     if (isUsed(s.name)) { act("use", x, y, z); spot = null; }
     else if (s.name === "observer") { const d = DIRS[s.p.facing], n = [x + d[0], y + d[1], z + d[2]]; act("poke", x, y, z); spot = at; }
     else spot = at;
-    absorb(sim.changed());
+    const did = sim.changed();
+    absorb(did);
+    if (isUsed(s.name) && did.length || s.name === "observer") run = { on: true, from: ticks, last: ticks, hand: true, was: null };
     if (isUsed(s.name)) spot = at;
     await flush(); await tell(true);
   }
@@ -375,11 +364,14 @@ function tester(CORE, FACTS, SERVERS) {
   function say(text) { broken = text; return tell(true); }
   function status() {
     if (broken) return broken;
-    if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
+    if (tooFar) return "Something flew too far from the build. Press Reset to bring it back.";
     // Redstone counts in ticks, so a server that lags only takes longer over the same ticks
-    const real = values.speed === "rate" ? rate : tps, at = real !== 20 ? ` On a server at ${real} ticks a second that's ${(ticks / real).toFixed(1)} seconds.` : "";
-    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.${at}` + (lit && sim ? ` It's ${clock(sim.day)}.` : "")
-      + (hasty ? " You used that again while pistons were still moving. That can jam a build in the game too. Start over puts it back." : "");
+    const real = values.speed === "rate" ? rate : tps, n = run ? (run.on ? ticks : run.last) - run.from : 0;
+    const secs = per => { const v = +(n / per).toFixed(2); return v + (v === 1 ? " second" : " seconds"); }, took = `${secs(20)}, ${n} ${n === 1 ? "tick" : "ticks"}.`;
+    const at = n && real !== 20 ? ` On a server at ${real} ticks a second that's ${secs(real)}.` : "";
+    const t = (!run ? playing ? "Ready." : "" : run.on ? (playing ? "Running for " : "Paused after ") + took : n ? "Finished after " + took : "Finished at once, in the same tick.") + at + (lit && sim ? ` It's ${clock(sim.day)}.` : "")
+      + (hasty ? " You used that again while pistons were still moving. That can jam a build in the game too. Reset puts it back." : "");
+    if (!playing) return (t + (run && run.on ? "" : " Paused.")).trim() + " Next step moves it on by one tick, a twentieth of a second.";
     if (values.speed === "sprint" && playing) return t + " Sprinting.";
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
   }
@@ -388,7 +380,7 @@ function tester(CORE, FACTS, SERVERS) {
     if (!sim || broken) return "";
     const n = sim.lying().reduce((sum, e) => sum + e[4], 0);
     if (n) thrown = true; else if (!thrown) return "";
-    return (n ? n === 1 ? "1 item lies on the ground." : n + " items lie on the ground." : "Nothing lies on the ground now.") + " Items aren't drawn. They're thrown a little differently after every Start over, as in the game.";
+    return (n ? n === 1 ? "1 item lies on the ground." : n + " items lie on the ground." : "Nothing lies on the ground now.") + " Items aren't drawn. They're thrown a little differently after every Reset, as in the game.";
   }
   // the panel's words, a few times a second at most, and only when they say something new
   let told = 0, telling = false, again = false;
@@ -424,7 +416,8 @@ function tester(CORE, FACTS, SERVERS) {
     marks0 = id;
     await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }, { color: "#ff3b3b", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
   }
-  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, { id: "one", label: "One tick" }, { id: "over", label: "Start over" }, { id: "check", label: "Will it work on a server?" }];
+  // (a step at a time only while it's paused: pressed while it runs it would pause it, which nobody expects)
+  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, ...(playing ? [] : [{ id: "one", label: "Next step" }]), { id: "over", label: "Reset" }];
   const buttons = () => blockbrush.panel.update({ buttons: three() }).catch(() => {});
 
   // ---------- will it work on a server? ----------
@@ -499,7 +492,8 @@ function tester(CORE, FACTS, SERVERS) {
   // The player changed the build: the same places change in the circuit, as if the block was put there by hand
   async function follow() {
     if (!sim) return;
-    const got = await read(false), change = [];
+    const got = await read(), change = [];
+    if (!base.size && got.size) return over();   // (the first blocks of a build that was empty)
     for (const [k, s] of got) if (base.get(k) !== s) change.push([k, s]);
     for (const k of base.keys()) if (!got.has(k)) change.push([k, "air"]);
     // what was put into a container or taken out by hand
@@ -523,13 +517,12 @@ function tester(CORE, FACTS, SERVERS) {
   blockbrush.on("build.changed", () => then(follow));
   blockbrush.on("panel.changed", e => then(async () => {
     values = e.values;
-    if (e.id === "what") return over();
     if (e.id === "rules") return blockbrush.panel.update({ fields: switchFields() });
     if (e.id === "server" || SWITCHES[e.id]) {
       // Custom begins with the switches as they stand; a switch moved by hand makes any server Custom, and moved back it's that server again
       if (e.id === "server") { srvKey = values.server; if (srvKey === "custom") values.rules = true; else switchTo(from = srvKey); }
       else srvKey = values.server = isAs(from) ? from : "custom";
-      await blockbrush.panel.update({ fields: [{ id: "server", value: srvKey }, { id: "rules", value: !!values.rules }, ...switchFields(), { id: "srvsays", text: srvSays() }] });
+      await blockbrush.panel.update({ fields: [{ id: "server", value: srvKey }, { id: "rules", value: !!values.rules }, ...switchFields(), { id: "srvsays", text: srvSays(), hidden: !srvSays() }] });
       // other rules from the start: the circuit is read again and runs on from tick 0
       playing = true; await over(); return buttons();
     }
@@ -555,15 +548,18 @@ function tester(CORE, FACTS, SERVERS) {
   }));
   then(async () => {
     values = (await blockbrush.panel.show({
-      title: "Redstone tester",
+      title: "Redstone",
       fields: [
-        { id: "how", kind: "note", text: "Click a lever, button, door, pressure plate, target or note block to use it, a string to walk through it, or an observer to set it off. Any other block tells you its signal." },
-        { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
+        { id: "how", kind: "note", text: "Click a lever, button, door or pressure plate to use it. Any other block shows you its signal." },
+        { id: "status", kind: "note", text: "Reading the build." },
+        { id: "lying", kind: "note", text: "Nothing lies on the ground.", hidden: true },
+        { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
         { id: "rate", kind: "number", label: "Ticks a second", min: 1, max: 1000, value: 20, hidden: true },
         { id: "server", kind: "choice", label: "Server", value: "vanilla", options: SERVER_CHOICES.map(([value, label]) => ({ value, label })) },
-        { id: "srvsays", kind: "note", text: srvSays() },
-        { id: "rules", kind: "toggle", label: "Show its settings", value: false },
+        { id: "srvsays", kind: "note", text: "", hidden: true },
+        { id: "rules", kind: "toggle", fold: true, label: "Server settings", value: false },
+        { id: "tps", kind: "slider", label: "Server TPS", min: 1, max: 20, step: 1, value: 20, hidden: true },
         { id: "transfer", kind: "number", label: "Hopper transfer, ticks", min: 1, max: 1000, value: 8, hidden: true },
         { id: "every", kind: "number", label: "Hopper check, ticks", min: 1, max: 1000, value: 1, hidden: true },
         { id: "amount", kind: "number", label: "Hopper amount, items", min: 1, max: 64, value: 1, hidden: true },
@@ -571,11 +567,8 @@ function tester(CORE, FACTS, SERVERS) {
         { id: "dupe", kind: "toggle", label: "Pistons can duplicate", value: true, hidden: true },
         { id: "dust", kind: "choice", label: "Redstone dust", value: "VANILLA", options: DUST_CHOICES.map(([value, label]) => ({ value, label })), hidden: true },
         { id: "order", kind: "choice", label: "Order round the dust", value: ORDER_CHOICES[0][0], options: ORDER_CHOICES.map(([value, label]) => ({ value, label })), hidden: true },
-        { id: "tps", kind: "slider", label: "Server TPS", min: 1, max: 20, step: 1, value: 20 },
+        { id: "check", kind: "button", label: "Will it work on a server?", hidden: true },
         { id: "checked", kind: "note", text: "", hidden: true },
-        { id: "status", kind: "note", text: "Reading the build." },
-        { id: "lying", kind: "note", text: "Nothing lies on the ground.", hidden: true },
-        { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
         { id: "time", kind: "slider", label: "Time of day in hours", min: 0, max: 23.9, step: 0.1, value: 12, live: true, hidden: true },
         { id: "weather", kind: "choice", label: "Weather", value: "clear", options: [{ value: "clear", label: "Clear" }, { value: "rain", label: "Rain" }, { value: "thunder", label: "Thunder" }], hidden: true },
         { id: "sky", kind: "note", text: "A daylight detector looks at the sky once a second. Click one to invert it.", hidden: true },

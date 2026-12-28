@@ -16,7 +16,7 @@ const given = (k, items) => {
     : { at, items: items.filter(i => i[1] !== "shut").map(([slot, id, n]) => [slot, "minecraft:" + bare(id).split(/[#(]/)[0], n, id.includes("(") ? 99 : +(id.split("#")[1] || 0)]), ...(items.some(i => i[1] === "shut") ? { shut: items.filter(i => i[1] === "shut").map(i => i[0]) } : null) };
 };
 function stand(build, held, [time, weather]) {
-  const on = {}, look = new Map(), P = { values: { what: "all", speed: "1", time: (time / 1000 + 6) % 24, weather }, look, build, problems: [], fields: {}, sent: 0, fire: async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); } };
+  const on = {}, look = new Map(), P = { values: { speed: "1", time: (time / 1000 + 6) % 24, weather }, look, build, problems: [], fields: {}, sent: 0, fire: async (e, d) => { for (const f of on[e] || []) f(d); await quiet(); } };
   const read = () => { const palette = [], xyz = [], ids = []; for (const [k, s] of build) { let i = palette.indexOf(s); if (i < 0) i = palette.push(s) - 1; xyz.push(...k.split(",").map(Number)); ids.push(i); } return { count: ids.length, blocks: { palette, xyz: Int32Array.from(xyz), ids: Uint16Array.from(ids) }, contents: [...held].filter(([k]) => build.has(k)).map(([k, i]) => given(k, i)(build.get(k))) }; };
   const take = f => { for (const g of f || []) P.fields[g.id] = { ...P.fields[g.id], ...g }; };
   P.api = {

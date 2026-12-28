@@ -121,7 +121,7 @@ class World {
   }
   clear() {
     this.m = new Map(); this.seen = new Map(); this.dirty = new Set();
-    this.time = 0; this.beat = 0; this.orders = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
+    this.time = 0; this.passed = -1e9; this.beat = 0; this.orders = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
     this.toggles = []; this.out = new Map();
     this.stack = []; this.added = []; this.count = 0;
     this.wireOn = true;
@@ -242,6 +242,13 @@ class World {
     const out = [];
     for (let i = 0; i < n; i++) { this.step(); out.push({ waiting: this.waiting.length, changed: this.changed(), falling: this.flying(), items: this.lying(), noise: this.told ? this.noise() : [] }); }
     return out;
+  }
+  // is anything still on its way: a tick booked, a block moving or in the air, water flowing, a hopper that passed something on just now
+  // (`passed`: the tick one last did). Not the game's: for the tester, which says when a circuit has come to rest
+  busy() {
+    const v = this.srv || {}, moves = e => !e.over && !e.f.dead && e.f.mover;
+    return this.waiting.length + this.events.length + this.flows.length > 0 || this.time - this.passed <= (v.hopperTransfer || 8) + (v.hopperCheck || 1)
+      || this.tickers.some(moves) || this.pending.some(moves) || this.bodies.some(e => e.s && !e.dead);
   }
   // the blocks in the air right now, [x, y, z, state, speed x, y, z, number]: x and z of its middle, y of its underside; the number stays its own
   flying() { return this.bodies.filter(e => e.s && !e.dead).map(e => [e.x, e.y, e.z, e.s.key, e.vx, e.vy, e.vz, e.id]); }
@@ -677,7 +684,7 @@ function hopperTick(w, f, s) {
     if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
     if (!f.items.every(t => !empty(t) && t.n === stackOf(F, t.id))) moved = hopperPull(w, f) || moved;
   }
-  if (moved) { f.cooldown = f.transfer; f.c.changed(); }
+  if (moved) { w.passed = w.time; f.cooldown = f.transfer; f.c.changed(); }
   // a server (a locked one too) may have it look again only every so many ticks when nothing moved
   else if (w.srv && w.srv.hopperCheck > 1) f.cooldown = w.srv.hopperCheck;
 }
@@ -757,7 +764,7 @@ const hopper = {
     let moved = false;
     if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
     if (!f.items.every(t => !empty(t) && t.n === stackOf(w.T.F, t.id))) moved = takesIn(w, f, e) || moved;
-    if (moved) { f.cooldown = f.transfer; f.c.changed(); }
+    if (moved) { w.passed = w.time; f.cooldown = f.transfer; f.c.changed(); }
   },
   slots: 5, turn: hopperTick, entity: w => ({ hopper: true, cooldown: -1, ticked: -1, transfer: w.srv ? w.srv.hopperTransfer : 8 }),
   placed(w, s, x, y, z, old) { if (old.name !== s.name) hopperLock(w, s, x, y, z); },

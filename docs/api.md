@@ -906,7 +906,8 @@ text up to 40 characters. `hidden: true` leaves it out of the panel; it keeps it
 |---|---|---|
 | `number` | `min`, `max`, `step` (default 1) | a number, kept within min…max and on the step |
 | `slider` | `min`, `max`, `step` (default 1), `live` (`true`: `panel.changed` comes while it's dragged too, not only when let go) | the same |
-| `toggle` | | `true` / `false` |
+| `toggle` | `fold` (`true`: an arrow that opens and closes instead of a tick box, for fields you show and hide under it) | `true` / `false` |
+| `button` | | none: a button among the fields. It sends `panel.pressed` like the ones at the foot. |
 | `choice` | `options`: 2–100 `{ value, label, group }`, value a string up to 40; `group` (optional) puts neighbouring options with the same one under that heading | one of the values |
 | `text` | `maxLength` (up to 200, default 40), `placeholder` | a string |
 | `block` | `only`: `"any"` (default), `"full"`, `"stairs"`, `"slab"` | a block name, chosen with Blockbrush's block picker. With `optional: true` a tick box beside it switches it off: then the value is `""`, and ticked again it's the block it was. `off: true` starts it switched off, `value` being the block it gets once ticked |
