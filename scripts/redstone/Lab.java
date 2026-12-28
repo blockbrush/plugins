@@ -108,6 +108,7 @@ public class Lab {
     Object g = field(r, "gaussianSource"); g.getClass().getMethod("reset").invoke(g);
   }
 
+  static net.minecraft.world.entity.Entity somebody;
   public static void main(String[] args) throws Exception {
     // answers go to a channel of their own when lab.js gives one: Paper writes its log on standard output whatever is done
     out = new PrintStream(System.getenv("LAB_ANSWERS") != null ? new FileOutputStream(System.getenv("LAB_ANSWERS")) : new FileOutputStream(FileDescriptor.out), false, "UTF-8");
@@ -139,6 +140,7 @@ public class Lab {
     if (paper) { Object range = field(field(level.getClass().getMethod("paperConfig").invoke(level), "entities"), "activationRange");
       for (String k : new String[] { "animals", "monsters", "raiders", "misc", "water", "villagers", "flyingMonsters" }) field(range, k, 0); }
     server.submit(() -> { server.tickRateManager().setFrozen(true); try { rule(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0); } catch (Exception e) { throw new RuntimeException(e); } }).join();
+    somebody = new net.minecraft.world.entity.decoration.ArmorStand(level, 0, 0, 0); ids();   // (made once, as making one takes from the dice Paper's entities share)
     out.println("ready " + net.minecraft.SharedConstants.getCurrentVersion().name()); out.flush();
     BufferedReader in = new BufferedReader(new InputStreamReader(orders, "UTF-8"));
     List<String> batch = new ArrayList<>();
@@ -613,7 +615,7 @@ public class Lab {
     else if (b instanceof net.minecraft.world.level.block.TripWireBlock) {
       if (s.getValue(BlockStateProperties.POWERED) || level.getBlockTicks().hasScheduledTick(p, b)) return;
       Method m = b.getClass().getDeclaredMethod("checkPressed", net.minecraft.world.level.Level.class, BlockPos.class, java.util.List.class);
-      m.setAccessible(true); var who = new net.minecraft.world.entity.decoration.ArmorStand(level, 0, 0, 0); ids(); m.invoke(b, level, p, java.util.List.of(who));
+      m.setAccessible(true); m.invoke(b, level, p, java.util.List.of(somebody));
     }
     else if (b instanceof LecternBlock) {
       var l = (LecternBlockEntity) level.getBlockEntity(p); boolean has = s.getValue(LecternBlock.HAS_BOOK);

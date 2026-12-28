@@ -31,8 +31,8 @@ const count = +(process.argv.find(a => /^\d+$/.test(a)) || 300), kinds = process
     ok(`shrink: seed ${seed}'s ${big.blocks.length} blocks and ${big.steps.length} steps cut to a torch and a lamp`, small.blocks.length === 2 && small.steps.length === 0 && await torchLamp(small), JSON.stringify(small));
     ok("shrink moved nothing", small.blocks.every(b => big.blocks.some(c => c.slice(0, 3).join() === b.slice(0, 3).join())));
     // shrink against a lab that lights lamps a tick late
-    const late = { load: (...a) => lab.load(...a), use: (...a) => lab.use(...a), put: (...a) => lab.put(...a), all: () => lab.all(),
-      tick: async k => { const T = await lab.tick(k); for (let i = T.length - 1; i >= 0; i--) { const lit = T[i].changed.filter(c => /redstone_lamp.*lit=true/.test(c[3])); if (!lit.length) continue; T[i].changed = T[i].changed.filter(c => !lit.includes(c)); if (T[i + 1]) T[i + 1].changed.push(...lit); } return T; } };
+    const late = Object.assign(Object.create(lab), {
+      tick: async k => { const T = await lab.tick(k); for (let i = T.length - 1; i >= 0; i--) { const lit = T[i].changed.filter(c => /redstone_lamp.*lit=true/.test(c[3])); if (!lit.length) continue; T[i].changed = T[i].changed.filter(c => !lit.includes(c)); if (T[i + 1]) T[i + 1].changed.push(...lit); } return T; } });
     const fails = async s => (await compare(late, lab, s)) !== null;
     seed = 1; while (!(await fails(circuit(seed, { kinds })))) seed++;
     const c = circuit(seed, { kinds }); t0 = Date.now();

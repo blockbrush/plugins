@@ -20,7 +20,9 @@ function nbt(b) {
   const t = b.readUInt8(o++); str();
   return of[t]();
 }
-const bare = s => String(s).replace(/^minecraft:/, "");
+// (blocks and items the game has renamed since go by their name now)
+const OLD = { grass: "short_grass", grass_path: "dirt_path", chain: "iron_chain" };
+const bare = s => { const n = String(s).replace(/^minecraft:/, ""), k = n.split("[")[0]; return Object.hasOwn(OLD, k) ? OLD[k] + n.slice(k.length) : n; };
 // (an item with a name, enchantments or the like: "stick#2", the same number for equal ones)
 const kinds = [], more = i => { const c = i.components || i.tag, t = c && Object.keys(c).length ? JSON.stringify(c, (k, v) => typeof v === "bigint" ? String(v) : v) : ""; if (!t) return ""; let n = kinds.indexOf(t); if (n < 0) n = kinds.push(t) - 1; return "#" + (n + 1); };
 const stackIn = i => [Number(i.Slot || 0), bare(i.id) + more(i), Number(i.count ?? i.Count ?? 1)];

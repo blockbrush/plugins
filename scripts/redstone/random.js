@@ -77,6 +77,7 @@ const KINDS = [
   { name: "oak_leaves", w: 1, rails: true, state: r => r.pick(["oak_leaves", "spruce_leaves[distance=3]", "oak_log"]) },
   { name: "scaffolding", w: 1, rails: true, state: r => r.pick(["scaffolding[distance=0]", "scaffolding[distance=1]"]) },
   { name: "sand", w: 14, falls: true, state: r => r.pick(["sand", "sand", "red_sand", "gravel", "red_concrete_powder", "dragon_egg", "scaffolding[distance=7]"]) },
+  { name: "path", w: 4, falls: true, state: r => r.pick(["dirt_path", "farmland"]) },
   { name: "plate", w: 3, falls: true, state: r => r.pick(["oak_pressure_plate", "stone_pressure_plate", "light_weighted_pressure_plate", "heavy_weighted_pressure_plate"]) },
   { name: "landing", w: 4, falls: true, state: r => r.pick(["cobweb", "powder_snow", "soul_sand", "snow[layers=1]", "snow[layers=3]", "short_grass", "oak_slab[waterlogged=true]", "oak_leaves[persistent=true,waterlogged=true]", "red_carpet", "ice", "mud"]) },
   { name: "water", w: 7, flows: true, state: r => r.p(0.7) ? "water" : "lava" },

@@ -1208,10 +1208,10 @@ class World {
   // ----- what sculk sensors hear -----
   // Something that can be heard, at a block (s: the state it's about, when the game says) or at a point of its own; by: the body
   // that made it, when it was one. A wool or carpet item makes no sound a sensor hears.
-  sound(what, x, y, z, s) { if (this.told || this.ears.length) this.soundAt(what, x + 0.5, y + 0.5, z + 0.5, s); }
+  sound(what, x, y, z, s, by) { if (this.told || this.ears.length) this.soundAt(what, x + 0.5, y + 0.5, z + 0.5, s, by); }
   soundAt(what, x, y, z, s, by) {
     if (this.told) this.told.push([what, x, y, z, s ? s.key : "-"]);
-    if (!this.ears.length || by && by.item && muffled({ name: bare(by.item) })) return;
+    if (!this.ears.length || hushed(by)) return;
     this.ears = this.ears.filter(f => !f.dead);
     for (const f of this.ears) hearSound(this, f, what, x, y, z, s);
   }
@@ -3209,6 +3209,7 @@ function moverEnd(w, f) {
   if (w.get(x, y, z).name !== "moving_piston") return;
   const to = f.source ? w.AIR : w.fitAll(f.moved, x, y, z);
   w.set(x, y, z, to, TELLS | SHOWS);
+  if (to.v.waterlogged) w.flow(x, y, z, false);   // (it kept its water, which only a block carried all the way loses)
   w.tell(x, y, z, to.name);
 }
 function pistonCheck(w, s, x, y, z) {
@@ -3361,6 +3362,8 @@ Object.entries({ 1: "step swim flap", 2: "projectile_land hit_ground splash boun
   14: "entity_place lightning_strike teleport", 15: "entity_die explode" }).forEach(([n, all]) => all.split(" ").forEach(e => { NUMBER[e] = +n; }));
 for (let i = 1; i <= 15; i++) NUMBER["resonate_" + i] = i;
 const isWool = s => /_wool$/.test(s.name), muffled = s => /_wool(_slab|_stairs)?$|_carpet$/.test(s.name) && !/moss_carpet$/.test(s.name);
+// (a sound carries who made it: what a wool or carpet item set off isn't heard either)
+const hushed = by => !!by && !!by.item && muffled({ name: bare(by.item) });
 const earRange = f => f.name === "sculk_sensor" ? 8 : 16;
 function hearSound(w, f, what, x, y, z, s) {
   const sx = Math.floor(x), sy = Math.floor(y), sz = Math.floor(z), far = earRange(f);
@@ -3376,11 +3379,11 @@ function hearSound(w, f, what, x, y, z, s) {
   heardFrom(w, f, n, x, y, z);
 }
 // a sound it will take: the nearest of this tick's, of two as near the higher number; one from an earlier tick waiting stays
-function heardFrom(w, f, n, x, y, z) {
+function heardFrom(w, f, n, x, y, z, by) {
   const sx = Math.floor(x), sy = Math.floor(y), sz = Math.floor(z);
   const dist = Math.fround(Math.sqrt((x - f.x - 0.5) ** 2 + (y - f.y - 0.5) ** 2 + (z - f.z - 0.5) ** 2)), c = f.next;
   if (c && (c.at !== w.time || dist > c.dist || dist === c.dist && n <= c.n)) return;
-  f.next = { n, dist, at: w.time, blocks: Math.fround(Math.sqrt((sx - f.x) ** 2 + (sy - f.y) ** 2 + (sz - f.z) ** 2)) };
+  f.next = { n, dist, by: hushed(by) ? { item: by.item } : null, at: w.time, blocks: Math.fround(Math.sqrt((sx - f.x) ** 2 + (sy - f.y) ** 2 + (sz - f.z) ** 2)) };
 }
 function woolBetween(w, a, b) {
   for (const d of ALL) if (!woolOn(w, [a[0] + DX[d] * 9.999999747378752e-6, a[1] + DY[d] * 9.999999747378752e-6, a[2] + DZ[d] * 9.999999747378752e-6], b)) return false;
@@ -3413,7 +3416,7 @@ function sensorGoes(w, f, v) {
   w.set(x, y, z, w.T.with(w.T.with(s, "sculk_sensor_phase", "active"), "power", power), TELLS | SHOWS);
   w.later(x, y, z, s.name, f.name === "sculk_sensor" ? 30 : 10);
   sensorTold(w, s, x, y, z);
-  for (const d of ALL) { const n = w.get(x + DX[d], y + DY[d], z + DZ[d]); if (n.name === "amethyst_block") w.sound("resonate_" + v.n, x + DX[d], y + DY[d], z + DZ[d], n); }
+  for (const d of ALL) { const n = w.get(x + DX[d], y + DY[d], z + DZ[d]); if (n.name === "amethyst_block") w.sound("resonate_" + v.n, x + DX[d], y + DY[d], z + DZ[d], n, v.by); }
   if (!s.v.waterlogged) w.rand.nextFloat();   // its sound's pitch
 }
 const sensor = {
@@ -3447,7 +3450,7 @@ const sensor = {
   stepOn(w, s, x, y, z, e) {
     const f = w.be.get(K(x, y, z)); if (!f || s.p.sculk_sensor_phase !== "inactive") return;
     if (earRange(f) === 16) { const d = OPP[s.dir], only = w.power(x + DX[d], y + DY[d], z + DZ[d], d); if (only && only !== NUMBER.step) return; }
-    heardFrom(w, f, NUMBER.step, e.x, e.y, e.z);
+    heardFrom(w, f, NUMBER.step, e.x, e.y, e.z, e);
   },
 };
 
@@ -3616,10 +3619,10 @@ const poweredRail = {
 // Nobody walks or shoots here, so `use` stands in for one: somebody stepping on a plate and off again, an arrow in the middle
 // of a target. The lab has no such thing to compare with.
 const plateGives = s => s.v.power === undefined ? (s.v.powered ? 15 : 0) : s.v.power;
-function plateSet(w, s, x, y, z, on) {
+function plateSet(w, s, x, y, z, on, by) {
   w.set(x, y, z, s.v.power === undefined ? w.T.with(s, "powered", !!on) : w.T.with(s, "power", +on), SHOWS);
   w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name);
-  if (!on || !plateGives(s)) w.sound(on ? "block_activate" : "block_deactivate", x, y, z);
+  if (!on || !plateGives(s)) w.sound(on ? "block_activate" : "block_deactivate", x, y, z, undefined, by);
 }
 // what lies on it: a wooden one takes a fallen block for a step, a weighted one counts them, one of stone only knows the living
 const PLATE_AREA = [0.0625, 0, 0.0625, 0.9375, 0.25, 0.9375];
@@ -3628,9 +3631,9 @@ function plateLoad(w, s, x, y, z) {
   const n = fallenIn(w, PLATE_AREA, x, y, z);
   return !n || s.v.power === undefined ? n && 15 : Math.ceil(Math.min(n, /^heavy/.test(s.name) ? 150 : 15) / (/^heavy/.test(s.name) ? 150 : 15) * 15);
 }
-function plateLook(w, s, x, y, z) {
+function plateLook(w, s, x, y, z, by) {
   const n = plateLoad(w, s, x, y, z);
-  if (n !== plateGives(s)) plateSet(w, s, x, y, z, n);
+  if (n !== plateGives(s)) plateSet(w, s, x, y, z, n, by);
   if (n) w.later(x, y, z, s.name, s.v.power === undefined ? 20 : 10);
 }
 const plate = {
@@ -3638,7 +3641,7 @@ const plate = {
   strong: (w, s, x, y, z, d) => d === U ? plateGives(s) : 0,
   use(w, s, x, y, z) { if (plateGives(s)) return; plateSet(w, s, x, y, z, true); w.later(x, y, z, s.name, s.v.power === undefined ? 20 : 10); },
   tick(w, s, x, y, z) { if (plateGives(s)) plateLook(w, s, x, y, z); },
-  inside(w, s, x, y, z) { if (!plateGives(s)) plateLook(w, s, x, y, z); },
+  inside(w, s, x, y, z, e) { if (!plateGives(s)) plateLook(w, s, x, y, z, e); },
   gone(w, s, x, y, z, moved) { if (!moved && plateGives(s)) { w.tellAround(x, y, z, s.name); w.tellAround(x, y - 1, z, s.name); } },
   shape: (w, s, x, y, z, d, nx, ny, nz, ns) => d === D && !(ns.rigid & bit(U)) && !(ns.center & bit(U)) ? w.AIR : s,
 };
@@ -3919,7 +3922,7 @@ function feels(w, e, moves) {
   if (e.ghost) return;
   const on = below(w, e, Math.fround(0.2)); let dunk = e.item && e.wet > 0;
   if (e.ground) { const s = w.get(...on), v = Math.abs(e.vy); if (s.name === "slime_block" && v < 0.1) { e.vx *= 0.4 + v * 0.2; e.vz *= 0.4 + v * 0.2; } if (s.kind.stepOn) s.kind.stepOn(w, s, ...on, e); }
-  const seen = new Set();
+  const seen = new Set(), snow = []; let out = false; e.heat = [];
   const look = (from, to) => {
     const m = to.map((v, i) => v - from[i]), end = box(e, ...to).map((v, i) => i < 3 ? v + NEAR : v - NEAR), far = Math.hypot(...m) > 0.9999900000002526, a = m[1] ? 1 : m[0] ? 0 : 2;
     const back = m.map(v => -v), all = stretched(end, back), skin = stretched(box(e, ...to).map((v, i) => i < 3 ? v + 1e-7 : v - 1e-7), back), lo = all.slice(0, 3).map(Math.floor), hi = all.slice(3).map(Math.floor), down = m[a] < 0;
@@ -3931,11 +3934,17 @@ function feels(w, e, moves) {
         const into = s.kind.inside && (!s.kind.insideOf || s.kind.insideOf(s, e).some(b => meet(shifted(b, ...c), skin))), wet = e.item && s.fluid && meet([c[0], c[1], c[2], c[0] + 1, c[1] + deepAt(w, fluidOf(s), ...c), c[2] + 1], skin);
         if (!into && !wet) continue;
         seen.add(k);
+        if (into && s.name === "powder_snow") snow.push(c.slice());
         if (into) s.kind.inside(w, s, ...c, e, far || meet(end, shifted(FULL[0], ...c)));
         if (wet && !fluidOf(s).lava) dunk = true;
-        if (wet && !e.dead) if (fluidOf(s).lava) burns(w, e, 300, 4, true); else e.fire = 0;
+        if (wet && !e.dead) if (fluidOf(s).lava) burns(w, e, 300, 4, true); else out = true;
       }
     }
+    // whatever the order it's in them: set alight first, then powder snow it melts, then put out
+    if (e.heat.length) for (const h of e.heat.splice(0).sort((a, b) => a[0] - b[0])) burnt(w, e, ...h);
+    if (!e.dead && e.fire > 0) for (const c of snow) { w.breakAt(...c, DEPTH, false); out = true; }
+    if (out) e.fire = 0;
+    snow.length = 0; out = false;
   };
   for (const [from, to, by] of moves) {
     let at = from; const m = to.map((v, i) => v - from[i]);
@@ -4022,7 +4031,9 @@ function hurt(w, e, by) {
   if (held) for (const h of held[1].split("+")) { const [, id, n] = h.split("."); newItem(w, id, +n, e.x, e.y, e.z); }
 }
 // (in lava it hisses when that ends it, and every 10th tick, its pitch by the item's own dice: on Paper all items share those)
-function burns(w, e, ticks, by, hiss) { if (!e.item || w.T.F.is("fireproof", bare(e.item))) return; e.fire = Math.max(e.fire, ticks); hurt(w, e, by); if (hiss && (e.dead || e.time % 10 === 0)) e.rand.nextFloat(); }
+// (fire and lava hurt only once it has touched all it's in, fire before lava)
+function burns(w, e, ticks, by, hiss) { e.heat.push([ticks, by, hiss]); }
+function burnt(w, e, ticks, by, hiss) { if (e.dead || !e.item || w.T.F.is("fireproof", bare(e.item))) return; e.fire = Math.max(e.fire, ticks); hurt(w, e, by); if (hiss && (e.dead || e.time % 10 === 0)) e.rand.nextFloat(); }
 const unit = v => { const l = Math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2); return l < Math.fround(1e-5) ? [0, 0, 0] : v.map(c => c / l); };
 const NINTH = n => Math.fround(n / 9), deepAt = (w, f, x, y, z) => sameFluid(fluidIn(w.get(x, y + 1, z)), f.lava) ? 1 : NINTH(f.amount);
 // which way a fluid runs at a place, one long
@@ -4089,10 +4100,9 @@ function itemTick(w, e) {
     e.vx *= k; e.vy *= DRAG; e.vz *= k;
     if (e.ground && e.vy < 0) e.vy *= -0.5;
   } else if (e.last) feels(w, e, e.last);
-  if (e.dead) return;
   const still = Math.floor(e.ox) === Math.floor(e.x) && Math.floor(e.oy) === Math.floor(e.y) && Math.floor(e.oz) === Math.floor(e.z);
-  if (e.time % (still ? 40 : 2) === 0) mixes(w, e);
-  if (e.dead) return;
+  if (e.time % (still ? 40 : 2) === 0 && !e.dead) mixes(w, e);
+  // (one gone this tick, into another stack or a hopper, still splashes)
   e.age++;
   wades(w, e);
   if (e.age >= 6000) e.dead = true;
@@ -4170,6 +4180,16 @@ const falls = {
   shape(w, s, x, y, z) { if (isPowder(s) && powderSets(w, x, y, z)) return concreteOf(w, s); w.later(x, y, z, s.name, waits(s)); return s; },
   tick(w, s, x, y, z) { if (isFree(w, x, y - 1, z)) letFall(w, s, x, y, z); },
 };
+// a path or farmland with something solid put over it is dirt a tick later; a block a piston is moving covers a path only
+const covered = (w, s, x, y, z) => { const a = w.get(x, y + 1, z); return a.firm && !/_fence_gate$/.test(a.name) && !(a.moving && s.name === "farmland"); };
+const tilled = {
+  shape(w, s, x, y, z, d) { if (d === U && covered(w, s, x, y, z)) w.later(x, y, z, s.name, 1); return s; },
+  tick(w, s, x, y, z) {
+    if (s.name === "farmland" && !covered(w, s, x, y, z)) return;
+    for (const e of w.bodies) if (!e.dead && meet(box(e), [x, y + 0.9375, z, x + 1, y + 1, z + 1])) e.y = y + 1;
+    const to = w.T.of("dirt"); w.set(x, y, z, to, TELLS | SHOWS); w.sound("block_change", x, y, z, to);
+  },
+};
 // what lies or grows on something and goes with it: carpets need any block, snow a full top, plants earth, torches a middle to stand on
 const EARTH = /^((coarse_|rooted_)?dirt|mud|muddy_mangrove_roots|(pale_)?moss_block|grass_block|podzol|mycelium|farmland)$/;
 const lies = holds => ({ shape(w, s, x, y, z) { return holds(w.get(x, y - 1, z)) ? s : w.AIR; } });
@@ -4222,7 +4242,6 @@ const snowdrift = {
   inside(w, s, x, y, z, e) {
     e.stuck = [Math.fround(0.9), 1.5, Math.fround(0.9)]; e.drop = 0;
     if ((e.vx || e.vz) && w.rand.nextInt(2)) { w.rand.nextFloat(); w.rand.nextFloat(); } // the flakes it stirs up
-    if (e.fire > 0) { w.breakAt(x, y, z, DEPTH, false); e.fire = 0; }
   },
 };
 // ----- water and lava -----
@@ -4434,7 +4453,7 @@ const geyser = {
 const KINDS = {
   fire: flames(1), soul_fire: flames(2), cactus,
   snow: snowLayer, torch: standing, soul_torch: standing, copper_torch: standing, moss_carpet: carpet, cobweb, honey_block: honey, powder_snow: snowdrift, bubble_column: bubbles, water: fluidKind, lava: fluidKind, potent_sulfur: geyser,
-  ladder, campfire, soul_campfire: campfire, grass_block: snowy, podzol: snowy, mycelium: snowy, mushroom_stem: mushroom, red_mushroom_block: mushroom, brown_mushroom_block: mushroom,
+  ladder, campfire, soul_campfire: campfire, dirt_path: tilled, farmland: tilled, grass_block: snowy, podzol: snowy, mycelium: snowy, mushroom_stem: mushroom, red_mushroom_block: mushroom, brown_mushroom_block: mushroom,
   target, daylight_detector: daylight, sculk_sensor: sensor, calibrated_sculk_sensor: sensor, scaffolding, tripwire: strand, tripwire_hook: hook,
   rail, detector_rail: railKind(), powered_rail: poweredRail, activator_rail: poweredRail,
   ...READS, lava_cauldron: lavaPot,

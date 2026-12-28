@@ -597,6 +597,32 @@ add("reported: a line of hoppers with one under it (Paper #14392)", [...floor(4)
 add("reported: a line of hoppers with one under it, that one last", [...floor(4), ...ENDS, FED, UPPER, UNDER], [T(180)]);
 add("reported: a hopper feeding a crafter two things (Paper #12847)", [...floor(4), [0, Y + 1, 0, "hopper[facing=down]", [[0, "iron_ingot", 20], [1, "stick", 5]]], [0, Y, 0, "crafter[orientation=north_up]"], ...reader(1)], [T(260)]);
 
+// found by running builds people share: paths and farmland under something solid turn to dirt; a stack that joins another as it lands in water still splashes
+for (const n of ["dirt_path", "farmland"]) {
+  const on = [...floor(3), [1, Y, 0, n]], OVER = [1, Y + 1, 0];
+  for (const b of ["stone", "glass", "oak_slab", "oak_fence_gate", "redstone_wire", "oak_trapdoor"]) add(`${n} with ${b} put over it`, on, [{ put: [...OVER, b] }, T(5), { put: [...OVER, "air"] }, T(5)], "put");
+  add(`${n} with something over it from the start`, [...on, [...OVER, "stone"]], [T(5), { put: [2, Y, 0, "stone"] }, T(5), { put: [...OVER, "glass"] }, T(5)]);
+  add(`${n} with a block gone over it the same tick`, on, [{ put: [...OVER, "stone"] }, { put: [...OVER, "air"] }, T(5)], "put");
+  for (const p of ["piston", "sticky_piston"]) add(`${n} under what a ${p} moves`, [...floor(5), [1, Y, 0, n], [2, Y, 0, n], [0, Y + 1, 0, p + "[facing=east]"], [1, Y + 1, 0, "stone"], [0, Y + 2, 0, "lever[face=floor]"]], onOff(0, Y + 2, 0, 12));
+  add(`${n} with things on it, covered`, on, [{ drop: [1.95, Y + 1.2, 0.5, 0, 0, 0, "stick", 1] }, { drop: [1.5, Y + 1.2, 0.5, 0, 0, 0, "bone", 1] }, T(20), { put: [...OVER, "oak_slab[type=top]"] }, T(30)]);
+  add(`${n} turning to dirt near a sculk sensor`, [...floor(6), [1, Y, 0, n], [4, Y, 0, "sculk_sensor"], [5, Y, 0, "redstone_wire"], [0, Y + 1, 0, "observer[facing=down]"], [0, Y, 0, "stone"]], [T(5), { put: [...OVER, "stone"] }, T(60)]);
+}
+for (const [a, t, x, v, h] of [[4.67, 3, 5.11, -0.02, 1.11], [5.12, 3, 5.98, 0.12, 2.23], [5.5, 4, 6.49, 0.07, 1.54], [5.49, 7, 6.16, 0.12, 1.3], [6.16, 5, 6.15, 0.12, 1.58], [4.53, 6, 7.28, -0.04, 1.53]])
+  add(`a stack that joins another as it lands in shallow water at ${x}`, [...floor(9, 3), ...line(0, 8, "glass", 0), ...line(0, 8, "glass", 2), [8, Y, 1, "glass"], [0, Y, 1, "water"], ...[1, 2, 3, 4, 5, 6, 7].map(i => [i, Y, 1, `water[level=${i}]`])],
+    [{ drop: [a, Y + 0.3, 1.5, 0, 0, 0, "stick", 3] }, T(t), { drop: [x, Y + h, 1.5, v, 0, 0, "stick", 1] }, T(20)]);
+
+// found by random builds
+add("a waterlogged block a piston lets go of early runs over", [[0, Y, 0, "observer[facing=west]"], [1, Y, 0, "sticky_piston[facing=up]"], [-1, Y + 1, 0, "piston[facing=down]"], [-1, Y + 1, -1, "lever[face=wall,facing=north]"], [1, Y + 1, 0, "oak_slab[waterlogged=true]"], [2, Y + 1, 0, "stone"]], [{ use: [-1, Y + 1, -1] }, T(40)]);
+for (const f of ["lava", "water"]) for (const [d, n] of [[-1, "before"], [1, "after"]]) add(`an item in powder snow as ${f} comes, the snow ${n} it`, [...floor(3, 3), [1 + d, Y, 1, "powder_snow"], [1, Y, 0, "stone"], [1, Y, 2, "stone"], [1, Y + 2, 1, "stone"]],
+  [{ drop: [1.5 + d * 0.45, Y + 0.3, 1.5, 0, 0, 0, "stick", 7] }, T(20), { put: [1, Y, 1, f + "[level=8]"] }, T(10), { put: [1, Y, 1, f === "lava" ? "water" : "lava"] }, T(20)]);
+add("an item a hopper takes as it meets water", [[0, Y, 0, "hopper"], [0, Y + 2, 1, "water"]], [T(14), { drop: [0.7232, Y + 0.7147, 0.4958, 0, 0.0912, -0.077, "netherite_ingot", 64] }, T(20)], "put");
+for (const i of ["white_carpet", "white_wool", "moss_carpet", "stick"]) {
+  add(`${i} on a plate near a sculk sensor`, [...floor(5), [0, Y, 0, "oak_pressure_plate"], [3, Y, 0, "sculk_sensor"], [4, Y, 0, "redstone_lamp"]], [{ drop: [0.5, Y + 0.3, 0.5, 0, 0, 0, i, 1] }, T(60)]);
+  add(`${i} on a sculk sensor beside amethyst, another near`, [...floor(6), [1, Y, 0, "sculk_sensor"], [2, Y, 0, "amethyst_block"], [4, Y, 0, "sculk_sensor"], [5, Y, 0, "redstone_lamp"]], [{ drop: [1.5, Y + 0.7, 0.5, 0, 0, 0, i, 1] }, T(80)]);
+}
+for (const b of ["tripwire", "oak_pressure_plate", "hopper"]) add(`an item burning up in lava as it touches ${b}`, [[0, Y, 0, "stone"], [0, Y + 1, 0, "lava[level=2]"], [1, Y + 1, 0, "stone"], [-1, Y + 1, 0, "stone"], [0, Y + 1, 1, "stone"], [0, Y + 1, -1, "stone"], ...(b === "tripwire" ? [[0, Y + 2, 0, b]] : [[1, Y + 1, 0, b], [1, Y, 0, "stone"]])],
+  [{ drop: [b === "tripwire" ? 0.5 : 0.9, Y + 1.5, 0.5, 0, 0.196, 0, "string", 1] }, T(10)]);
+
 module.exports = { cases };
 
 // run them all in the lab once: do they load and run?
