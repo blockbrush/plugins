@@ -159,7 +159,7 @@ return {
 |---|---|
 | Build | puts each block in its spot where nothing stands. One that needs something to hold on to, a flower or a torch, is left out where it has nothing |
 | Paint | turns the blocks standing in those spots, on the side you see, into yours. In Paint's Weather and Clone it only says where |
-| Sculpt | uses only the spots: Grow, Shrink, Smooth and Flatten work there. Grab has a ball of its own |
+| Sculpt | uses only the spots: Grow, Shrink, Smooth and Flatten work there. Grow fills empty spots, so give it some above and beside the middle: a flat brush adds nothing. Grab has a ball of its own |
 
 The block name `"held"` is the block or mix picked in the tool, so a brush can be only a shape: `b.set(x, y, z, "held")`. Air is nothing
 of the brush's: it never clears.
