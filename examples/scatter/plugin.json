@@ -1,0 +1,13 @@
+{
+  "id": "scatter",
+  "name": "Scatter",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "A brush that scatters: flowers and grass over the ground with Build, specks of other blocks in a wall or a path with Paint.",
+  "api": 1,
+  "kind": "brush",
+  "tools": ["build", "paint"],
+  "tags": ["terrain", "decoration"],
+  "icon": ["M5 6l.01 0", "M12 4l.01 0", "M18 8l.01 0", "M8 12l.01 0", "M14 13l.01 0", "M5 18l.01 0", "M11 19l.01 0", "M19 17l.01 0"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/scatter"
+}

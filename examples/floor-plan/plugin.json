@@ -1,0 +1,12 @@
+{
+  "id": "floor-plan",
+  "name": "Floor plan",
+  "version": "1.0.0",
+  "author": "Kuues",
+  "description": "Draw a house as text, # for walls, D for a doorway, o for a window, and it stands beside your build. Change its height and blocks while you look at it.",
+  "api": 1,
+  "permissions": ["add-object", "read-objects"],
+  "tags": ["building"],
+  "icon": ["M4 4h16v16h-16z", "M4 12h7", "M11 4v4", "M11 12v2", "M11 18v2", "M15 12h5"],
+  "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/floor-plan"
+}
