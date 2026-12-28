@@ -19,10 +19,12 @@ const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
 
 async function open() {
   if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
-  const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java"), cls = path.join(DIR, "lab-classes");
+  const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java");
+  // compiled once for each Lab.java there is: several checkouts share the server, each with its own
+  const cls = path.join(DIR, "lab-classes", require("crypto").createHash("sha256").update(fs.readFileSync(src)).digest("hex").slice(0, 12));
   const agent = path.join(DIR, "lab-agent.jar");   // (says no more than that Lab.class is to look at the server's classes as they load)
   if (!fs.existsSync(agent)) { fs.writeFileSync(DIR + "/lab-agent.txt", "Premain-Class: Lab\n"); execFileSync(JAVA + "jar", ["--create", "--file", agent, "--manifest", DIR + "/lab-agent.txt"]); }
-  if (!fs.existsSync(cls + "/Lab.class") || fs.statSync(cls + "/Lab.class").mtimeMs < fs.statSync(src).mtimeMs) execFileSync(JAVA + "javac", ["-nowarn", "-d", cls, "-cp", cp, src], { stdio: "inherit" });
+  if (!fs.existsSync(cls + "/Lab.class")) execFileSync(JAVA + "javac", ["-nowarn", "-d", cls, "-cp", cp, src], { stdio: "inherit" });
   // A new, empty world every time: what the last run left standing (a clock still running, say) would be in this one's way.
   const world = (/^level-name=(.*)$/m.exec(fs.readFileSync(DIR + "/server.properties", "utf8")) || [])[1];
   if (world !== "lab") throw new Error(`The server's world must be called "lab" (level-name in server.properties), as it's deleted at every start`);
@@ -34,17 +36,23 @@ async function open() {
     const all = (rest + d).split("\n"); rest = all.pop();
     for (const l of all) {
       if (l.startsWith("ready ")) ready(l.slice(6));
+      else if (l.startsWith("g ") && !/^tick/.test(waits[0].s)) { const a = heard(l); noise.push(a); }
       else if (l === "ok") { waits.shift().yes(lines); lines = []; }
       else if (l.startsWith("err ")) { waits.shift().no(new Error(l.slice(4))); lines = []; }
       else lines.push(l);
     }
   });
-  const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no }); p.stdin.write(s + "\n"); });
+  // [event, x, y, z, state or "-", what made it]
+  const heard = l => { const a = l.split(" "); return [a[1], a[2] / 1e4, a[3] / 1e4, a[4] / 1e4, a[5].replace(/^minecraft:/, ""), a[6]]; };
+  let noise = [];
+  const say = s => dead ? Promise.reject(dead) : new Promise((yes, no) => { waits.push({ yes, no, s }); p.stdin.write(s + "\n"); });
   const cell = l => { const a = l.split(" "), c = [+a[1], +a[2], +a[3], a[4].replace(/^minecraft:/, "")]; if (a[5] !== undefined) c.push(a[5].replace(/minecraft:/g, "")); return c; };
   const held = items => items && items.length ? items.map(([slot, id, n]) => `${slot}:${String(id).replace(/^minecraft:/, "")}:${n}`).join(",") : "-";
   const version = await started;
   return {
     version, say,
+    // what a sculk sensor could have heard from uses and puts since this was last asked; a tick has its own in `noise`
+    noise: () => { const n = noise; noise = []; return n; },
     // an emptied space with room round the circuit; mode "raw" leaves it as it is, "wake" has every block look round once;
     // room: more positions [x, y, z] the space must also hold (for blocks put there later)
     async load(blocks, mode = "raw", room = []) {
@@ -70,7 +78,7 @@ async function open() {
     all: async () => (await say("all")).map(cell),
     async tick(n = 1) {
       const out = [];
-      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [], items: [] }); else if (l[0] === "i") { const a = l.split(" "), n = a.slice(3).map(v => v / 1e4); out[out.length - 1].items.push([...n.slice(0, 3), a[1], +a[2], ...n.slice(3)]); } else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
+      for (const l of await say("tick " + n)) if (l[0] === "t") out.push({ waiting: +l.split(" ")[2], changed: [], falling: [], items: [], noise: [] }); else if (l[0] === "g") out[out.length - 1].noise.push(heard(l)); else if (l[0] === "i") { const a = l.split(" "), n = a.slice(3).map(v => v / 1e4); out[out.length - 1].items.push([...n.slice(0, 3), a[1], +a[2], ...n.slice(3)]); } else if (l[0] === "f") { const a = l.split(" "), n = a.slice(2).map(v => v / 1e4); out[out.length - 1].falling.push([...n.slice(0, 3), a[1].replace(/^minecraft:/, ""), ...n.slice(3)]); } else out[out.length - 1].changed.push(cell(l));
       return out;
     },
     // every block of the game with its properties, default and facts per state, as Lab.java's "facts" prints them

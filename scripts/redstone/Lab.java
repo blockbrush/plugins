@@ -27,6 +27,7 @@
 //   drop x y z vx vy vz item n   an item in the air there, moving so fast
 //   Dropped items are left alone: "tick" lists those in the space, "i item n x y z vx vy vz" in ten thousandths, as "f" lists falling blocks.
 //   Experience is taken away after every put, use and tick: the simulator doesn't run it.
+//   "wake", "put", "use", "drop" and every tick also say what a sculk sensor could have heard: "g event x y z state who", the place in ten-thousandths of a block
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
 //   a lectern's "{page:written_book:pages}", which is how it's filled too), a comparator's in its output, "=n";
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
@@ -114,6 +115,7 @@ public class Lab {
     tickServer.setAccessible(true);
     pollTask = MinecraftServer.class.getDeclaredMethod("pollTask");
     pollTask.setAccessible(true);
+    Field ears = ServerLevel.class.getDeclaredField("gameEventDispatcher"); ears.setAccessible(true); ears.set(level, new Ears(level));
     // no random ticks: copper would weather now and then
     server.submit(() -> { server.tickRateManager().setFrozen(true); level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0, server); }).join();
     out.println("ready " + net.minecraft.SharedConstants.getCurrentVersion().name()); out.flush();
@@ -135,6 +137,24 @@ public class Lab {
     server.halt(true);
     System.exit(0);
   }
+
+  // what a sculk sensor could hear, in the order the game sends it out
+  static final List<String> noise = new ArrayList<>();
+  static class Ears extends net.minecraft.world.level.gameevent.GameEventDispatcher {
+    Ears(ServerLevel l) { super(l); }
+    @Override public void post(net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> e, net.minecraft.world.phys.Vec3 at, net.minecraft.world.level.gameevent.GameEvent.Context c) {
+      // nothing here can be hurt
+      if (e.is(net.minecraft.world.level.gameevent.GameEvent.ENTITY_DAMAGE)) return;
+      if (box != null && e.is(net.minecraft.tags.GameEventTags.VIBRATIONS)) {
+        BlockPos p = BlockPos.containing(at);
+        if (p.getX() >= box[0] && p.getX() <= box[3] && p.getY() >= box[1] && p.getY() <= box[4] && p.getZ() >= box[2] && p.getZ() <= box[5])
+          noise.add("g " + e.unwrapKey().get().identifier().getPath() + " " + fine(at.x) + " " + fine(at.y) + " " + fine(at.z) + " " + (c.affectedState() == null ? "-" : BlockStateParser.serialize(c.affectedState()))
+            + " " + (c.sourceEntity() == null ? "-" : c.sourceEntity().getClass().getSimpleName()));
+      }
+      super.post(e, at, c);
+    }
+  }
+  static void heard() { noise.forEach(out::println); noise.clear(); }
 
   // the server object is only held by its own thread
   static MinecraftServer find() throws Exception {
@@ -334,7 +354,7 @@ public class Lab {
         if (!ticking()) throw new IllegalStateException("the chunks never started ticking");
         step(); step();
         empty();
-        steps = orders = 0; lit = false;
+        steps = orders = 0; lit = false; noise.clear();
         var data = (net.minecraft.world.level.storage.ServerLevelData) level.getLevelData();
         data.setGameTime((level.getGameTime() + 19) / 20 * 20);
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
@@ -348,13 +368,14 @@ public class Lab {
       case "sun" -> sun();
       case "seed" -> seed = Long.parseLong(a[1]);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
-      case "put" -> { between(); level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noOrbs(); watch(); }
+      case "put" -> { between(); level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noOrbs(); watch(); heard(); }
       case "drop" -> {
         between(); double[] v = new double[6]; for (int i = 0; i < 6; i++) v[i] = Double.parseDouble(a[i + 1]);
         level.addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(level, v[0], v[1], v[2], stack(a[7], Integer.parseInt(a[8])), v[3], v[4], v[5]));
+        heard();
       }
-      case "wake" -> { between(); cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); }); }
-      case "use" -> { between(); use(at(a, 1), a.length > 4 ? a[4] : null); noOrbs(); watch(); }
+      case "wake" -> { between(); cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); }); heard(); }
+      case "use" -> { between(); use(at(a, 1), a.length > 4 ? a[4] : null); noOrbs(); watch(); heard(); }
       case "all" -> {
         cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
         seenFrames = frames();
@@ -370,6 +391,7 @@ public class Lab {
           steps++;
           noOrbs(); watch();
           out.println("t " + t + " " + level.getBlockTicks().count());
+          heard();
           cells((p, i) -> {
             BlockState s = level.getBlockState(p); String m = s.isAir() ? null : more(p);
             if (s != seen[i] || !Objects.equals(m, seenMore[i])) { seen[i] = s; seenMore[i] = m; say(p, s, m); }
@@ -459,18 +481,23 @@ public class Lab {
     seenFrames = new HashMap<>();
   }
 
+  // a sound the game makes in the part of a click that needs its player
+  static void hear(String what, BlockPos p, BlockState s) throws Exception {
+    level.gameEvent((net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent>) net.minecraft.world.level.gameevent.GameEvent.class.getField(what).get(null), p, new net.minecraft.world.level.gameevent.GameEvent.Context(null, s));
+  }
   // what the game does on a right-click, less the player
   static void use(BlockPos p, String how) throws Exception {
     if (how != null && how.matches("(down|up|north|south|west|east)(:.*)?")) {
       String[] a = how.split(":"); ItemFrame f = frame(p, a[0]); boolean has = !f.getItem().isEmpty();
-      if (has) f.setRotation(f.getRotation() + 1); else if (a.length > 1) f.setItem(stack(a[1], 1));
+      if (has) f.setRotation(f.getRotation() + 1); else if (a.length > 1) f.setItem(stack(a[1], 1)); else return;
+      f.gameEvent(net.minecraft.world.level.gameevent.GameEvent.BLOCK_CHANGE);
       return;
     }
     BlockState s = level.getBlockState(p);
     Block b = s.getBlock();
     if (b instanceof DaylightDetectorBlock) {
       light();
-      BlockState t = s.cycle(DaylightDetectorBlock.INVERTED); level.setBlock(p, t, 2);
+      BlockState t = s.cycle(DaylightDetectorBlock.INVERTED); level.setBlock(p, t, 2); hear("BLOCK_CHANGE", p, t);
       Method m = DaylightDetectorBlock.class.getDeclaredMethod("updateSignalStrength", BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class); m.setAccessible(true); m.invoke(null, t, level, p);
       return;
     }
@@ -493,7 +520,7 @@ public class Lab {
       }
     }
     // a player turns an opening gate to face away from them; this one is used from the side it faces, so it keeps its facing
-    else if (b instanceof FenceGateBlock) level.setBlock(p, s.cycle(BlockStateProperties.OPEN), 10);
+    else if (b instanceof FenceGateBlock) { level.setBlock(p, s.cycle(BlockStateProperties.OPEN), 10); hear(s.getValue(BlockStateProperties.OPEN) ? "BLOCK_CLOSE" : "BLOCK_OPEN", p, null); }
     else if (b instanceof NoteBlock) {
       s = s.cycle(BlockStateProperties.NOTE);
       level.setBlock(p, s, 3);
@@ -503,7 +530,7 @@ public class Lab {
     else if (b instanceof TargetBlock) {   // an arrow in its middle
       if (level.getBlockTicks().hasScheduledTick(p, b)) return;
       Method m = TargetBlock.class.getDeclaredMethod("setOutputPower", net.minecraft.world.level.LevelAccessor.class, BlockState.class, int.class, BlockPos.class, int.class);
-      m.setAccessible(true); m.invoke(null, level, s, 15, p, 20);
+      m.setAccessible(true); m.invoke(null, level, s, 15, p, 20); hear("PROJECTILE_LAND", p, level.getBlockState(p));
     }
     // somebody passes through: an entity that isn't in the world, so the string finds nobody when it looks again
     else if (b instanceof net.minecraft.world.level.block.TripWireBlock) {
@@ -529,13 +556,13 @@ public class Lab {
     }
     else if (b instanceof ShelfBlock k) {
       String[] a = how.split(":"); int i = Integer.parseInt(a[0]); var it = a.length > 1 ? stack(a[1], 1) : net.minecraft.world.item.ItemStack.EMPTY;
-      if (!s.getValue(ShelfBlock.POWERED)) { var c = (ShelfBlockEntity) level.getBlockEntity(p); c.swapItemNoUpdate(i, it); c.setChanged(); }
+      if (!s.getValue(ShelfBlock.POWERED)) { var c = (ShelfBlockEntity) level.getBlockEntity(p); c.swapItemNoUpdate(i, it); c.setChanged(net.minecraft.world.level.gameevent.GameEvent.ITEM_INTERACT_FINISH); }
       else {   // the whole row with a hotbar that has only the item, in its last place
         var row = k.getAllBlocksConnectedTo(level, p);
         for (int n = 0; n < row.size(); n++) {
           var c = (ShelfBlockEntity) level.getBlockEntity(row.get(n));
           for (int j = 0; j < 3; j++) c.swapItemNoUpdate(j, n == row.size() - 1 && j == 2 ? it : net.minecraft.world.item.ItemStack.EMPTY);
-          c.setChanged();
+          c.setChanged(net.minecraft.world.level.gameevent.GameEvent.ENTITY_INTERACT);
         }
       }
     }
@@ -543,7 +570,7 @@ public class Lab {
       var c = (DecoratedPotBlockEntity) level.getBlockEntity(p); if (how == null) return;
       var it = stack(how, 1); var in = c.getTheItem();
       if (in.isEmpty()) c.setTheItem(it); else if (net.minecraft.world.item.ItemStack.isSameItemSameComponents(in, it) && in.getCount() < in.getMaxStackSize()) in.grow(1); else return;
-      c.setChanged();
+      c.setChanged(); hear("BLOCK_CHANGE", p, null);
     }
     else if (b instanceof CrafterBlock) { var c = (CrafterBlockEntity) level.getBlockEntity(p); int i = Integer.parseInt(how); c.setSlotState(i, c.isSlotDisabled(i)); }
     else throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));

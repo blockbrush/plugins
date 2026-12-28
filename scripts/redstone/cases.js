@@ -503,6 +503,27 @@ sunny("under a piston's block", [...floor(5), [1, Y, 0, DD], ...room(3, [[0, Y +
   crafts("a dispenser", ["cobblestone", "cobblestone", "cobblestone", "cobblestone", "bow", "cobblestone", "cobblestone", "redstone", "cobblestone"], ["chest"], 2);
   for (const n of [1, 2, 3, 4]) crafts("rockets of " + n, ["paper", ...Array(n).fill("gunpowder")], ["chest"]);
 }
+// sculk sensors: how long a sound takes and how strong it comes out, wool, two sounds at once, calibrated ones, resting, amethyst
+const SS = "sculk_sensor", CS = "calibrated_sculk_sensor", PULL = "lever[face=floor]", ears = (n, ear = SS) => [...floor(n + 3), [0, Y, 0, PULL], [n, Y, 0, ear], [n + 1, Y, 0, "redstone_wire"], [n + 2, Y, 0, "redstone_lamp"]];
+for (const n of [1, 2, 5, 8, 9]) add(`sculk sensor ${n} from a lever`, ears(n), onOff(0, Y, 0, 60), "wake");
+for (const n of [3, 8, 13, 16, 17]) add(`calibrated sculk sensor ${n} from a lever`, ears(n, CS + "[facing=west]"), onOff(0, Y, 0, 40), "wake");
+add("a sculk sensor hears nothing while it's on or resting", ears(3), [{ use: [0, Y, 0] }, T(20), { use: [0, Y, 0] }, T(18), { use: [0, Y, 0] }, T(6), { use: [0, Y, 0] }, T(60)], "wake");
+for (const s of ["white_wool", "white_wool_slab", "white_wool_slab[type=double]", "white_wool_stairs", "white_carpet", "glass", "stone"]) add(`${s} between a lever and a sculk sensor`, [...ears(4), [2, Y, 0, s]], onOff(0, Y, 0, 60), "wake");
+add("wool beside the line to a sculk sensor", [...ears(4), ...floor(5, 1, 0, 1), [2, Y, 1, "white_wool"], [2, Y + 1, 0, "white_wool"]], onOff(0, Y, 0, 60), "wake");
+for (const [x, y, z] of [[3, 0, 3], [3, 3, 3], [2, 1, 4], [4, 2, 1]]) for (const at of [[1, 0, 1], [1, 1, 1], [2, 1, 2], [2, 0, 1]]) add(`wool at ${at} on a slant to ${[x, y, z]}`, [...floor(6, 6), [0, Y, 0, PULL], [x, Y + y - 1, z, "stone"], [x, Y + y, z, SS], [at[0], Y + at[1], at[2], "white_wool"]], [{ use: [0, Y, 0] }, T(20)], "wake");
+for (const s of ["white_wool", "white_wool_slab", "white_wool_stairs", "stone", "sand"]) add(`a piston and ${s} by a sculk sensor`, [...floor(8), [0, Y, 0, PULL], [1, Y, 0, "piston[facing=east]"], [2, Y, 0, s], [6, Y, 0, SS]], [{ use: [0, Y, 0] }, T(60), { put: [3, Y, 0, "white_carpet"] }, T(3), { use: [0, Y, 0] }, T(50)], "wake");
+add("two sounds in one tick, the nearer heard", [...floor(10), [0, Y, 0, PULL], [4, Y, 0, SS], [6, Y, 0, "note_block"], [5, Y, 0, "comparator[facing=west]"]], [{ use: [0, Y, 0] }, { use: [6, Y, 0] }, T(60), { use: [6, Y, 0] }, { use: [0, Y, 0] }, T(60)], "wake");
+add("two sounds as near, the higher heard", [...floor(10, 2), [0, Y, 0, PULL], [3, Y, 0, SS], [6, Y, 0, "composter[level=8]"], [3, Y, 1, "comparator[facing=north]"]], [{ use: [0, Y, 0] }, { use: [6, Y, 0] }, T(60), { use: [6, Y, 0] }, { use: [0, Y, 0] }, T(60)], "wake");
+for (const power of [15, 12, 10, 9, 6]) add(`calibrated sculk sensor with ${power} at its back`, [...floor(20, 5), [0, Y, 0, PULL], [4, Y, 0, CS + "[facing=south]"], [4, Y, 1, "redstone_wire"], [3, Y, 0, "comparator[facing=east]"], ...Array.from({ length: 16 - power }, (_, i) => [4 + i, Y, -1, "redstone_wire"]), [4 + 16 - power, Y, -1, "redstone_block"], ...floor(20, 1, 0, -1)], [T(2), ...onOff(0, Y, 0, 40), { put: [2, Y, 2, "stone"] }, { put: [2, Y, 2, "air"] }, T(30)], "wake");
+add("amethyst sounds on to the next sculk sensor", [...floor(16), [0, Y, 0, PULL], [4, Y, 0, SS], [5, Y, 0, "amethyst_block"], [11, Y, 0, SS], [12, Y, 0, "comparator[facing=west]"], [13, Y, 0, "redstone_wire"]], onOff(0, Y, 0, 70), "wake");
+add("a sculk sensor powers the block under it", [...floor(8), [0, Y, 0, PULL], [3, Y, 0, "stone"], [3, Y + 1, 0, SS], [4, Y, 0, "redstone_wire"], [2, Y, 0, "redstone_wall_torch[facing=west]"]], onOff(0, Y, 0, 60), "wake");
+add("a sculk sensor taken while it's on", [...ears(3), [3, Y - 1, 0, "glass"]], [{ use: [0, Y, 0] }, T(8), { put: [3, Y, 0, "air"] }, T(8), { put: [3, Y, 0, SS] }, T(8), { use: [0, Y, 0] }, T(50)], "wake");
+add("a piston pushes a sculk sensor", [...floor(8), [0, Y, 0, PULL], [1, Y, 0, "piston[facing=east]"], [2, Y, 0, SS], [5, Y, 0, SS]], onOff(0, Y, 0, 60), "wake");
+for (const p of ["active", "cooldown"]) add(`a sculk sensor given ${p}`, ears(3, `${SS}[sculk_sensor_phase=${p},power=${p === "active" ? 9 : 0}]`), onOff(0, Y, 0, 60), "wake");
+add("doors, trapdoors, gates and plates by a sculk sensor", [...floor(8, 2), [0, Y, 0, "oak_door[half=lower]"], [0, Y + 1, 0, "oak_door[half=upper]"], [1, Y, 0, "oak_trapdoor"], [2, Y, 0, "oak_fence_gate"], [5, Y, 0, SS], [6, Y, 0, "comparator[facing=west]"]], [0, 1, 2].flatMap(x => onOff(x, Y, 0, 60)), "wake");
+add("sand comes down by a sculk sensor", [...floor(6), [0, Y + 6, 0, "sand"], [3, Y, 0, SS], [4, Y, 0, "comparator[facing=west]"]], [T(70)], "wake");
+for (const s of ["water", "lava", "oak_slab[waterlogged=true]", "stone"]) add(`a dispenser with bottles at ${s}`, [...floor(3), [0, Y, 0, "dispenser[facing=east]", [[2, "glass_bottle", 5]]], [1, Y, 0, s], [0, Y + 1, 0, PULL]], [...onOff(0, Y + 1, 0, 8), ...onOff(0, Y + 1, 0, 8)], "wake");
+add("a water bottle filled, then made into mud", [...floor(3), [0, Y, 0, "dispenser[facing=east]", [[2, "glass_bottle", 1]]], [1, Y, 0, "water"], [0, Y + 1, 0, PULL]], [...onOff(0, Y + 1, 0, 8), { put: [1, Y, 0, "dirt"] }, ...onOff(0, Y + 1, 0, 8)], "wake");
 
 module.exports = { cases };
 
