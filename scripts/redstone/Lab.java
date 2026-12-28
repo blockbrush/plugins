@@ -17,12 +17,25 @@
 //                           nothing hears of it. It's listed as if it were a block, "gone" after it when it has fallen
 //   fill x y z items        what a container holds, set as it is (nothing hears of it): "slot:item:count,..." or "-" for nothing;
 //                           "stick#2" is a stick named 2, "3:shut:1" a crafter's shut slot
-//   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them)
-//   Dropped items and experience are taken away after every put, use and tick: the simulator doesn't run them, and a hopper would take them in.
+//   sky time weather [slow] the time of day and "clear", "rain" or "thunder"; slow lets the weather come over five seconds, as in the game. After a
+//                           box the game's own time is a multiple of 20, as daylight detectors look every 20 ticks of it
+//   sun                     for every time of day "u <the sun's angle> <how much darker the sky is when clear> <in rain> <in thunder>"
+//   seed n                  the level's random numbers start again from n before every tick: n, then n + 1... (droppers pick a slot by them), and
+//                           from n + 500000 more for each before a wake, put, use or drop. What an entity throws its own dice with starts from a number that goes by
+//                           the tick and its number too: in the game it's the clock, so "own" stands in for the method that reads it. Entities are
+//                           numbered afresh in every tick, as one lying still only moves every fourth tick, counted by its number
+//   drop x y z vx vy vz item n   an item in the air there, moving so fast
+//   Dropped items are left alone: "tick" lists those in the space, "i item n x y z vx vy vz" in ten thousandths, as "f" lists falling blocks.
+//   Experience is taken away after every put, use and tick: the simulator doesn't run it.
+//   "wake", "put", "use", "drop" and every tick also say what a sculk sensor could have heard: "g event x y z state who", the place in ten-thousandths of a block
 //   A container's line ends in what it holds, "{slot:item:count,...}" ("{}" when empty; a jukebox's with "*" after it while it plays,
 //   a lectern's "{page:written_book:pages}", which is how it's filled too), a comparator's in its output, "=n";
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
+//   paper key value         on a Paper server, one of its settings: hopper-transfer, hopper-check, hopper-amount (ticks, items),
+//                           hanging-check (ticks between an item frame's looks at what holds it), cooldown-when-full, piston-duplication, headless-pistons (true or false), redstone (VANILLA, EIGENCRAFT,
+//                           ALTERNATE_CURRENT), update-order (Alternate Current's: HORIZONTAL_FIRST_OUTWARD...). Read with "paper"
+//   turbo                   on Paper, what Eigencraft's dust holds of a walk: "turbo cache=n layer=n q=n,n,n" (all 0 between walks; "turbo -" elsewhere)
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
 //                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops push shape" per state;
 //                           then "i name n" for every item, n how many one slot holds, and "x is name what" for the kinds of items and blocks
@@ -48,6 +61,7 @@ import net.minecraft.world.phys.AABB;
 public class Lab {
   static final int RAW = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SKIP_ALL_SIDEEFFECTS;
   static PrintStream out;
+  static boolean paper;   // the server is Paper
   static MinecraftServer server;
   static ServerLevel level;
   static Method tickServer, pollTask;
@@ -56,23 +70,77 @@ public class Lab {
   static String[] seenMore;
   static Map<String, String> seenFrames = new HashMap<>();
   static long seed = Long.MIN_VALUE, steps;
+  static boolean lit;       // a sky was set: light is worked out by the end of every tick, not whenever the light's own thread gets to it
   static boolean escaped;   // a piston pushed something out of the space: the next emptying has to look further
 
+  // An entity's own random numbers start from the clock. As the server starts, this class goes in as its own agent and has the method
+  // that reads the clock ask here instead, which goes by the tick and by how many were made in it before
+  static boolean fixed;
+  static long made = 1;
+  public static long own() { return fixed && seed != Long.MIN_VALUE ? beat * 2654435761L + 7919L * (counter.get() - first) : (made += 0x9E3779B97F4A7C15L) ^ System.nanoTime(); }
+  public static void premain(String args, java.lang.instrument.Instrumentation in) {
+    in.addTransformer(new java.lang.instrument.ClassFileTransformer() {
+      public byte[] transform(ClassLoader l, String name, Class<?> c, java.security.ProtectionDomain d, byte[] was) {
+        if (!"net/minecraft/world/level/levelgen/RandomSupport".equals(name)) return null;
+        var f = java.lang.classfile.ClassFile.of(); var lab = java.lang.constant.ClassDesc.of("Lab");
+        return f.transformClass(f.parse(was), java.lang.classfile.ClassTransform.transformingMethods(m -> m.methodName().equalsString("generateUniqueSeed"), (b, e) -> {
+          if (e instanceof java.lang.classfile.CodeModel) b.withCode(k -> k.invokestatic(lab, "own", java.lang.constant.MethodTypeDesc.ofDescriptor("()J")).lreturn()); else b.with(e);
+        }));
+      }
+    });
+  }
+  static java.util.concurrent.atomic.AtomicInteger counter;
+  static int first;
+  static long beat, orders;
+  // the entities made from here on are numbered from one more than a multiple of four
+  static void ids() throws Exception {
+    if (counter == null) { Field f = ServerLevel.class.getDeclaredField("ENTITY_COUNTER"); f.setAccessible(true); counter = (java.util.concurrent.atomic.AtomicInteger) f.get(null); }
+    counter.set(first = (counter.get() + 4) / 4 * 4);
+  }
+  // before something done between two ticks
+  static void between() throws Exception { beat = seed + steps + 500000 * ++orders; if (seed != Long.MIN_VALUE) { level.getRandom().setSeed(beat); share(); } ids(); fixed = true; }
+  // Paper's entities all throw one set of dice, which won't take a new seed once it has one: its state is set here instead
+  static void share() throws Exception {
+    if (!paper) return;
+    Object r = net.minecraft.world.entity.Entity.class.getField("SHARED_RANDOM").get(null);
+    field(r, "value", ((beat * 2654435761L + 104729L) ^ 0x5DEECE66DL) & ((1L << 48) - 1));
+    r.getClass().getSuperclass().getMethod("setSeed", long.class);   // (it's there)
+    Object g = field(r, "gaussianSource"); g.getClass().getMethod("reset").invoke(g);
+  }
+
+  static net.minecraft.world.entity.Entity somebody;
   public static void main(String[] args) throws Exception {
-    out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, "UTF-8");
+    // answers go to a channel of their own when lab.js gives one: Paper writes its log on standard output whatever is done
+    out = new PrintStream(System.getenv("LAB_ANSWERS") != null ? new FileOutputStream(System.getenv("LAB_ANSWERS")) : new FileOutputStream(FileDescriptor.out), false, "UTF-8");
     System.setOut(System.err);
     InputStream orders = System.in;
     System.setIn(new ByteArrayInputStream(new byte[0])); // or the server's console takes them
-    net.minecraft.server.Main.main(new String[] { "nogui" });
+    // Paper starts through its own Main, which reads its settings and then starts the game's
+    Class<?> bukkit = null; try { bukkit = Class.forName("org.bukkit.craftbukkit.Main"); } catch (ClassNotFoundException e) {}
+    paper = bukkit != null;
+    if (paper) bukkit.getMethod("main", String[].class).invoke(null, (Object) new String[] { "nogui" });
+    else net.minecraft.server.Main.class.getMethod("main", String[].class).invoke(null, (Object) new String[] { "nogui" });
     server = find();
     while (!server.isReady()) Thread.sleep(20);
     level = server.overworld();
+    // What flew off to where nothing is loaded isn't written down, or it would come back in a later circuit and take its items' names
+    if (!paper) field(level.getEntityManager(), "permanentStorage", new net.minecraft.world.level.entity.EntityPersistentStorage<net.minecraft.world.entity.Entity>() {
+      public java.util.concurrent.CompletableFuture<net.minecraft.world.level.entity.ChunkEntities<net.minecraft.world.entity.Entity>> loadEntities(net.minecraft.world.level.ChunkPos p) {
+        return java.util.concurrent.CompletableFuture.completedFuture(new net.minecraft.world.level.entity.ChunkEntities<>(p, List.of())); }
+      public void storeEntities(net.minecraft.world.level.entity.ChunkEntities<net.minecraft.world.entity.Entity> c) {}
+      public void flush(boolean now) {}
+    });
     tickServer = MinecraftServer.class.getDeclaredMethod("tickServer", BooleanSupplier.class);
     tickServer.setAccessible(true);
     pollTask = MinecraftServer.class.getDeclaredMethod("pollTask");
     pollTask.setAccessible(true);
+    Field ears = ServerLevel.class.getDeclaredField("gameEventDispatcher"); ears.setAccessible(true); ears.set(level, new Ears(level));
     // no random ticks: copper would weather now and then
-    server.submit(() -> { server.tickRateManager().setFrozen(true); level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0, server); }).join();
+    // Paper leaves entities far from every player all but still, and there are no players here: nothing is left still
+    if (paper) { Object range = field(field(level.getClass().getMethod("paperConfig").invoke(level), "entities"), "activationRange");
+      for (String k : new String[] { "animals", "monsters", "raiders", "misc", "water", "villagers", "flyingMonsters" }) field(range, k, 0); }
+    server.submit(() -> { server.tickRateManager().setFrozen(true); try { rule(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0); } catch (Exception e) { throw new RuntimeException(e); } }).join();
+    somebody = new net.minecraft.world.entity.decoration.ArmorStand(level, 0, 0, 0); ids();   // (made once, as making one takes from the dice Paper's entities share)
     out.println("ready " + net.minecraft.SharedConstants.getCurrentVersion().name()); out.flush();
     BufferedReader in = new BufferedReader(new InputStreamReader(orders, "UTF-8"));
     List<String> batch = new ArrayList<>();
@@ -84,7 +152,7 @@ public class Lab {
       server.submit(() -> {
         for (String l : now) {
           try { run(l.split(" ")); out.println("ok"); }
-          catch (Throwable e) { out.println("err " + String.valueOf(e).replace('\n', ' ')); }
+          catch (Throwable e) { Throwable c = e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e; StackTraceElement[] w = c.getStackTrace(); out.println("err " + String.valueOf(c).replace('\n', ' ') + (w.length > 0 ? " at " + w[0] + (w.length > 1 ? " < " + w[1] : "") + (w.length > 2 ? " < " + w[2] : "") : "")); }
         }
       }).join();
       out.flush();
@@ -92,6 +160,24 @@ public class Lab {
     server.halt(true);
     System.exit(0);
   }
+
+  // what a sculk sensor could hear, in the order the game sends it out
+  static final List<String> noise = new ArrayList<>();
+  static class Ears extends net.minecraft.world.level.gameevent.GameEventDispatcher {
+    Ears(ServerLevel l) { super(l); }
+    @Override public void post(net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> e, net.minecraft.world.phys.Vec3 at, net.minecraft.world.level.gameevent.GameEvent.Context c) {
+      // nothing here can be hurt
+      if (e.is(net.minecraft.world.level.gameevent.GameEvent.ENTITY_DAMAGE)) return;
+      if (box != null && e.is(net.minecraft.tags.GameEventTags.VIBRATIONS)) {
+        BlockPos p = BlockPos.containing(at);
+        if (p.getX() >= box[0] && p.getX() <= box[3] && p.getY() >= box[1] && p.getY() <= box[4] && p.getZ() >= box[2] && p.getZ() <= box[5])
+          noise.add("g " + e.unwrapKey().get().identifier().getPath() + " " + fine(at.x) + " " + fine(at.y) + " " + fine(at.z) + " " + (c.affectedState() == null ? "-" : BlockStateParser.serialize(c.affectedState()))
+            + " " + (c.sourceEntity() == null ? "-" : c.sourceEntity().getClass().getSimpleName()));
+      }
+      super.post(e, at, c);
+    }
+  }
+  static void heard() { noise.forEach(out::println); noise.clear(); }
 
   // the server object is only held by its own thread
   static MinecraftServer find() throws Exception {
@@ -137,7 +223,7 @@ public class Lab {
       var it = box.getItem(i);
       if (it.isEmpty()) continue;
       if (b.length() > 1) b.append(',');
-      b.append(i).append(':').append(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(name(it)).append(':').append(it.getCount());
+      b.append(i).append(':').append(word(it)).append(':').append(it.getCount());
     }
     b.append('}');
     if (be instanceof CrafterBlockEntity c) { StringBuilder shut = new StringBuilder(); for (int i = 0; i < 9; i++) if (c.isSlotDisabled(i)) shut.append(i); if (shut.length() > 0) b.append("shut").append(shut); }
@@ -145,9 +231,43 @@ public class Lab {
     if (be instanceof JukeboxBlockEntity j && j.getSongPlayer().isPlaying()) b.append('*');
     return b.toString();
   }
-  static String name(net.minecraft.world.item.ItemStack it) { var n = it.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME); return n == null ? "" : "#" + n.getString(); }
-  static Object field(Object o, String name) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(o); }
-  static void field(Object o, String name, Object v) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); f.set(o, v); }
+  // (a rocket that flies longer than usual says so)
+  static String name(net.minecraft.world.item.ItemStack it) {
+    var f = it.get(net.minecraft.core.component.DataComponents.FIREWORKS); if (f != null && f.flightDuration() > 1) return "#flies" + f.flightDuration();
+    var n = it.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME); return n == null ? "" : "#" + n.getString(); }
+  // an item in one word: "stone", "stick#2" by its name, a shulker box with something in it "shulker_box(0.stone.3+4.dirt.1)"
+  static String word(net.minecraft.world.item.ItemStack it) {
+    StringBuilder b = new StringBuilder(BuiltInRegistries.ITEM.getKey(it.getItem()).getPath()).append(name(it));
+    var in = it.get(net.minecraft.core.component.DataComponents.CONTAINER);
+    if (in == null) return b.toString();
+    var list = net.minecraft.core.NonNullList.withSize(27, net.minecraft.world.item.ItemStack.EMPTY); in.copyInto(list);
+    char c = '(';
+    for (int i = 0; i < 27; i++) if (!list.get(i).isEmpty()) { b.append(c).append(i).append('.').append(word(list.get(i))).append('.').append(list.get(i).getCount()); c = '+'; }
+    return c == '(' ? b.toString() : b.append(')').toString();
+  }
+  // a game rule; the game tells the server of it, Paper the level (each world has its own rules there)
+  static void rule(Object key, Object value) throws Exception {
+    Object rules = level.getGameRules();
+    for (Method m : rules.getClass().getMethods()) if (m.getName().equals("set") && m.getParameterCount() == 3) { m.invoke(rules, key, value, m.getParameterTypes()[2].isInstance(level) ? level : server); return; }
+    throw new IllegalStateException("no way to set a game rule");
+  }
+  static Object field(Object o, String name) throws Exception { Field f = declared(o.getClass(), name); f.setAccessible(true); return f.get(o); }
+  static Field declared(Class<?> c, String name) throws NoSuchFieldException { for (; c != null; c = c.getSuperclass()) try { return c.getDeclaredField(name); } catch (NoSuchFieldException e) {} throw new NoSuchFieldException(name); }
+  static void field(Object o, String name, Object v) throws Exception { Field f = declared(o.getClass(), name); f.setAccessible(true); f.set(o, v); }
+  // Paper's Eigencraft dust keeps its walk in an object on the wire block: what it holds now (empty between walks)
+  static String turbo() throws Exception {
+    if (!paper) return "-";
+    Object t = field(Blocks.REDSTONE_WIRE, "turbo"); if (t == null) return "-";
+    return "cache=" + ((Map<?, ?>) field(t, "nodeCache")).size() + " layer=" + field(t, "currentWalkLayer") + " q=" + ((List<?>) field(t, "updateQueue0")).size() + "," + ((List<?>) field(t, "updateQueue1")).size() + "," + ((List<?>) field(t, "updateQueue2")).size();
+  }
+  // An exception inside a walk (Paper throws one for some wire put down, a null neighbour in calculateCurrentChanges) leaves the walk's
+  // nodes and layer behind, and from then on every dust change on the server only queues itself behind a walk that never ends: dust
+  // stops working until the server restarts. A circuit after such a one starts with an empty walk, as on a fresh server.
+  static void turboClean() throws Exception {
+    Object t = field(Blocks.REDSTONE_WIRE, "turbo"); if (t == null) return;
+    ((Map<?, ?>) field(t, "nodeCache")).clear(); field(t, "currentWalkLayer", 0);
+    for (String q : new String[] { "updateQueue0", "updateQueue1", "updateQueue2" }) ((List<?>) field(t, q)).clear();
+  }
   static int pages(LecternBlockEntity l) throws Exception { return (Integer) field(l, "pageCount"); }
   static net.minecraft.world.item.ItemStack book(String id, int pages) {
     var it = stack(id, 1);
@@ -173,6 +293,23 @@ public class Lab {
     }
     return m;
   }
+  // the blocks in the air, where they are and how fast they go, in ten thousandths
+  static long fine(double v) { return Math.round(v * 1e4); }
+  static void falling() {
+    BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
+    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.FallingBlockEntity.class, AABB.of(b), e -> true)) {
+      var v = e.getDeltaMovement();
+      out.println("f " + BlockStateParser.serialize(e.getBlockState()) + " " + fine(e.getX()) + " " + fine(e.getY()) + " " + fine(e.getZ()) + " " + fine(v.x) + " " + fine(v.y) + " " + fine(v.z));
+    }
+  }
+  // the items lying or flying about, the same way
+  static void items() {
+    BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
+    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b), e -> true)) {
+      var v = e.getDeltaMovement();
+      out.println("i " + word(e.getItem()) + " " + e.getItem().getCount() + " " + fine(e.getX()) + " " + fine(e.getY()) + " " + fine(e.getZ()) + " " + fine(v.x) + " " + fine(v.y) + " " + fine(v.z));
+    }
+  }
   static ItemFrame frame(BlockPos p, String facing) {
     ItemFrame got = null;
     for (ItemFrame f : frames(new BoundingBox(p))) if (f.getPos().equals(p) && f.getDirection().getName().equals(facing)) got = f;
@@ -180,11 +317,17 @@ public class Lab {
     return got;
   }
   static net.minecraft.world.item.ItemStack stack(String id, int n) {
-    // "stick#2": a stick named 2
-    String[] a = id.split("#");
+    // "stick#2": a stick named 2; "shulker_box(0.stone.3+4.dirt.1)": with things in it, as word() writes them
+    int in = id.indexOf('('); String held = in < 0 ? null : id.substring(in + 1, id.length() - 1);
+    String[] a = (in < 0 ? id : id.substring(0, in)).split("#");
     var item = BuiltInRegistries.ITEM.get(net.minecraft.resources.Identifier.withDefaultNamespace(a[0]));
     if (item.isEmpty()) throw new IllegalArgumentException("unknown item " + id);
     var it = new net.minecraft.world.item.ItemStack(item.get().value(), n);
+    if (held != null) {
+      var list = net.minecraft.core.NonNullList.withSize(27, net.minecraft.world.item.ItemStack.EMPTY);
+      for (String h : held.split("\\+")) { String[] b = h.split("\\."); list.set(Integer.parseInt(b[0]), stack(b[1], Integer.parseInt(b[2]))); }
+      it.set(net.minecraft.core.component.DataComponents.CONTAINER, net.minecraft.world.item.component.ItemContainerContents.fromItems(list));
+    }
     if (a.length > 1) it.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal(a[1]));
     return it;
   }
@@ -195,6 +338,8 @@ public class Lab {
     for (String kv : m.group(2).split(",")) if (kv.startsWith("facing=")) facing = kv.substring(7); else if (kv.startsWith("rotation=")) turn = Integer.parseInt(kv.substring(9));
     var d = net.minecraft.core.Direction.byName(facing);
     if (d == null) throw new IllegalArgumentException("unknown direction " + facing);
+    // Paper starts a frame's count to its next look at what holds it from its number: here every frame is numbered one more than a multiple of 100
+    if (paper) { ids(); counter.set(first = (counter.get() + 100) / 100 * 100); }
     ItemFrame f = m.group(1) == null ? new ItemFrame(level, p, d) : new net.minecraft.world.entity.decoration.GlowItemFrame(level, p, d);
     Method r = ItemFrame.class.getDeclaredMethod("setRotation", int.class, boolean.class); r.setAccessible(true); r.invoke(f, turn, false);
     level.addFreshEntity(f);
@@ -255,19 +400,30 @@ public class Lab {
         if (!ticking()) throw new IllegalStateException("the chunks never started ticking");
         step(); step();
         empty();
-        steps = 0;
+        steps = orders = 0; lit = false; noise.clear();
+        var data = (net.minecraft.world.level.storage.ServerLevelData) level.getLevelData();
+        data.setGameTime((level.getGameTime() + 19) / 20 * 20);
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
-        Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true);
-        ((Map<?, ?>) f.get(null)).clear();
+        if (paper) { field(level, "redstoneUpdateInfos", null); turboClean(); }   // (Paper keeps them with the level)
+        else { Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true); ((Map<?, ?>) f.get(null)).clear(); }
       }
+      case "turbo" -> out.println("turbo " + turbo());
       case "facts" -> facts();
       case "fill" -> fill(at(a, 1), a[4]);
       case "frame" -> hang(at(a, 1), a[4], a[5]);
+      case "sky" -> { lit = true; sky(Long.parseLong(a[1]), a[2], a.length > 3); light(); }
+      case "sun" -> sun();
       case "seed" -> seed = Long.parseLong(a[1]);
+      case "paper" -> paper(a);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
-      case "put" -> { level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noDrops(); watch(); }
-      case "wake" -> cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); });
-      case "use" -> { use(at(a, 1), a.length > 4 ? a[4] : null); noDrops(); watch(); }
+      case "put" -> { between(); level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noOrbs(); watch(); heard(); }
+      case "drop" -> {
+        between(); double[] v = new double[6]; for (int i = 0; i < 6; i++) v[i] = Double.parseDouble(a[i + 1]);
+        level.addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(level, v[0], v[1], v[2], stack(a[7], Integer.parseInt(a[8])), v[3], v[4], v[5]));
+        heard();
+      }
+      case "wake" -> { between(); cells((p, i) -> { BlockState s = level.getBlockState(p); if (!s.isAir()) level.updateNeighborsAt(p, s.getBlock()); }); heard(); }
+      case "use" -> { between(); use(at(a, 1), a.length > 4 ? a[4] : null); noOrbs(); watch(); heard(); }
       case "all" -> {
         cells((p, i) -> { BlockState s = level.getBlockState(p); seen[i] = s; seenMore[i] = s.isAir() ? null : more(p); if (!s.isAir()) say(p, s, seenMore[i]); });
         seenFrames = frames();
@@ -276,11 +432,14 @@ public class Lab {
       case "tick" -> {
         int n = Integer.parseInt(a[1]);
         for (int t = 1; t <= n; t++) {
-          if (seed != Long.MIN_VALUE) level.getRandom().setSeed(seed + steps);
-          steps++;
+          beat = seed + steps;
+          if (seed != Long.MIN_VALUE) { level.getRandom().setSeed(beat); share(); }
+          ids(); fixed = true;
           step();
-          noDrops(); watch();
+          steps++;
+          noOrbs(); watch();
           out.println("t " + t + " " + level.getBlockTicks().count());
+          heard();
           cells((p, i) -> {
             BlockState s = level.getBlockState(p); String m = s.isAir() ? null : more(p);
             if (s != seen[i] || !Objects.equals(m, seenMore[i])) { seen[i] = s; seenMore[i] = m; say(p, s, m); }
@@ -289,10 +448,36 @@ public class Lab {
           now.forEach((k, v) -> { if (!v.equals(seenFrames.get(k))) out.println("c " + k + v); });
           seenFrames.forEach((k, v) -> { if (!now.containsKey(k)) out.println("c " + k + "] gone"); });
           seenFrames = now;
+          falling(); items();
         }
       }
       default -> throw new IllegalArgumentException("unknown order " + a[0]);
     }
+  }
+
+  // Paper's settings are plain fields: set here for this run, read by the game at its next use
+  static void paper(String[] a) throws Exception {
+    Object world = level.getClass().getMethod("paperConfig").invoke(level);
+    Object global = Class.forName("io.papermc.paper.configuration.GlobalConfiguration").getMethod("get").invoke(null);
+    Object rates = field(world, "tickRates"), hopper = field(world, "hopper"), misc = field(world, "misc"), odd = field(global, "unsupportedSettings");
+    if (a.length > 2) {
+      String v = a[2];
+      switch (a[1]) {
+        case "hopper-transfer" -> field(rates, "hopperTransfer", Integer.parseInt(v));
+        case "hopper-check" -> field(rates, "hopperCheck", Integer.parseInt(v));
+        case "hanging-check" -> field(rates, "hangingEntityCheck", Integer.parseInt(v));
+        case "hopper-amount" -> field(hopper, "amount", Integer.parseInt(v));
+        case "cooldown-when-full" -> field(hopper, "cooldownWhenFull", Boolean.parseBoolean(v));
+        case "piston-duplication" -> field(odd, "allowPistonDuplication", Boolean.parseBoolean(v));
+        case "headless-pistons" -> field(odd, "allowHeadlessPistons", Boolean.parseBoolean(v));
+        case "redstone" -> { Field f = misc.getClass().getDeclaredField("redstoneImplementation"); f.setAccessible(true); f.set(misc, Enum.valueOf((Class) f.getType(), v)); }
+        case "update-order" -> { Field f = misc.getClass().getDeclaredField("alternateCurrentUpdateOrder"); f.setAccessible(true); f.set(misc, Enum.valueOf((Class) f.getType(), v)); }
+        default -> throw new IllegalArgumentException("unknown Paper setting " + a[1]);
+      }
+    }
+    out.println("p hopper-transfer " + field(rates, "hopperTransfer") + " hopper-check " + field(rates, "hopperCheck") + " hopper-amount " + field(hopper, "amount") + " hanging-check " + field(rates, "hangingEntityCheck")
+      + " cooldown-when-full " + field(hopper, "cooldownWhenFull") + " piston-duplication " + field(odd, "allowPistonDuplication") + " headless-pistons " + field(odd, "allowHeadlessPistons")
+      + " redstone " + field(misc, "redstoneImplementation") + " update-order " + field(misc, "alternateCurrentUpdateOrder"));
   }
 
   static boolean ticking() {
@@ -301,16 +486,44 @@ public class Lab {
     return true;
   }
 
+  static void clock(long time) { var c = paper ? level.clockManager() : server.clockManager(); c.setTotalTicks(server.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK).getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD), time); }
+  static void sky(long time, String weather, boolean slow) throws Exception {
+    clock(time);
+    rule(net.minecraft.world.level.gamerules.GameRules.ADVANCE_WEATHER, false);
+    var w = level.getWeatherData(); w.setRaining(!weather.equals("clear")); w.setThundering(weather.equals("thunder"));
+    if (!slow) { level.setRainLevel(w.isRaining() ? 1 : 0); level.setThunderLevel(w.isThundering() ? 1 : 0); level.updateSkyBrightness(); }
+  }
+  static void sun() throws Exception {
+    for (int t = 0; t < 24000; t++) {
+      StringBuilder b = new StringBuilder();
+      for (String w : new String[] { "clear", "rain", "thunder" }) { sky(t, w, false); b.append(" ").append(level.getSkyDarken()); }
+      out.println("u " + level.environmentAttributes().getValue(net.minecraft.world.attribute.EnvironmentAttributes.SUN_ANGLE, BlockPos.ZERO) + b);
+    }
+    sky(6000, "clear", false);
+  }
+  static void light() throws Exception {
+    if (!lit) return;
+    if (paper) {   // Paper's own light engine: its changes worked out here and now
+      Object star = level.getLightEngine().getClass().getMethod("starlight$getLightEngine").invoke(level.getLightEngine());
+      Method has = star.getClass().getMethod("hasUpdates"), go = star.getClass().getMethod("propagateChanges");
+      while ((Boolean) has.invoke(star)) go.invoke(star);
+      return;
+    }
+    var engine = (net.minecraft.server.level.ThreadedLevelLightEngine) level.getLightEngine();
+    var done = engine.waitForPendingTasks(box[0] >> 4, box[2] >> 4);
+    while (!done.isDone() || engine.hasLightWork()) { engine.tryScheduleUpdate(); Thread.sleep(0, 20000); }
+  }
+
   static void step() throws Exception {
+    light();
     server.tickRateManager().setFrozenTicksToRun(1);
     long was = level.getGameTime();
     tickServer.invoke(server, (BooleanSupplier) () -> true);
     if (level.getGameTime() != was + 1) throw new IllegalStateException("the game went on " + (level.getGameTime() - was) + " ticks, not 1");
   }
 
-  static void noDrops() {
+  static void noOrbs() {
     BoundingBox b = new BoundingBox(box[0], box[1], box[2], box[3], box[4], box[5]);
-    for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, AABB.of(b).inflate(8), e -> true)) e.discard();
     for (var e : level.getEntitiesOfClass(net.minecraft.world.entity.ExperienceOrb.class, AABB.of(b).inflate(8), e -> true)) e.discard();
   }
 
@@ -335,23 +548,39 @@ public class Lab {
     BlockState air = Blocks.AIR.defaultBlockState();
     cells((p, i) -> level.setBlock(p, air, RAW));
     level.getBlockTicks().clearArea(b);
+    level.getFluidTicks().clearArea(b);
     level.clearBlockEvents(b);
-    for (var e : level.getEntities((net.minecraft.world.entity.Entity) null, AABB.of(b).inflate(8), e -> true)) e.discard();
+    List<net.minecraft.world.entity.Entity> all = new ArrayList<>(); level.getAllEntities().forEach(all::add);
+    for (var e : all) e.discard();
+    beat = -1; ids(); // what the new circuit hangs up gets names no thrown item will have
+    if (!paper) ((java.util.Set<?>) field(level.getEntityManager(), "knownUuids")).clear(); // the names of those that did (Paper keeps its own)
     seen = new BlockState[(box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1)];
     seenMore = new String[seen.length];
     Arrays.fill(seen, air);
     seenFrames = new HashMap<>();
   }
 
+  // a sound the game makes in the part of a click that needs its player
+  static void hear(String what, BlockPos p, BlockState s) throws Exception {
+    level.gameEvent((net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent>) net.minecraft.world.level.gameevent.GameEvent.class.getField(what).get(null), p, new net.minecraft.world.level.gameevent.GameEvent.Context(null, s));
+  }
   // what the game does on a right-click, less the player
   static void use(BlockPos p, String how) throws Exception {
     if (how != null && how.matches("(down|up|north|south|west|east)(:.*)?")) {
       String[] a = how.split(":"); ItemFrame f = frame(p, a[0]); boolean has = !f.getItem().isEmpty();
-      if (has) f.setRotation(f.getRotation() + 1); else if (a.length > 1) f.setItem(stack(a[1], 1));
+      if (has) f.setRotation(f.getRotation() + 1); else if (a.length > 1) f.setItem(stack(a[1], 1)); else return;
+      f.gameEvent(net.minecraft.world.level.gameevent.GameEvent.BLOCK_CHANGE);
       return;
     }
     BlockState s = level.getBlockState(p);
     Block b = s.getBlock();
+    if (b instanceof DaylightDetectorBlock) {
+      light();
+      BlockState t = s.cycle(DaylightDetectorBlock.INVERTED); level.setBlock(p, t, 2); hear("BLOCK_CHANGE", p, t);
+      Method m = DaylightDetectorBlock.class.getDeclaredMethod("updateSignalStrength", BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class); m.setAccessible(true); m.invoke(null, t, level, p);
+      return;
+    }
+    if (b == Blocks.IRON_DOOR || b == Blocks.IRON_TRAPDOOR) throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
     if (b instanceof LeverBlock l) l.pull(s, level, p, null);
     else if (b instanceof ButtonBlock k) { if (!s.getValue(BlockStateProperties.POWERED)) k.press(s, level, p, null); }
     else if (b instanceof RepeaterBlock) level.setBlock(p, s.cycle(BlockStateProperties.DELAY), 3);
@@ -370,12 +599,23 @@ public class Lab {
       }
     }
     // a player turns an opening gate to face away from them; this one is used from the side it faces, so it keeps its facing
-    else if (b instanceof FenceGateBlock) level.setBlock(p, s.cycle(BlockStateProperties.OPEN), 10);
+    else if (b instanceof FenceGateBlock) { level.setBlock(p, s.cycle(BlockStateProperties.OPEN), 10); hear(s.getValue(BlockStateProperties.OPEN) ? "BLOCK_CLOSE" : "BLOCK_OPEN", p, null); }
     else if (b instanceof NoteBlock) {
       s = s.cycle(BlockStateProperties.NOTE);
       level.setBlock(p, s, 3);
       Method m = NoteBlock.class.getDeclaredMethod("playNote", net.minecraft.world.entity.Entity.class, BlockState.class, net.minecraft.world.level.Level.class, BlockPos.class);
       m.setAccessible(true); m.invoke(b, null, s, level, p);
+    }
+    else if (b instanceof TargetBlock) {   // an arrow in its middle
+      if (level.getBlockTicks().hasScheduledTick(p, b)) return;
+      Method m = TargetBlock.class.getDeclaredMethod("setOutputPower", net.minecraft.world.level.LevelAccessor.class, BlockState.class, int.class, BlockPos.class, int.class);
+      m.setAccessible(true); m.invoke(null, level, s, 15, p, 20); hear("PROJECTILE_LAND", p, level.getBlockState(p));
+    }
+    // somebody passes through: an entity that isn't in the world, so the string finds nobody when it looks again
+    else if (b instanceof net.minecraft.world.level.block.TripWireBlock) {
+      if (s.getValue(BlockStateProperties.POWERED) || level.getBlockTicks().hasScheduledTick(p, b)) return;
+      Method m = b.getClass().getDeclaredMethod("checkPressed", net.minecraft.world.level.Level.class, BlockPos.class, java.util.List.class);
+      m.setAccessible(true); m.invoke(b, level, p, java.util.List.of(somebody));
     }
     else if (b instanceof LecternBlock) {
       var l = (LecternBlockEntity) level.getBlockEntity(p); boolean has = s.getValue(LecternBlock.HAS_BOOK);
@@ -395,13 +635,13 @@ public class Lab {
     }
     else if (b instanceof ShelfBlock k) {
       String[] a = how.split(":"); int i = Integer.parseInt(a[0]); var it = a.length > 1 ? stack(a[1], 1) : net.minecraft.world.item.ItemStack.EMPTY;
-      if (!s.getValue(ShelfBlock.POWERED)) { var c = (ShelfBlockEntity) level.getBlockEntity(p); c.swapItemNoUpdate(i, it); c.setChanged(); }
+      if (!s.getValue(ShelfBlock.POWERED)) { var c = (ShelfBlockEntity) level.getBlockEntity(p); c.swapItemNoUpdate(i, it); c.setChanged(net.minecraft.world.level.gameevent.GameEvent.ITEM_INTERACT_FINISH); }
       else {   // the whole row with a hotbar that has only the item, in its last place
         var row = k.getAllBlocksConnectedTo(level, p);
         for (int n = 0; n < row.size(); n++) {
           var c = (ShelfBlockEntity) level.getBlockEntity(row.get(n));
           for (int j = 0; j < 3; j++) c.swapItemNoUpdate(j, n == row.size() - 1 && j == 2 ? it : net.minecraft.world.item.ItemStack.EMPTY);
-          c.setChanged();
+          c.setChanged(net.minecraft.world.level.gameevent.GameEvent.ENTITY_INTERACT);
         }
       }
     }
@@ -409,7 +649,7 @@ public class Lab {
       var c = (DecoratedPotBlockEntity) level.getBlockEntity(p); if (how == null) return;
       var it = stack(how, 1); var in = c.getTheItem();
       if (in.isEmpty()) c.setTheItem(it); else if (net.minecraft.world.item.ItemStack.isSameItemSameComponents(in, it) && in.getCount() < in.getMaxStackSize()) in.grow(1); else return;
-      c.setChanged();
+      c.setChanged(); hear("BLOCK_CHANGE", p, null);
     }
     else if (b instanceof CrafterBlock) { var c = (CrafterBlockEntity) level.getBlockEntity(p); int i = Integer.parseInt(how); c.setSlotState(i, c.isSlotDisabled(i)); }
     else throw new IllegalArgumentException("can't use " + BlockStateParser.serialize(s));
@@ -422,14 +662,22 @@ public class Lab {
   static <T extends Comparable<T>> String all(net.minecraft.world.level.block.state.properties.Property<T> q) {
     StringBuilder b = new StringBuilder(); for (T v : q.getPossibleValues()) { if (b.length() > 0) b.append(','); b.append(q.getName(v)); } return b.toString();
   }
-  // how many stacks a block drops when a change breaks it (no tool, no one breaking it): each takes five of the level's random
-  // numbers as it's thrown out; -1 when that isn't one number (loot by chance, or a table that needs its block entity)
-  static int drops(BlockState s) {
+  // what a block drops when a change breaks it (no tool, no one breaking it), "stone:1+stick:2", "-" for nothing; "?" when that's left to chance.
+  // Each stack takes three of the level's random numbers as it's thrown out
+  static final Map<Block, Boolean> dicey = new HashMap<>();
+  static String drops(BlockState s) {
     BlockPos p = new BlockPos(0, 64, 0);
     try {
-      int a = Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY).size(), b = Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY).size();
-      return a == b ? a : -1;
-    } catch (Exception e) { return -1; }
+      String first = dropped(s, p);
+      if (dicey.computeIfAbsent(s.getBlock(), b -> { BlockState d = b.defaultBlockState(); String was = dropped(d, p); for (int i = 0; i < 1500; i++) if (!dropped(d, p).equals(was)) return true; return false; })) return "?";
+      for (int i = 0; i < 40; i++) if (!dropped(s, p).equals(first)) return "?";
+      return first;
+    } catch (Exception e) { return "?"; }
+  }
+  static String dropped(BlockState s, BlockPos p) {
+    StringBuilder b = new StringBuilder();
+    for (var it : Block.getDrops(s, level, p, null, null, net.minecraft.world.item.ItemStack.EMPTY)) if (!it.isEmpty()) b.append(b.length() > 0 ? "+" : "").append(word(it)).append(":").append(it.getCount());
+    return b.length() == 0 ? "-" : b.toString();
   }
   // the boxes things bump into, in sixteenths of a block: every different shape once, by number
   static final Map<String, Integer> shapes = new LinkedHashMap<>();
@@ -441,6 +689,24 @@ public class Lab {
       for (int i = 0; i < 6; i++) b.append(i > 0 ? "," : "").append(Math.round(v[i] * 16e4) / 1e4);
     }
     return shapes.computeIfAbsent(b.length() == 0 ? "-" : b.toString(), k -> shapes.size());
+  }
+  // what a block that isn't a whole one keeps the light from passing, side by side in the game's order, each as the rectangles it covers
+  static final Map<String, Integer> veils = new LinkedHashMap<>();
+  static int veil(BlockState s) {
+    if (!s.canOcclude() || !s.useShapeForLightOcclusion()) return 0;
+    StringBuilder b = new StringBuilder(); boolean any = false;
+    for (var d : net.minecraft.core.Direction.values()) {
+      StringBuilder f = new StringBuilder();
+      for (AABB q : s.getFaceOcclusionShape(d).toAabbs()) {
+        double[] v = d.getAxis() == net.minecraft.core.Direction.Axis.Y ? new double[] { q.minX, q.minZ, q.maxX, q.maxZ } : d.getAxis() == net.minecraft.core.Direction.Axis.Z ? new double[] { q.minX, q.minY, q.maxX, q.maxY } : new double[] { q.minZ, q.minY, q.maxZ, q.maxY };
+        if (f.length() > 0) f.append("|");
+        for (int i = 0; i < 4; i++) { if (v[i] * 16 != Math.rint(v[i] * 16)) throw new IllegalStateException("odd face on " + s); f.append(i > 0 ? "," : "").append((int) (v[i] * 16)); }
+        any = true;
+      }
+      b.append(b.length() > 0 || d.ordinal() > 0 ? ";" : "").append(f);
+    }
+    if (!any) return 0;
+    return veils.computeIfAbsent(b.toString(), k -> veils.size() + 1);
   }
   static void facts() throws Exception {
     var g = net.minecraft.world.level.EmptyBlockGetter.INSTANCE; BlockPos o = BlockPos.ZERO;
@@ -456,14 +722,20 @@ public class Lab {
         out.println("s " + vals(ps, s) + " " + (s.isRedstoneConductor(g, o) ? 1 : 0) + " " + m[0] + " " + m[1] + " " + m[2] + " " + (s.isSignalSource() ? 1 : 0)
           + " " + (s.isAir() ? 1 : 0) + " " + (s.isSolidRender() ? 1 : 0) + " " + (s.getFluidState().isEmpty() ? 0 : 1)
           + " " + (s.hasAnalogOutputSignal() ? 1 : 0) + " " + s.instrument().getSerializedName() + " " + (s.isSolid() ? 1 : 0) + " " + (s.canBeReplaced() ? 1 : 0) + " " + drops(s)
-          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)) + " " + shape(s));
+          + " " + (s.getPistonPushReaction().ordinal() + (s.getDestroySpeed(g, o) == -1f ? 8 : 0) + (s.hasBlockEntity() ? 16 : 0)) + " " + shape(s) + " " + (s.getLightDampening() + 16 * veil(s)));
       }
     }
     for (Block b : BuiltInRegistries.BLOCK) {
       String name = BuiltInRegistries.BLOCK.getKey(b).getPath(); BlockState s = b.defaultBlockState();
       if (s.is(net.minecraft.tags.BlockTags.JUKEBOX_CONTAINERS)) out.println("x is " + name + " jukebox_containers");
       if (s.is(net.minecraft.tags.BlockTags.WOODEN_SHELVES)) out.println("x is " + name + " wooden_shelves");
+      if (s.is(net.minecraft.tags.BlockTags.DOES_NOT_BLOCK_HOPPERS)) out.println("x is " + name + " does_not_block_hoppers");
+      if (s.is(net.minecraft.tags.BlockTags.BLOCKS_FLUID_FLOW)) out.println("x is " + name + " blocks_fluid_flow");
+      if (b.getFriction() != 0.6f) out.println("x friction " + name + " " + b.getFriction());
+      if (s.is(net.minecraft.tags.BlockTags.WALL_POST_OVERRIDE)) out.println("x is " + name + " wall_post_override");
+      if (s.is(net.minecraft.tags.BlockTags.WALL_SIDE_SHAPE_OVERRIDE)) out.println("x is " + name + " wall_side_shape_override");
     }
+    veils.forEach((k, i) -> out.println("v " + i + " " + k));
     shapes.forEach((k, i) -> out.println("h " + i + " " + k));
     Set<String> listed = new HashSet<>();
     for (var item : BuiltInRegistries.ITEM) {
@@ -491,9 +763,35 @@ public class Lab {
       cooking(name, st, "blast_furnace", Blocks.BLAST_FURNACE, net.minecraft.world.item.crafting.RecipeType.BLASTING);
       cooking(name, st, "smoker", Blocks.SMOKER, net.minecraft.world.item.crafting.RecipeType.SMOKING);
       if (net.minecraft.world.item.crafting.PotionIngredient.isPotionInput(st, recipes)) out.println("x is " + name + " potion_inputs");
+      if (!st.canBeHurtBy(level.damageSources().inFire()) || !st.canBeHurtBy(level.damageSources().lava())) out.println("x is " + name + " fireproof");
+      if (!st.canBeHurtBy(level.damageSources().cactus())) out.println("x is " + name + " cactusproof");
       if (st.is(net.minecraft.tags.ItemTags.LECTERN_BOOKS)) out.println("x is " + name + " lectern_books");
       if (st.is(net.minecraft.tags.ItemTags.BOOKSHELF_BOOKS)) out.println("x is " + name + " bookshelf_books");
       if (st.is(net.minecraft.tags.ItemTags.FURNACE_FUEL_BOTTOM_TAKEABLE)) out.println("x is " + name + " furnace_fuel_bottom_takeable");
+      if (st.isDamageableItem()) out.println("x is " + name + " damageable");
+      var left = item.getCraftingRemainder();
+      if (left != null) { if (left.count() != 1) throw new IllegalStateException("more than one left of " + name); out.println("x left " + name + " " + BuiltInRegistries.ITEM.getKey(left.create().getItem()).getPath()); }
+    }
+    crafting();
+  }
+  // what a crafter can make, in the order the game tries it: "c s width cells item n" goes by its pattern, "c l parts item n" doesn't, and
+  // "c t what with least most add item" is one thing turned into another with what's on it, "=" the same, add: as many more as it took
+  static String any(net.minecraft.world.item.crafting.Ingredient g) { return g.items().map(h -> BuiltInRegistries.ITEM.getKey(h.value()).getPath()).collect(java.util.stream.Collectors.joining("|")); }
+  static String made(Object r) throws Exception { var it = ((net.minecraft.world.item.ItemStackTemplate) field(r, "result")).create(); return BuiltInRegistries.ITEM.getKey(it.getItem()).getPath() + " " + it.getCount(); }
+  static void crafting() throws Exception {
+    var all = (net.minecraft.world.item.crafting.RecipeMap) field(level.recipeAccess(), "recipes");
+    for (var h : all.byType(net.minecraft.world.item.crafting.RecipeType.CRAFTING)) {
+      var r = h.value();
+      if (r instanceof net.minecraft.world.item.crafting.ShapedRecipe s) {
+        out.println("c s " + s.getWidth() + " " + s.getIngredients().stream().map(o -> o.map(Lab::any).orElse("-")).collect(java.util.stream.Collectors.joining(",")) + " " + made(s));
+      } else if (r instanceof net.minecraft.world.item.crafting.ShapelessRecipe s) {
+        out.println("c l " + ((List<net.minecraft.world.item.crafting.Ingredient>) field(s, "ingredients")).stream().map(Lab::any).collect(java.util.stream.Collectors.joining(",")) + " " + made(s));
+      } else if (r instanceof net.minecraft.world.item.crafting.TransmuteRecipe t) {
+        var in = (net.minecraft.world.item.crafting.Ingredient) field(t, "input"); var with = (net.minecraft.world.item.crafting.Ingredient) field(t, "material");
+        var n = (net.minecraft.advancements.predicates.MinMaxBounds.Ints) field(t, "materialCount");
+        var it = in.items().findFirst().get().value(); var to = t.assemble(net.minecraft.world.item.crafting.CraftingInput.of(2, 1, List.of(new net.minecraft.world.item.ItemStack(it), new net.minecraft.world.item.ItemStack(with.items().findFirst().get().value())))).getItem();
+        out.println("c t " + any(in) + " " + any(with) + " " + n.min().orElse(1) + " " + n.max().orElse(8) + " " + ((Boolean) field(t, "addMaterialCountToResult") ? 1 : 0) + " " + (to == it ? "=" : BuiltInRegistries.ITEM.getKey(to).getPath()));
+      } else out.println("c z " + r.getClass().getSimpleName());
     }
   }
 

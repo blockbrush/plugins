@@ -1,4 +1,4 @@
-// Puts the Redstone tester together: examples/redstone-tester/main.js from plugin.js, core.js, facts.js and facts.json here.
+// Puts the Redstone tester together: examples/redstone-tester/main.js from plugin.js, core.js, servers.js, facts.js and facts.json here.
 //   node scripts/redstone/build.js           writes it
 //   node scripts/redstone/build.js --check   says whether the one there is up to date
 // A plugin is one script of at most 512 KB, so the facts go in packed: blocks that are the same in everything share an entry, and
@@ -39,11 +39,12 @@ function make() {
 ${text("plugin.js").trim()}
 
 ${mod("FACTS", "facts.js", "() => null")}
-${mod("CORE", "core.js", "() => FACTS")}
+${mod("SERVERS", "servers.js", "() => null")}
+${mod("CORE", "core.js", 'n => /servers/.test(n) ? SERVERS : FACTS')}
 // ==================== facts.json, packed ====================
 ${unpack.toString()}
 FACTS.use(unpack(${packed}));
-tester(CORE, FACTS);
+tester(CORE, FACTS, SERVERS);
 `;
 }
 module.exports = { make, OUT };

@@ -152,6 +152,43 @@ add("a dispenser waxes one half of a copper door, and the other follows", [...fl
   [0, Y, 2, "dispenser[facing=north]", I([3, "honeycomb", 1])], [0, Y + 1, 2, "lever[face=floor]"], [0, Y, 1, "copper_trapdoor[facing=east,half=bottom]"]], [...fire(0, 2), { use: [0, Y + 1, 2] }, { tick: 8 }], "wake");
 add("a dispenser lights candles and candle cakes", [...floor(4, 3, 0, -1), ...disp(1, "east", [[0, "flint_and_steel", 1]], [2, Y, 0, "candle_cake"]), [3, Y, 0, "comparator[facing=west]"]],
   [...fire(1, 2), { put: [2, Y, 0, "blue_candle[candles=3]"] }, { tick: 2 }, ...fire(1, 2), { put: [2, Y, 0, "stone"] }, { tick: 2 }, ...fire(1, 1)], "wake");
+// dust worked out another way: Paper's Alternate Current powers a network in its own order, so these show the order
+add("dust beside trapdoors, each powered another way", [...floor(5, 3), [1, Y, 1, "redstone_wire"], [0, Y, 1, "lever[face=floor]"], [2, Y, 1, "oak_trapdoor[facing=north]"],
+  [1, Y + 1, 1, "oak_trapdoor[facing=north]"], [1, Y + 1, 0, "redstone_block"], [3, Y, 1, "oak_trapdoor[facing=north]"], [3, Y, 2, "redstone_block"]], onOff(0, Y, 1, 4));
+const plus = (arms, lever) => { const c = 4, b = [...floor(9, 9), [c, Y, c, "redstone_wire"]], D = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  arms.forEach((n, i) => { for (let k = 1; k <= n; k++) b.push([c + D[i][0] * k, Y, c + D[i][1] * k, "redstone_wire"]); b.push([c + D[i][0] * (n + 1), Y, c + D[i][1] * (n + 1), "note_block"]); });
+  return [...b, [c + lever[0], Y, c + lever[1], "lever[face=floor]"]]; };
+add("a plus of dust with note blocks on arms of 1, 2, 3 and 2", plus([1, 2, 3, 2], [1, 1]), onOff(5, Y, 5, 6), "wake");
+add("a plus of dust with note blocks on arms of 2, 1, 1 and 3", plus([2, 1, 1, 3], [1, 1]), onOff(5, Y, 5, 6), "put");
+const race = lx => { const b = [...floor(5, 3), [0, Y, 0, "piston[facing=east]"], [1, Y, 0, "stone"], [3, Y, 0, "stone"], [4, Y, 0, "piston[facing=west]"]];
+  for (let x = 0; x < 5; x++) b.push([x, Y, 1, "stone"], [x, Y + 1, 1, "redstone_wire"]);
+  return [...b, [0, Y + 1, 0, "redstone_wire"], [4, Y + 1, 0, "redstone_wire"], [lx, Y + 1, 2, "lever[face=floor]"], [lx, Y, 2, "stone"]]; };
+for (const lx of [1, 3]) add(`two pistons race for one gap, dust from a lever at ${lx}`, race(lx), onOff(lx, Y + 1, 2, 6));
+add("two sticky pistons race along z, dust from the north end", (() => { const b = [...floor(3, 5), [0, Y, 0, "sticky_piston[facing=south]"], [0, Y, 1, "stone"], [0, Y, 3, "stone"], [0, Y, 4, "sticky_piston[facing=north]"]];
+  for (let z = 0; z < 5; z++) b.push([1, Y, z, "stone"], [1, Y + 1, z, "redstone_wire"]);
+  return [...b, [0, Y + 1, 0, "redstone_wire"], [0, Y + 1, 4, "redstone_wire"], [2, Y + 1, 0, "lever[face=floor]"], [2, Y, 0, "stone"]]; })(), onOff(2, Y + 1, 0, 6));
+for (const lx of [0, 3]) add(`observers watching a line of dust, lever at ${lx}`, [...floor(6, 3), ...line(0, 6, "redstone_wire", 1), [lx, Y, 2, "lever[face=floor]"], [1, Y, 0, "observer[facing=south]"],
+  [4, Y, 0, "observer[facing=south]"], [1, Y + 1, 0, "redstone_lamp"], [4, Y + 1, 0, "redstone_lamp"]], onOff(lx, Y, 2, 8));
+for (const lx of [0, 5]) add(`pistons along a line of dust, lever at ${lx}`, [...floor(6, 3), ...line(0, 6, "redstone_wire", 1), [lx, Y, 2, "lever[face=floor]"], [0, Y, 0, "piston[facing=north]"],
+  [2, Y, 0, "sticky_piston[facing=up]"], [3, Y, 0, "piston[facing=down]"], [5, Y, 0, "sticky_piston[facing=north]"], [2, Y + 1, 0, "stone"], [0, Y, -1, "stone"], [5, Y, -1, "stone"], [1, Y, -1, "stone"], [1, Y - 1, -1, "stone"]], onOff(lx, Y, 2, 8));
+add("dust on blocks ending at pistons below and ahead", [...floor(7, 3), ...[0, 1, 2].flatMap(x => [[x, Y, 0, "stone"], [x, Y + 1, 0, EW]]), [3, Y, 0, "piston[facing=down]"], [3, Y + 1, 0, EW],
+  [4, Y + 1, 0, "piston[facing=up]"], [0, Y + 1, 1, "lever[face=floor]"], [0, Y, 1, "stone"], [5, Y + 1, 0, "sticky_piston[facing=up]"], [5, Y + 1, 1, "redstone_block"]], onOff(0, Y + 1, 1, 6));
+// torches, repeaters and comparators round one network, which feeds back into it
+add("torches, repeaters and comparators round a network", [...floor(7, 5), ...line(1, 5, "redstone_wire", 2), [3, Y, 1, "redstone_wire"], [3, Y, 3, "redstone_wire"], [0, Y, 2, "lever[face=floor]"],
+  [3, Y, 0, "repeater[facing=south]"], [3, Y, 4, "comparator[facing=north]"], [6, Y, 2, "stone"], [6, Y + 1, 2, "redstone_torch"], [6, Y, 1, "redstone_wall_torch[facing=north]"], [5, Y, 1, "redstone_lamp"],
+  [2, Y, 4, "redstone_lamp"], [4, Y, 4, "repeater[facing=west]"], [5, Y, 4, "redstone_wire"], [5, Y, 3, "redstone_wire"]], onOff(0, Y, 2, 8), "wake");
+// up and down blocks: a staircase of dust both ways from one lever
+add("dust up and down a staircase", [...floor(9, 2), [4, Y, 1, "lever[face=floor]"], [4, Y, 0, "redstone_wire"], ...[1, 2, 3].flatMap(k => [
+  ...Array.from({ length: k }, (_, j) => [[4 + k, Y + j, 0, "stone"], [4 - k, Y + j, 0, "glass"]]).flat(), [4 + k, Y + k, 0, "redstone_wire"], [4 - k, Y + k, 0, "redstone_wire"]]),
+  [8, Y, 0, "redstone_lamp"], [0, Y, 0, "piston[facing=up]"], [8, Y + 3, 0, "redstone_lamp"], [0, Y + 3, 0, "note_block"]], onOff(4, Y, 1, 8));
+// dust placed and broken while the network is powered
+add("dust placed and broken in a powered network", [...floor(7, 3), [0, Y, 1, "lever[face=floor,powered=true]"], ...line(1, 5, "redstone_wire", 1), [3, Y, 0, "redstone_wire"], [3, Y, 2, "piston[facing=south]"],
+  [6, Y, 1, "redstone_lamp"], [3, Y, -1, "note_block"]], [{ tick: 4 }, { put: [3, Y, 1, "air"] }, { tick: 4 }, { put: [3, Y, 1, "redstone_wire"] }, { tick: 4 }, { put: [5, Y, 1, "air"] }, { tick: 4 },
+  { put: [5, Y, 1, "redstone_wire"] }, { tick: 4 }, { put: [4, Y, 0, "redstone_wire"] }, { tick: 4 }], "wake");
+// a block pushed into a line of dust cuts it, pulled back it joins again
+add("a block pushed into a line of dust and pulled out", [...floor(7, 3), [0, Y, 1, "lever[face=floor,powered=true]"], ...line(1, 5, "redstone_wire", 1), [6, Y, 1, "redstone_lamp"],
+  [3, Y + 1, 0, "stone"], [3, Y + 1, -1, "sticky_piston[facing=south]"], [3, Y, -1, "stone"], [4, Y + 1, -1, "lever[face=floor]"], [4, Y, -1, "stone"], [3, Y, 0, "stone"],
+  [2, Y, 2, "sticky_piston[facing=north]"], [2, Y, 3, "lever[face=floor]"], [4, Y, 2, "observer[facing=north]"]], [{ tick: 4 }, ...onOff(4, Y + 1, -1, 6), ...onOff(2, Y, 3, 6)], "wake");
 // the same circuits elsewhere: the order dust updates in depends on the place
 const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name); const s = c.script, mv = p => [p[0] + dx, p[1] + dy, p[2] + dz, ...p.slice(3)];
   cases.push({ name: `${name}, at ${dx} ${Y + dy} ${dz}`, script: { mode: s.mode, blocks: s.blocks.map(mv), steps: s.steps.map(t => t.use ? { use: mv(t.use) } : t.put ? { put: mv(t.put) } : t) } }); };
@@ -188,6 +225,10 @@ add("glazed terracotta is pushed, not pulled, and doesn't stick", [...floor(6, 2
   [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 6 }, { use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 6 }]);
 add("slime takes its neighbours along", [...floor(6, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y, 0, "stone"], [2, Y, 2, "stone"], [2, Y + 1, 1, "stone"], [3, Y, 1, "stone"]], onOff(0, Y, 1, 6));
 add("slime and honey don't stick to each other", [...floor(6, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y, 0, "honey_block"], [2, Y - 0, 2, "slime_block"], [2, Y + 1, 0, "stone"], [2, Y + 1, 2, "stone"]], onOff(0, Y, 1, 6));
+// two fences pushed: the moving piston put down ahead of the first changes how it joins before it's moved. The game moves what was
+// there when the piston began, Paper without piston duplication what's there now
+add("a piston pushes two fences, the first changed under it", [...floor(5), [-1, Y, 0, "lever[face=wall,facing=west]"], [0, Y, 0, "piston[facing=east]"], [1, Y, 0, "oak_fence[east=true]"], [2, Y, 0, "oak_fence[west=true]"]],
+  [{ use: [-1, Y, 0] }, { tick: 4 }]);
 add("slime: too many to move", [...floor(8, 5), [0, Y, 2, "lever[face=floor]"], [1, Y, 2, "sticky_piston[facing=east]"], ...[0, 1, 2, 3, 4].flatMap(z => [[2, Y, z, "slime_block"], [3, Y, z, "stone"], [4, Y, z, "stone"]])], onOff(0, Y, 2, 6));
 add("slime held by obsidian", [...floor(6, 2), LV, P(1), [2, Y, 0, "slime_block"], [2, Y, 1, "slime_block"], [3, Y, 1, "obsidian"]], onOff(0, Y, 0, 6));
 add("a row of slime pulled back", [...floor(8), LV, P(1), ...line(2, 3, "slime_block"), [5, Y, 0, "stone"], [3, Y + 1, 0, "stone"]], onOff(0, Y, 0, 6));
@@ -343,6 +384,244 @@ add("a dropper into a composter, bone meal lost in a hopper without a place for 
 const COMP = (x, z, n) => [[x, Y, z, "composter[level=1]"], [x, Y + 1, z, "hopper", [[0, "oak_leaves", n]]], [x, Y, z + 1, "comparator[facing=north]"]];
 add("composters by pistons and note blocks: their sounds take random numbers too", [...floor(7, 4), ...COMP(0, 0, 40), ...COMP(6, 0, 40), [1, Y, 0, "sticky_piston[facing=south]"], [1, Y, 1, "stone"], [2, Y, 0, "lever[face=floor]"], [3, Y, 0, "piston[facing=up]"], [4, Y, 0, "note_block"], [5, Y, 0, "lever[face=floor]"]],
   Array.from({ length: 14 }, (_, i) => [{ use: [i % 3 ? 2 : 5, Y, 0] }, T(3 + i % 5), ...(i % 4 ? [] : [{ use: [4, Y, 0] }])]).flat());
+
+const WALL = "cobblestone_wall[north=tall,south=tall,up=true]";
+add("a trapdoor on a column of walls, an observer at its foot", [...floor(4, 3), ...[0, 1, 2, 3, 4].flatMap(i => [[1, Y + i, 1, WALL], [1, Y + i, 0, "stone"], [1, Y + i, 2, "stone"]]), [1, Y + 5, 1, "oak_trapdoor[facing=east,half=bottom]"],
+  [2, Y, 1, "observer[facing=west]"], [3, Y, 1, "redstone_lamp"]], [T(3), { use: [1, Y + 5, 1] }, T(8), { use: [1, Y + 5, 1] }, T(8)]);
+add("walls joining, with things set on top of them", [...floor(9, 5), ...[0, 2, 4, 6, 8].flatMap(x => [[x, Y, 2, "cobblestone_wall"]])],
+  [[0, Y, 1, "stone"], [0, Y, 3, "stone"], [0, Y + 1, 2, "white_carpet"], [2, Y, 1, "oak_fence_gate[facing=east]"], [2, Y, 3, "glass_pane"], [2, Y + 1, 2, "torch"], [4, Y, 1, "cobblestone_wall"], [4, Y, 3, "melon"], [4, Y + 1, 2, "honey_block"], [3, Y, 2, "oak_fence"],
+    [6, Y, 1, "stone"], [6, Y, 3, "observer"], [6, Y + 1, 2, "stone_slab[type=top]"], [6, Y + 1, 2, "stone_slab"], [6, Y + 1, 2, "hopper"], [8, Y, 1, "stone"], [8, Y, 3, "stone"], [8, Y + 1, 2, "cobblestone_wall"], [8, Y + 1, 2, "stone_pressure_plate"], [8, Y + 1, 2, "air"]].map(b => ({ put: b })));
+add("pistons set blocks on walls, beside them, and push the walls", [...floor(9, 5), ...[1, 4, 7].flatMap(x => [[x, Y, 2, "cobblestone_wall"], [x, Y, 1, "stone"], [x, Y, 3, "stone"]]), ...["stone", "honey_block", "cobblestone_wall"].map((b, i) => [i * 3, Y + 1, 2, b]),
+  ...[0, 3, 6].flatMap(x => [[x, Y + 1, 1, "sticky_piston[facing=south]"], [x, Y + 1, 0, "lever[face=wall,facing=north]"]]), [2, Y, 2, "sticky_piston[facing=west]"], [2, Y + 1, 2, "lever[face=floor]"], [5, Y + 1, 2, "sticky_piston[facing=west]"], [5, Y + 2, 2, "lever[face=floor]"], [4, Y + 1, 2, "stone"], [8, Y + 1, 2, "piston[facing=west]"], [8, Y + 2, 2, "lever[face=floor]"]],
+  [T(3), ...[[2, Y + 1, 2], [5, Y + 2, 2], [8, Y + 2, 2], [0, Y + 1, 0], [6, Y + 1, 0]].flatMap(u => [{ use: u }, T(6), { use: u }, T(6)])]);
+
+// string between two hooks along x, a stone behind each, and a lamp behind that
+const LINE = (n, z = 1) => [...floor(n + 6, 3), [1, Y, z, "stone"], [0, Y, z, "redstone_lamp"], [2, Y, z, "tripwire_hook[facing=east]"], ...Array.from({ length: n }, (_, i) => [3 + i, Y, z, "tripwire"]),
+  [3 + n, Y, z, "tripwire_hook[facing=west]"], [4 + n, Y, z, "stone"], [5 + n, Y, z, "redstone_lamp"]];
+add("somebody passes through a string, twice", LINE(3), [T(3), { put: [4, Y, 1, "air"] }, { put: [4, Y, 1, "tripwire"] }, T(12), { use: [4, Y, 1] }, T(5), { use: [3, Y, 1] }, T(25), { use: [5, Y, 1] }, T(25)]);
+add("a string cut, put back, and its hook taken away", LINE(4), [{ put: [4, Y, 1, "air"] }, { put: [4, Y, 1, "tripwire"] }, T(12), { put: [5, Y, 1, "air"] }, T(12), { put: [5, Y, 1, "tripwire"] }, T(12), { use: [3, Y, 1] }, T(2), { put: [2, Y, 1, "air"] }, T(15),
+  { put: [2, Y, 1, "tripwire_hook[facing=east]"] }, { put: [3, Y, 1, "stone"] }, { put: [3, Y, 1, "tripwire"] }, T(12), { use: [3, Y, 1] }, T(3), { put: [8, Y, 1, "air"] }, T(20)]);
+add("lines of 40 and of 41 strings", [...LINE(40), ...LINE(41, 3).filter(b => b[1] === Y)], [{ put: [20, Y, 1, "air"] }, { put: [20, Y, 1, "tripwire"] }, { put: [20, Y, 3, "air"] }, { put: [20, Y, 3, "tripwire"] }, T(12), { use: [3, Y, 1] }, { use: [3, Y, 3] }, T(15), { use: [42, Y, 1] }, { use: [43, Y, 3] }, T(15)]);
+add("two lines crossing at one string", [...LINE(3, 2), ...[["stone", 0], ["tripwire_hook[facing=south]", 1], ["tripwire", 3], ["tripwire_hook[facing=north]", 4], ["stone", 5]].map(([b, z]) => [4, Y, z, b])],
+  [{ put: [4, Y, 2, "air"] }, { put: [4, Y, 2, "tripwire"] }, T(12), { use: [4, Y, 2] }, T(15), { use: [4, Y, 3] }, T(15), { use: [3, Y, 2] }, T(15)]);
+add("a string cut with shears gives no signal", LINE(3), [{ put: [4, Y, 1, "air"] }, { put: [4, Y, 1, "tripwire"] }, T(12), { put: [4, Y, 1, "tripwire[attached=true,disarmed=true,east=true,west=true]"] }, { put: [4, Y, 1, "air"] }, T(15)]);
+add("pistons push string and hooks away, an observer watches the string", [...LINE(3), [4, Y + 1, 1, "observer[facing=down]"], [4, Y + 2, 1, "redstone_lamp"], [5, Y, 0, "piston[facing=south]"], [5, Y + 1, 0, "lever[face=floor]"], [2, Y + 1, 1, "sticky_piston[facing=down]"], [2, Y + 2, 1, "lever[face=floor]"]],
+  [{ put: [3, Y, 1, "air"] }, { put: [3, Y, 1, "tripwire"] }, T(12), { use: [3, Y, 1] }, T(15), { use: [5, Y + 1, 0] }, T(15), { use: [2, Y + 2, 1] }, T(15)]);
+
+add("item frames standing in strings, and a target hit", [...LINE(3), [4, Y, 0, "stone"], [4, Y, 1, "item_frame[facing=south]"], [2, Y, 2, "tripwire"], [2, Y, 2, "item_frame[facing=up]"], [4, Y, 2, "tripwire"], [6, Y + 2, 1, "target"], [7, Y + 2, 1, "redstone_lamp"]],
+  [{ put: [3, Y, 1, "air"] }, { put: [3, Y, 1, "tripwire"] }, T(12), { use: [4, Y, 1] }, { use: [2, Y, 2] }, { use: [4, Y, 2] }, { use: [6, Y + 2, 1] }, T(8), { use: [6, Y + 2, 1] }, T(30)]);
+// sand and what falls like it, and what it meets on its way; water, lava, bubble columns, geysers
+const row = (x0, x1, y, z, s) => Array.from({ length: x1 - x0 + 1 }, (_, i) => [x0 + i, y, z, s]);
+add("sand falls", [[0, 0, 0, "stone"], [0, 4, 0, "sand"], [0, 5, 0, "sand"], [0, 6, 0, "gravel"]], [T(40)], "wake");
+add("sand on a torch drops", [[0, 0, 0, "stone"], [0, 1, 0, "torch"], [0, 4, 0, "sand"]], [T(40)], "wake");
+add("slime throws", [[0, 0, 0, "stone"], [0, 1, 0, "piston[facing=up]"], [1, 1, 0, "lever[face=wall,facing=east]"], [0, 2, 0, "slime_block"], [0, 3, 0, "sand"], [0, 12, 0, "glass"]], [{ use: [1, 1, 0] }, T(60)], "raw");
+add("falls past scaffolding", [[0, 0, 0, "stone"], [0, 1, 0, "scaffolding[distance=0]"], [0, 2, 0, "scaffolding[distance=0]"], [0, 6, 0, "sand"]], [T(40)], "wake");
+add("wood plate", [[0, 0, 0, "stone"], [0, 1, 0, "oak_pressure_plate"], [1, 1, 0, "redstone_wire"], [1, 0, 0, "stone"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("sand through a string", [[0, 0, 0, "stone"], [0, 3, 0, "tripwire"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("sand through a cobweb", [[0, 0, 0, "stone"], [0, 2, 0, "cobweb"], [0, 6, 0, "sand"]], [T(160)], "wake");
+add("side piston hits falling", [[0, 0, 0, "stone"], [-1, 3, 0, "piston[facing=east]"], [-1, 4, 0, "stone"], [-1, 5, 0, "observer[facing=east]"], [0, 6, 0, "sand"], [1, 0, 0, "stone"], [2, 0, 0, "stone"]], [T(60)], "wake");
+add("powder beside water", [[0, 0, 0, "stone"], [0, 1, 0, "oak_slab[waterlogged=true]"], [1, 1, 0, "stone"], [-1, 1, 0, "stone"], [0, 1, 1, "stone"], [0, 1, -1, "stone"], [0, 6, 0, "red_concrete_powder"]], [T(60)], "wake");
+add("honey side", [[0, 0, 0, "stone"], [0, 8, 0, "sand"], [0, 9, 0, "stone"], [-1, 8, 0, "piston[facing=east]"], [-1, 7, 0, "lever[face=ceiling]"], [1, 0, 0, "stone"], [2, 0, 0, "stone"], [2, 3, 0, "honey_block"], [2, 4, 0, "honey_block"], [2, 5, 0, "honey_block"]], [{ use: [-1, 7, 0] }, T(60)], "raw");
+add("dragon egg anvil", [[0, 0, 0, "stone"], [0, 2, 0, "dragon_egg"], [1, 0, 0, "stone"], [1, 2, 0, "anvil"], [2, 3, 0, "scaffolding[distance=7]"], [2, 0, 0, "stone"]], [T(60)], "wake");
+add("slime sideways", [...row(0, 5, 0, 0, "stone"), [-2, 2, 0, "piston[facing=east]"], [-1, 2, 0, "slime_block"], [-3, 2, 0, "stone"], [-3, 3, 0, "lever[face=floor,facing=north]"], [0, 7, 0, "sand"]], [T(13), { use: [-3, 3, 0] }, T(40)], "wake");
+add("piston lifts while on it", [[0, 0, 0, "sticky_piston[facing=up]"], [1, 0, 0, "lever[face=wall,facing=east]"], [0, 1, 0, "stone"], [0, 2, 0, "sand"], [0, 3, 0, "sand"]], [{ use: [1, 0, 0] }, T(5), { use: [1, 0, 0] }, T(20), { use: [1, 0, 0] }, T(2), { use: [1, 0, 0] }, T(20)], "raw");
+add("pull away under", [[0, 0, 0, "stone"], [-2, 1, 0, "sticky_piston[facing=east,extended=true]"], [-1, 1, 0, "piston_head[facing=east,type=sticky]"], [0, 1, 0, "stone"], [0, 2, 0, "sand"], [0, 3, 0, "red_sand"], [-2, 2, 0, "lever[face=floor,facing=north,powered=true]"], [1, 0, 0, "stone"]], [{ use: [-2, 2, 0] }, T(12), { use: [-2, 2, 0] }, T(20), { use: [-2, 2, 0] }, T(3), { use: [-2, 2, 0] }, T(30)], "raw");
+add("honey wall slide", [...row(0, 5, 0, 0, "stone"), [-2, 9, 0, "piston[facing=east]"], [-1, 9, 0, "slime_block"], [-3, 9, 0, "stone"], [-3, 10, 0, "lever[face=floor,facing=north]"], [0, 14, 0, "sand"], [2, 1, 0, "honey_block"], [2, 2, 0, "honey_block"], [2, 3, 0, "honey_block"], [2, 4, 0, "honey_block"], [2, 5, 0, "honey_block"], [2, 6, 0, "honey_block"], [2, 7, 0, "honey_block"], [2, 8, 0, "honey_block"], [2, 9, 0, "honey_block"], [2, 10, 0, "honey_block"], [2, 11, 0, "honey_block"], [2, 12, 0, "honey_block"], [2, 13, 0, "honey_block"]], [T(13), { use: [-3, 10, 0] }, T(80)], "wake");
+add("honey wall 9", [...row(0, 5, 0, 0, "stone"), [-2, 9, 0, "piston[facing=east]"], [-1, 9, 0, "slime_block"], [-3, 9, 0, "stone"], [-3, 10, 0, "lever[face=floor,facing=north]"], [0, 12, 0, "sand"], [2, 1, 0, "honey_block"], [2, 2, 0, "honey_block"], [2, 3, 0, "honey_block"], [2, 4, 0, "honey_block"], [2, 5, 0, "honey_block"], [2, 6, 0, "honey_block"], [2, 7, 0, "honey_block"], [2, 8, 0, "honey_block"], [2, 9, 0, "honey_block"], [2, 10, 0, "honey_block"], [2, 11, 0, "honey_block"], [2, 12, 0, "honey_block"], [2, 13, 0, "honey_block"]], [T(9), { use: [-3, 10, 0] }, T(90)], "wake");
+add("honey wall 12", [...row(0, 5, 0, 0, "stone"), [-2, 9, 0, "piston[facing=east]"], [-1, 9, 0, "slime_block"], [-3, 9, 0, "stone"], [-3, 10, 0, "lever[face=floor,facing=north]"], [0, 15, 0, "sand"], [2, 1, 0, "honey_block"], [2, 2, 0, "honey_block"], [2, 3, 0, "honey_block"], [2, 4, 0, "honey_block"], [2, 5, 0, "honey_block"], [2, 6, 0, "honey_block"], [2, 7, 0, "honey_block"], [2, 8, 0, "honey_block"], [2, 9, 0, "honey_block"], [2, 10, 0, "honey_block"], [2, 11, 0, "honey_block"], [2, 12, 0, "honey_block"], [2, 13, 0, "honey_block"]], [T(12), { use: [-3, 10, 0] }, T(90)], "wake");
+add("honey carries", [...row(0, 5, 0, 0, "stone"), [-1, 1, 0, "piston[facing=east]"], [-1, 2, 0, "lever[face=floor,facing=north]"], [0, 1, 0, "honey_block"], [0, 2, 0, "stone"], [0, 2, 0, "sand"]], [{ use: [-1, 2, 0] }, T(30)], "raw");
+add("powder snow", [[0, 0, 0, "stone"], [0, 2, 0, "powder_snow"], [0, 6, 0, "sand"]], [T(100)], "wake");
+add("sweet berry", [[0, 0, 0, "grass_block"], [0, 1, 0, "sweet_berry_bush[age=3]"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("slime floor", [[0, 0, 0, "slime_block"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("sand on a bed", [[0, 0, 0, "stone"], [0, 1, 0, "red_bed[part=foot,facing=east]"], [1, 1, 0, "red_bed[part=head,facing=east]"], [1, 0, 0, "stone"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("soul sand", [[0, 0, 0, "soul_sand"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("sand on a fence", [[0, 0, 0, "stone"], [0, 1, 0, "oak_fence"], [0, 6, 0, "sand"]], [T(60)], "wake");
+add("snow layer", [[0, 0, 0, "stone"], [0, 1, 0, "snow[layers=1]"], [0, 6, 0, "sand"], [1, 0, 0, "stone"], [1, 1, 0, "snow[layers=3]"], [1, 6, 0, "sand"]], [T(60)], "wake");
+add("grass and torch", [[0, 0, 0, "grass_block"], [0, 1, 0, "short_grass"], [0, 6, 0, "sand"], [1, 0, 0, "grass_block"], [1, 1, 0, "dandelion"], [1, 6, 0, "sand"]], [T(60)], "wake");
+add("weighted plates", [[0, 0, 0, "stone"], [0, 1, 0, "light_weighted_pressure_plate"], [0, 6, 0, "sand"], [1, 0, 0, "stone"], [1, 1, 0, "stone_pressure_plate"], [1, 6, 0, "sand"], [2, 0, 0, "stone"], [2, 1, 0, "heavy_weighted_pressure_plate"], [2, 6, 0, "anvil"]], [T(60)], "wake");
+add("falling scaffolding", [[0, 0, 0, "stone"], [0, 1, 0, "scaffolding[distance=0]"], [1, 1, 0, "scaffolding[distance=1]"], [2, 1, 0, "scaffolding[distance=2]"], [2, 5, 0, "scaffolding[distance=7]"], [0, 6, 0, "scaffolding[distance=7]"]], [T(60)], "wake");
+add("piston in the way 0", [...row(-1, 6, 0, 0, "stone"), [-1, 3, 0, "piston[facing=east]"], [-2, 3, 0, "stone"], [-2, 4, 0, "lever[face=floor,facing=north]"], [0, 8, 0, "sand"], [0, 9, 0, "gravel"]], [T(6), { use: [-2, 4, 0] }, T(4), { use: [-2, 4, 0] }, T(30)], "wake");
+add("up piston 0", [[0, 0, 0, "sticky_piston[facing=up]"], [1, 0, 0, "lever[face=wall,facing=east]"], [0, 1, 0, "slime_block"], [0, 8, 0, "sand"], [0, 9, 0, "gravel"]], [T(6), { use: [1, 0, 0] }, T(4), { use: [1, 0, 0] }, T(30)], "wake");
+add("down piston 0", [[0, 0, 0, "stone"], [0, 9, 0, "piston[facing=down]"], [1, 9, 0, "lever[face=wall,facing=east]"], [-1, 5, 0, "stone"], [0, 6, 0, "sand"], [0, 5, 0, "sand"], [0, 8, 0, "red_sand"]], [T(0), { use: [1, 9, 0] }, T(4), { use: [1, 9, 0] }, T(30)], "wake");
+add("piston in the way 3", [...row(-1, 6, 0, 0, "stone"), [-1, 3, 0, "piston[facing=east]"], [-2, 3, 0, "stone"], [-2, 4, 0, "lever[face=floor,facing=north]"], [0, 8, 0, "sand"], [0, 9, 0, "gravel"]], [T(9), { use: [-2, 4, 0] }, T(4), { use: [-2, 4, 0] }, T(30)], "wake");
+add("up piston 3", [[0, 0, 0, "sticky_piston[facing=up]"], [1, 0, 0, "lever[face=wall,facing=east]"], [0, 1, 0, "slime_block"], [0, 8, 0, "sand"], [0, 9, 0, "gravel"]], [T(9), { use: [1, 0, 0] }, T(4), { use: [1, 0, 0] }, T(30)], "wake");
+add("down piston 3", [[0, 0, 0, "stone"], [0, 9, 0, "piston[facing=down]"], [1, 9, 0, "lever[face=wall,facing=east]"], [-1, 5, 0, "stone"], [0, 6, 0, "sand"], [0, 5, 0, "sand"], [0, 8, 0, "red_sand"]], [T(3), { use: [1, 9, 0] }, T(4), { use: [1, 9, 0] }, T(30)], "wake");
+add("piston in the way 6", [...row(-1, 6, 0, 0, "stone"), [-1, 3, 0, "piston[facing=east]"], [-2, 3, 0, "stone"], [-2, 4, 0, "lever[face=floor,facing=north]"], [0, 8, 0, "sand"], [0, 9, 0, "gravel"]], [T(12), { use: [-2, 4, 0] }, T(4), { use: [-2, 4, 0] }, T(30)], "wake");
+add("up piston 6", [[0, 0, 0, "sticky_piston[facing=up]"], [1, 0, 0, "lever[face=wall,facing=east]"], [0, 1, 0, "slime_block"], [0, 8, 0, "sand"], [0, 9, 0, "gravel"]], [T(12), { use: [1, 0, 0] }, T(4), { use: [1, 0, 0] }, T(30)], "wake");
+add("down piston 6", [[0, 0, 0, "stone"], [0, 9, 0, "piston[facing=down]"], [1, 9, 0, "lever[face=wall,facing=east]"], [-1, 5, 0, "stone"], [0, 6, 0, "sand"], [0, 5, 0, "sand"], [0, 8, 0, "red_sand"]], [T(6), { use: [1, 9, 0] }, T(4), { use: [1, 9, 0] }, T(30)], "wake");
+add("observer sees", [[0, 0, 0, "stone"], [1, 4, 0, "observer[facing=west]"], [2, 4, 0, "redstone_lamp"], [0, 4, 0, "sand"], [1, 1, 0, "observer[facing=west]"], [2, 1, 0, "redstone_wire"], [2, 0, 0, "stone"]], [T(40)], "wake");
+add("powder rain into water", [[0, 0, 0, "stone"], [0, 1, 0, "oak_stairs[waterlogged=true]"], [1, 3, 0, "oak_leaves[waterlogged=true,persistent=true]"], [0, 8, 0, "red_concrete_powder"], [0, 9, 0, "blue_concrete_powder"]], [T(60)], "wake");
+add("water spreads", [...row(-9, 9, 0, -3, "stone"), ...row(-9, 9, 0, -2, "stone"), ...row(-9, 9, 0, -1, "stone"), ...row(-9, 9, 0, 0, "stone"), ...row(-9, 9, 0, 1, "stone"), ...row(-9, 9, 0, 2, "stone"), ...row(-9, 9, 0, 3, "stone")], [{ put: [0, 1, 0, "water"] }, T(60), { put: [0, 1, 0, "air"] }, T(80)], "wake");
+add("lava spreads", [...row(-5, 5, 0, -3, "stone"), ...row(-5, 5, 0, -2, "stone"), ...row(-5, 5, 0, -1, "stone"), ...row(-5, 5, 0, 0, "stone"), ...row(-5, 5, 0, 1, "stone"), ...row(-5, 5, 0, 2, "stone"), ...row(-5, 5, 0, 3, "stone")], [{ put: [0, 1, 0, "lava"] }, T(160), { put: [0, 1, 0, "air"] }, T(400)], "wake");
+add("water seeks a hole", [[3, -1, 1, "stone"], ...row(-5, 5, 0, -3, "stone"), ...row(-5, 5, 0, -2, "stone"), ...row(-5, 5, 0, -1, "stone"), ...row(-5, 5, 0, 0, "stone"), ...row(-5, 2, 0, 1, "stone"), [4, 0, 1, "stone"], [5, 0, 1, "stone"], ...row(-5, 5, 0, 2, "stone"), ...row(-5, 5, 0, 3, "stone")], [{ put: [0, 1, 0, "water"] }, T(60)], "wake");
+add("water falls", [...row(-5, 5, 0, -3, "stone"), ...row(-5, 5, 0, -2, "stone"), ...row(-5, 5, 0, -1, "stone"), ...row(-5, 5, 0, 0, "stone"), ...row(-5, 5, 0, 1, "stone"), ...row(-5, 5, 0, 2, "stone"), ...row(-5, 5, 0, 3, "stone"), [0, 6, 0, "stone"]], [{ put: [0, 7, 0, "water"] }, T(100)], "wake");
+add("two sources make a third", [...row(-1, 4, 0, -1, "stone"), ...row(-1, 4, 0, 0, "stone"), ...row(-1, 4, 0, 1, "stone"), [0, 1, -1, "stone"], [1, 1, -1, "stone"], [2, 1, -1, "stone"], [-1, 1, 0, "stone"], [3, 1, 0, "stone"], [0, 1, 1, "stone"], [1, 1, 1, "stone"], [2, 1, 1, "stone"]], [{ put: [0, 1, 0, "water"] }, { put: [2, 1, 0, "water"] }, T(40)], "wake");
+add("washes redstone", [...row(-5, 5, 0, -2, "stone"), ...row(-5, 5, 0, -1, "stone"), ...row(-5, 5, 0, 0, "stone"), ...row(-5, 5, 0, 1, "stone"), ...row(-5, 5, 0, 2, "stone"), [1, 1, 0, "redstone_wire"], [2, 1, 0, "repeater"], [-1, 1, 0, "redstone_torch"], [-2, 1, 0, "oak_slab"], [0, 1, 1, "oak_fence"], [0, 1, -1, "iron_trapdoor"]], [{ put: [0, 1, 0, "water"] }, T(60)], "wake");
+add("water meets lava", [...row(-5, 5, 0, -2, "stone"), ...row(-5, 5, 0, -1, "stone"), ...row(-5, 5, 0, 0, "stone"), ...row(-5, 5, 0, 1, "stone"), ...row(-5, 5, 0, 2, "stone")], [{ put: [-3, 1, 0, "lava"] }, T(70), { put: [3, 1, 0, "water"] }, T(100)], "wake");
+add("lava onto water", [...row(-3, 3, 0, -2, "stone"), ...row(-3, 3, 0, -1, "stone"), ...row(-3, 3, 0, 0, "stone"), ...row(-3, 3, 0, 1, "stone"), ...row(-3, 3, 0, 2, "stone"), [0, 5, 0, "stone"], [0, 1, 0, "water"]], [{ put: [0, 6, 0, "lava"] }, T(300)], "wake");
+add("bubble column soul_sand", [[0, 0, 0, "soul_sand"], [0, 1, -1, "glass"], [0, 1, 1, "glass"], [0, 2, -1, "glass"], [0, 2, 1, "glass"], [0, 3, -1, "glass"], [0, 3, 1, "glass"], [0, 4, -1, "glass"], [0, 4, 1, "glass"], [0, 5, -1, "glass"], [0, 5, 1, "glass"], [0, 6, -1, "glass"], [0, 6, 1, "glass"], [0, 7, -1, "glass"], [0, 7, 1, "glass"], [-1, 1, 0, "glass"], [1, 1, 0, "glass"], [-1, 2, 0, "glass"], [1, 2, 0, "glass"], [-1, 3, 0, "glass"], [1, 3, 0, "glass"], [-1, 4, 0, "glass"], [1, 4, 0, "glass"], [-1, 5, 0, "glass"], [1, 5, 0, "glass"], [-1, 6, 0, "glass"], [1, 6, 0, "glass"], [-1, 7, 0, "glass"], [1, 7, 0, "glass"], [0, 1, 0, "water"], [0, 2, 0, "water"], [0, 3, 0, "water"], [0, 4, 0, "water"], [0, 5, 0, "water"], [0, 6, 0, "water"], [0, 7, 0, "water"]], [T(40), { put: [0, 12, 0, "sand"] }, T(60), { put: [0, 0, 0, "stone"] }, T(60)], "wake");
+add("bubble column magma_block", [[0, 0, 0, "magma_block"], [0, 1, -1, "glass"], [0, 1, 1, "glass"], [0, 2, -1, "glass"], [0, 2, 1, "glass"], [0, 3, -1, "glass"], [0, 3, 1, "glass"], [0, 4, -1, "glass"], [0, 4, 1, "glass"], [0, 5, -1, "glass"], [0, 5, 1, "glass"], [0, 6, -1, "glass"], [0, 6, 1, "glass"], [0, 7, -1, "glass"], [0, 7, 1, "glass"], [-1, 1, 0, "glass"], [1, 1, 0, "glass"], [-1, 2, 0, "glass"], [1, 2, 0, "glass"], [-1, 3, 0, "glass"], [1, 3, 0, "glass"], [-1, 4, 0, "glass"], [1, 4, 0, "glass"], [-1, 5, 0, "glass"], [1, 5, 0, "glass"], [-1, 6, 0, "glass"], [1, 6, 0, "glass"], [-1, 7, 0, "glass"], [1, 7, 0, "glass"], [0, 1, 0, "water"], [0, 2, 0, "water"], [0, 3, 0, "water"], [0, 4, 0, "water"], [0, 5, 0, "water"], [0, 6, 0, "water"], [0, 7, 0, "water"]], [T(40), { put: [0, 12, 0, "sand"] }, T(60), { put: [0, 0, 0, "stone"] }, T(60)], "wake");
+add("geyser", [[0, -1, 0, "lava"], [0, 0, 0, "potent_sulfur"], [0, 1, -1, "glass"], [0, 1, 1, "glass"], [0, 2, -1, "glass"], [0, 2, 1, "glass"], [0, 3, -1, "glass"], [0, 3, 1, "glass"], [0, 4, -1, "glass"], [0, 4, 1, "glass"], [0, 5, -1, "glass"], [0, 5, 1, "glass"], [0, 6, -1, "glass"], [0, 6, 1, "glass"], [0, 7, -1, "glass"], [0, 7, 1, "glass"], [-1, 1, 0, "glass"], [1, 1, 0, "glass"], [-1, 2, 0, "glass"], [1, 2, 0, "glass"], [-1, 3, 0, "glass"], [1, 3, 0, "glass"], [-1, 4, 0, "glass"], [1, 4, 0, "glass"], [-1, 5, 0, "glass"], [1, 5, 0, "glass"], [-1, 6, 0, "glass"], [1, 6, 0, "glass"], [-1, 7, 0, "glass"], [1, 7, 0, "glass"], [0, 1, 0, "water"], [0, 2, 0, "water"]], [T(10), { put: [0, 8, 0, "sand"] }, T(200)], "wake");
+
+for (const up of [2, 3, 4, 6]) add(`sand onto powder snow from ${up} up`, [[0, Y, 0, "powder_snow"], [0, Y + up, 0, "sand"]], [T(40)], "wake");
+add("snow on scaffolding", [[0, Y, 0, "scaffolding[distance=0]"], [0, Y + 1, 0, "snow"]], [{ put: [1, Y + 1, 0, "stone"] }, T(10)], "wake");
+add("sand through a cobweb onto powder snow", [[0, Y, 0, "powder_snow"], [0, Y + 2, 0, "cobweb"], [0, Y + 5, 0, "sand"]], [T(160)], "wake");
+
+// blocks that look different beside others, and what hangs on them
+const EYES = [[1, Y + 1, 0, "observer[facing=down]"], [1, Y + 2, 0, "redstone_wire"]];
+add("stairs turn a corner", [...floor(5), [1, Y, 0, "oak_stairs[facing=east]"], ...EYES], [{ put: [2, Y, 0, "stone_stairs[facing=north]"] }, T(6), { put: [2, Y, 0, "air"] }, T(6), { put: [0, Y, 0, "oak_stairs[facing=south]"] }, T(6), { put: [0, Y, 0, "oak_stairs[facing=south,half=top]"] }, T(6)]);
+add("stairs in a row beside a corner", [...floor(5), [1, Y, 0, "oak_stairs[facing=east]"], [1, Y, 1, "oak_stairs[facing=east]"], [1, Y, -1, "oak_stairs[facing=east]"]], [{ put: [2, Y, 0, "oak_stairs[facing=north]"] }, T(4), { put: [1, Y, 1, "air"] }, T(4), { put: [1, Y, -1, "air"] }, T(4)]);
+add("mushroom blocks lose their skin", [...floor(5), LV, P(1), [2, Y, 0, "mushroom_stem"], [4, Y, 0, "mushroom_stem"], [4, Y + 1, 0, "observer[facing=down]"], [3, Y, 1, "red_mushroom_block"], [4, Y - 1, 0, "mushroom_stem"]], onOff(0, Y, 0, 10));
+add("grass under snow", [[0, Y, 0, "grass_block"], [1, Y, 0, "podzol"]], [{ put: [0, Y + 1, 0, "snow_block"] }, T(3), { put: [1, Y + 1, 0, "snow"] }, T(3), { put: [0, Y + 1, 0, "air"] }, T(3)]);
+add("campfire over hay", [[0, Y, 0, "stone"], [0, Y + 1, 0, "campfire"]], [{ put: [0, Y, 0, "hay_block"] }, T(3), { put: [0, Y, 0, "stone"] }, T(3)]);
+const HANGS = [["ladder[facing=east]", 1, 0], ["wall_torch[facing=east]", 1, 0], ["soul_wall_torch[facing=east]", 1, 0], ["oak_wall_sign[facing=east]", 1, 0], ["red_wall_banner[facing=east]", 1, 0], ["lantern", 0, 1], ["oak_sign", 0, 1], ["red_banner", 0, 1], ["white_candle", 0, 1], ["lantern[hanging=true]", 0, -1], ["oak_hanging_sign", 0, -1],
+  ["oak_wall_hanging_sign[facing=south]", 1, 0], ["amethyst_cluster[facing=up]", 0, 1], ["ladder[facing=east,waterlogged=true]", 1, 0]];
+for (const [what, dx, dy] of HANGS) add("its hold goes: " + what, [[0, Y, 0, "stone"], [dx, Y + dy, 0, what]], [T(2), { put: [0, Y, 0, "glass"] }, T(2), { put: [0, Y, 0, "oak_slab"] }, T(2), { put: [0, Y, 0, "air"] }, T(8)]);
+
+// daylight detectors: the time, the weather, and what stands over them
+const DD = "daylight_detector", sunny = (name, blocks, sky, steps, mode) => { add("daylight detector " + name, blocks, steps, mode); cases[cases.length - 1].script.sky = sky; };
+const EYE = [...floor(4), [1, Y, 0, DD], [2, Y, 0, "redstone_wire"], [3, Y, 0, "redstone_lamp"]];
+for (const [name, time] of [["at noon", 6000], ["in the morning", 23500], ["at nightfall", 11900], ["when it gets dark", 13300]]) sunny(name, EYE, [time, "clear"], [T(45), { use: [1, Y, 0] }, T(45)], "wake");
+sunny("through a whole evening", EYE, [11000, "clear"], [T(3000)], "wake");
+sunny("in rain, then thunder", EYE, [6000, "clear"], [T(25), { sky: [6000, "rain", true] }, T(130), { sky: [6000, "thunder", true] }, T(130), { sky: [6000, "clear", true] }, T(130), { sky: [18000, "thunder"] }, T(30)], "wake");
+// a room four high with walls of stone, its roof whole but for what's given
+const room = (r, over) => { const o = []; for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) for (let y = -1; y <= 4; y++) if (y < 0 || y > 3 || Math.abs(x) === r || Math.abs(z) === r) o.push([x, Y + y, z, "stone"]); return [...o.filter(b => !over.some(c => c[0] === b[0] && c[1] === b[1] && c[2] === b[2])), ...over.filter(b => b[3])]; };
+for (const [name, r, over] of [["in a shut room", 3, []], ["under a hole in the roof", 3, [[2, Y + 4, 1, null]]], ["far from a hole", 6, [[5, Y + 4, 5, null]]], ["under glass", 3, [[0, Y + 4, 0, "glass"]]], ["under tinted glass", 3, [[0, Y + 4, 0, "tinted_glass"]]],
+  ["under leaves", 3, [[0, Y + 4, 0, "oak_leaves[persistent=true]"]]], ["under a slab", 3, [[0, Y + 4, 0, "stone_slab[type=bottom]"]]], ["beside a slab in the wall", 3, [[3, Y, 0, "stone_slab[type=bottom]"]]], ["behind stairs", 3, [[3, Y + 1, 0, "oak_stairs[facing=east]"]]],
+  ["behind stairs the other way", 3, [[3, Y + 1, 0, "oak_stairs[facing=west]"]]], ["under water", 3, [[0, Y + 4, 0, "glass"], [0, Y + 5, 0, "ice"]]], ["with a door", 3, [[3, Y, 0, "oak_door[facing=east,half=lower]"], [3, Y + 1, 0, "oak_door[facing=east,half=upper]"]]]])
+  sunny(name, [...room(r, over), [0, Y, 0, DD], [1, Y, 0, "redstone_wire"], [-1, Y, 0, DD + "[inverted=true]"]], [6000, "clear"], [T(45)]);
+sunny("under a piston's block", [...floor(5), [1, Y, 0, DD], ...room(3, [[0, Y + 4, 0, null]]).map(([x, y, z, s]) => [x + 1, y + 10, z, s]), [4, Y, 0, "redstone_lamp"]], [6000, "clear"], [T(25), { put: [1, Y + 14, 0, "stone"] }, T(25), { put: [1, Y + 14, 0, "air"] }, T(25)]);
+
+// items: thrown, lying, afloat, stuck, burning, joining, taken in, on plates and in strings, dropped by what breaks. Written with
+// their floor at y 0 and set down like the rest
+{
+  const floor = (b, r = 3, y = 0) => { const o = []; for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) o.push([x, y, z, b]); return o; }, t = n => ({ tick: n });
+  const down = p => [p[0], p[1] + Y - 1, ...p.slice(2)];
+  const add = (name, blocks, steps) => cases.push({ name: "item: " + name, script: { mode: "raw", blocks: blocks.map(down), steps: steps.map(s => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, k === "tick" ? v : down(v)]))) } });
+  add("falls on stone", floor("stone"), [{ drop: [.5, 3, .5, 0, 0, 0, "stick", 1] }, t(60)]);
+  for (const b of ["stone", "ice", "blue_ice", "slime_block", "honey_block", "soul_sand", "oak_slab", "white_bed"]) add("slides on " + b, floor(b), [{ drop: [-1.3, 2, -.7, .15, .1, .08, "stick", 3] }, t(90)]);
+  add("two join", floor("stone"), [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 3] }, { drop: [.7, 2, .9, 0, 0, 0, "stick", 5] }, t(90)]);
+  add("many join", floor("stone"), [...Array(6)].map((_, i) => ({ drop: [.2+i*.31, 2+i*.4, .5, 0, 0, 0, "stick", 3+i%3*20] })).concat([t(120)]));
+  add("cobweb", floor("stone").concat([[0, 1, 0, "cobweb"], [0, 2, 0, "cobweb"]]), [{ drop: [.5, 4, .5, 0, 0, 0, "stick", 3] }, t(120)]);
+  add("stuck in stone", floor("stone").concat([[0, 1, 0, "stone"], [1, 1, 0, "stone"]]), [{ drop: [.4, 1.4, .45, 0, 0, 0, "stick", 3] }, t(60)]);
+  for (const [n, h] of [["hopper", "hopper"], ["locked hopper", "hopper[enabled=false]"]]) add(n + " takes", floor("stone").concat([[0, 1, 0, h]]), [{ drop: [.5, 3, .5, 0, 0, 0, "stick", 3] }, { drop: [.5, 4, .5, 0, 0, 0, "stone", 64] }, t(60)]);
+  add("hopper chain", floor("stone").concat([[0, 1, 0, "hopper[facing=east]"], [1, 1, 0, "hopper[facing=east]"], [2, 1, 0, "chest"]]), [...Array(5)].map((_, i) => ({ drop: [.5, 3+i, .5, 0, 0, 0, "stick", 3] })).concat([t(100)]));
+  add("hopper under slab, soul sand", floor("hopper", 1).concat(floor("soul_sand", 1, 1)), [{ drop: [.5, 3, .5, 0.1, 0, 0, "stick", 3] }, t(60)]);
+  add("hopper under stone", floor("hopper", 1).concat(floor("stone", 1, 1)), [{ drop: [.5, 3, .5, 0.1, 0, 0, "stick", 3] }, t(60)]);
+  add("full hopper", [[0, 0, 0, "hopper", [0, 1, 2, 3, 4].map(i => [i, "stick", 62])], [0, -1, 0, "stone"]], [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 40] }, t(60)]);
+  for (const f of ["east", "up", "down", "north"]) for (const k of ["dropper", "dispenser"]) add(`${k} throws ${f}`, floor("stone").concat([[0, 2, 0, `${k}[facing=${f}]`, [[0, "stick", 5]]]]), [{ put: [0, 3, 0, "redstone_block"] }, t(70)]);
+  for (const p of ["oak_pressure_plate", "stone_pressure_plate", "heavy_weighted_pressure_plate", "light_weighted_pressure_plate"]) add("on " + p, floor("stone").concat([[0, 1, 0, p]]), [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 40] }, { drop: [.4, 2.4, .5, 0, 0, 0, "stone", 40] }, t(60)]);
+  add("string", floor("stone").concat([[-1, 1, 0, "tripwire_hook[facing=east,attached=true]"], [0, 1, 0, "tripwire[attached=true,east=true,west=true]"], [1, 1, 0, "tripwire_hook[facing=west,attached=true]"], [-2, 1, 0, "stone"], [2, 1, 0, "stone"]]), [{ drop: [.5, 2, .5, 0, 0, 0, "stick", 40] }, t(60)]);
+  add("water", floor("stone", 4).concat([[-3, 1, 0, "water"]]), [t(40), { drop: [-2.5, 2, .5, 0, 0, 0, "stick", 40] }, { drop: [1.5, 2, 1.5, 0, 0, 0, "stick", 40] }, t(120)]);
+  add("still water", floor("stone", 3).concat(floor("water", 2, 1), floor("water", 2, 2), floor("stone", 3, 1).filter(([x, , z]) => Math.max(Math.abs(x), Math.abs(z)) === 3), floor("stone", 3, 2).filter(([x, , z]) => Math.max(Math.abs(x), Math.abs(z)) === 3)), [{ drop: [.5, 5, .5, .05, 0, 0.02, "stick", 40] }, { drop: [.5, 1.2, 1.5, 0, 0, 0, "stone", 40] }, t(120)]);
+  for (const b of ["water[level=8]", "water[level=3]"]) add("in " + b, floor("stone", 2).concat([[0, 1, 0, b], [0, 2, 0, "water[level=8]"], [0, 3, 0, "water"], [1, 1, 0, "stone"]]), [{ drop: [.5, 2.5, .5, 0, 0, 0, "stick", 40] }, t(60)]);
+  for (const b of ["lava", "fire", "soul_fire", "cactus", "lava_cauldron", "sweet_berry_bush", "campfire", "magma_block"]) add("in " + b, floor("netherrack", 2).concat([[0, 1, 0, b]]), [{ drop: [.5, 3, .5, 0, 0, 0, "stick", 40] }, { drop: [.5, 4, .5, 0, 0, 0, "netherite_ingot", 4] }, t(100)]);
+  add("powder snow", floor("stone").concat([[0, 1, 0, "powder_snow"], [0, 2, 0, "powder_snow"]]), [{ drop: [.5, 7, .5, 0, 0, 0, "stick", 40] }, { drop: [.5, 3.5, .5, 0, 0, 0, "stone", 40] }, t(60)]);
+  for (const b of ["torch", "redstone_torch", "repeater", "comparator", "redstone_wire", "rail", "white_carpet", "oak_sign", "oak_pressure_plate", "lantern", "shelf_mushroom", "candle", "poppy", "snow[layers=3]", "oak_door"]) add("breaks " + b, floor("stone").concat([[0, 1, 0, b]]), [{ put: [0, 0, 0, "air"] }, t(40)]);
+  add("piston breaks", floor("stone").concat([[0, 1, 0, "piston[facing=east]"], [1, 1, 0, "redstone_wire"]]), [{ put: [-1, 1, 0, "redstone_block"] }, t(40)]);
+  for (const b of ["chest", "barrel", "hopper", "dropper", "dispenser", "furnace"]) add("spills " + b, floor("stone").concat([[0, 1, 0, b, [[0, "stone", 64], [2, "stick", 7]]]]), [{ put: [0, 1, 0, "air"] }, t(60)]);
+  for (const b of ["shulker_box", "red_shulker_box"]) add("piston pops " + b, floor("stone").concat([[0, 1, 0, "piston[facing=east]"], [1, 1, 0, b, [[0, "stone", 64], [20, "stick", 7]]]]), [{ put: [-1, 1, 0, "redstone_block"] }, t(60)]);
+  add("shulker pops into hopper into dispenser", floor("stone").concat([[0, 2, 0, "piston[facing=down]"], [0, 1, 0, "shulker_box", [[0, "stone", 64], [20, "stick", 7]]], [0, 0, 0, "hopper[facing=down]"], [0, -1, 0, "dispenser[facing=down]"], [0, -3, 0, "stone"]]), [{ put: [1, 2, 0, "redstone_block"] }, t(30), { put: [1, -1, 0, "redstone_block"] }, t(20)]);
+  for (const f of ["north", "up", "down"]) add("frame falls " + f, floor("stone").concat([[0, 3, 0, "stone"], [0, 3+(f === "up")-(f === "down"), f === "north" ? -1 : 0, `item_frame[facing=${f}]`, [[0, "stone", 1]]]]), [{ put: [0, 3, 0, "air"] }, t(160)]);
+  add("sand on torch", floor("stone").concat([[0, 1, 0, "torch"], [0, 5, 0, "sand"], [0, 4, 0, "stone"]]), [{ put: [0, 4, 0, "air"] }, t(60)]);
+  add("jukebox", floor("stone").concat([[0, 1, 0, "jukebox"]]), [{ use: [0, 1, 0, "music_disc_13"] }, t(3), { use: [0, 1, 0] }, t(40), { use: [0, 1, 0, "music_disc_13"] }, t(3), { put: [0, 1, 0, "air"] }, t(40)]);
+  add("lectern", floor("stone").concat([[0, 1, 0, "lectern[facing=east]"]]), [{ use: [0, 1, 0, "written_book:15"] }, t(3), { put: [0, 1, 0, "air"] }, t(40)]);
+  for (const b of ["stone", "slime_block", "honey_block"]) for (const f of ["east", "up"]) add(`piston with ${b} ${f}`, floor("stone").concat([[0, 1, 0, `sticky_piston[facing=${f}]`], [f === "east", 1+(f === "up"), 0, b]].map(q => [+q[0], ...q.slice(1)])), [{ drop: [1.5, 3.2, .5, 0, 0, 0, "stick", 4] }, { drop: [2.3, 1.2, .5, 0, 0, 0, "stone", 4] }, { drop: [.5, 3.2, .5, 0, 0, 0, "dirt", 4] }, t(20), { put: [-1, 1, 0, "redstone_block"] }, t(12), { put: [-1, 1, 0, "air"] }, t(40)]);
+  add("bubbles", floor("stone", 2).concat([[0, 0, 0, "soul_sand"], ...[1, 2, 3, 4].flatMap(y => [[0, y, 0, "bubble_column[drag=false]"], [1, y, 0, "stone"], [-1, y, 0, "stone"], [0, y, 1, "stone"], [0, y, -1, "stone"]])]), [{ drop: [.5, 1.2, .5, 0, 0, 0, "stick", 4] }, t(80)]);
+  add("a bottle over a string into a dispenser's way", floor("stone").concat([[0, 2, 0, "dispenser[facing=east]", [[0, "glass_bottle", 4], [3, "stick", 60]]], [2, 1, -1, "tripwire_hook[facing=south,attached=true]"], [2, 1, 0, "tripwire[attached=true,north=true,south=true]"], [2, 1, 1, "tripwire_hook[facing=north,attached=true]"], [2, 1, -2, "stone"], [2, 1, 2, "stone"], [3, 1, 2, "redstone_lamp"]]), [{ put: [0, 3, 0, "redstone_block"] }, t(30), { put: [0, 3, 0, "air"] }, t(6), { put: [0, 3, 0, "redstone_block"] }, t(60)]);
+  // crafters
+  const nine = (...ids) => ids.map((id, i) => id && [i, ...[].concat(id)]).filter(Boolean).map(([i, id, n = 1]) => [i, id, n]), pulse = [{ put: [0, 2, 0, "redstone_block"] }, t(12), { put: [0, 2, 0, "air"] }, t(8)];
+  const crafts = (name, held, ahead, times = 1) => add("crafter: " + name, floor("stone").concat([[0, 1, 0, "crafter[orientation=east_up]", nine(...held)], ...(ahead ? [[1, 1, 0, ...ahead]] : []), [0, 1, 1, "comparator[facing=north]"], [0, 1, 2, "redstone_wire"]]), [...Array(times)].flatMap(() => pulse).concat([t(40)]));
+  crafts("planks thrown out", [["oak_log", 3]], null, 4);
+  crafts("into a chest", [["oak_log", 3]], ["chest"], 4);
+  crafts("into a hopper with no room", [["oak_log", 3]], ["hopper[enabled=false]", [0, 1, 2, 3, 4].map(i => [i, "oak_planks", 63])], 3);
+  crafts("into a crafter", [["oak_log", 9]], ["crafter[orientation=east_up]", [[1, "shut", 1], [4, "stick", 1]]], 9);
+  crafts("nothing by these", ["oak_log", "stone"], ["chest"]);
+  crafts("a cake and its buckets", ["milk_bucket", "milk_bucket", "milk_bucket", "sugar", "egg", "sugar", "wheat", "wheat", "wheat"], ["chest"]);
+  crafts("a cake and its buckets thrown out", ["milk_bucket", "milk_bucket", "milk_bucket", "sugar", "egg", "sugar", "wheat", "wheat", "wheat"], null);
+  crafts("honey and its bottles", [["honey_bottle", 2], ["honey_bottle", 2], null, ["honey_bottle", 2], ["honey_bottle", 2]], null, 3);
+  crafts("a dyed box keeps what's in it", ["shulker_box(0.stone.3+4.dirt.1)", "red_dye"], null);
+  crafts("a dispenser", ["cobblestone", "cobblestone", "cobblestone", "cobblestone", "bow", "cobblestone", "cobblestone", "redstone", "cobblestone"], ["chest"], 2);
+  for (const n of [1, 2, 3, 4]) crafts("rockets of " + n, ["paper", ...Array(n).fill("gunpowder")], ["chest"]);
+}
+// sculk sensors: how long a sound takes and how strong it comes out, wool, two sounds at once, calibrated ones, resting, amethyst
+const SS = "sculk_sensor", CS = "calibrated_sculk_sensor", PULL = "lever[face=floor]", ears = (n, ear = SS) => [...floor(n + 3), [0, Y, 0, PULL], [n, Y, 0, ear], [n + 1, Y, 0, "redstone_wire"], [n + 2, Y, 0, "redstone_lamp"]];
+for (const n of [1, 2, 5, 8, 9]) add(`sculk sensor ${n} from a lever`, ears(n), onOff(0, Y, 0, 60), "wake");
+for (const n of [3, 8, 13, 16, 17]) add(`calibrated sculk sensor ${n} from a lever`, ears(n, CS + "[facing=west]"), onOff(0, Y, 0, 40), "wake");
+add("a sculk sensor hears nothing while it's on or resting", ears(3), [{ use: [0, Y, 0] }, T(20), { use: [0, Y, 0] }, T(18), { use: [0, Y, 0] }, T(6), { use: [0, Y, 0] }, T(60)], "wake");
+for (const s of ["white_wool", "white_wool_slab", "white_wool_slab[type=double]", "white_wool_stairs", "white_carpet", "glass", "stone"]) add(`${s} between a lever and a sculk sensor`, [...ears(4), [2, Y, 0, s]], onOff(0, Y, 0, 60), "wake");
+add("wool beside the line to a sculk sensor", [...ears(4), ...floor(5, 1, 0, 1), [2, Y, 1, "white_wool"], [2, Y + 1, 0, "white_wool"]], onOff(0, Y, 0, 60), "wake");
+for (const [x, y, z] of [[3, 0, 3], [3, 3, 3], [2, 1, 4], [4, 2, 1]]) for (const at of [[1, 0, 1], [1, 1, 1], [2, 1, 2], [2, 0, 1]]) add(`wool at ${at} on a slant to ${[x, y, z]}`, [...floor(6, 6), [0, Y, 0, PULL], [x, Y + y - 1, z, "stone"], [x, Y + y, z, SS], [at[0], Y + at[1], at[2], "white_wool"]], [{ use: [0, Y, 0] }, T(20)], "wake");
+for (const s of ["white_wool", "white_wool_slab", "white_wool_stairs", "stone", "sand"]) add(`a piston and ${s} by a sculk sensor`, [...floor(8), [0, Y, 0, PULL], [1, Y, 0, "piston[facing=east]"], [2, Y, 0, s], [6, Y, 0, SS]], [{ use: [0, Y, 0] }, T(60), { put: [3, Y, 0, "white_carpet"] }, T(3), { use: [0, Y, 0] }, T(50)], "wake");
+add("two sounds in one tick, the nearer heard", [...floor(10), [0, Y, 0, PULL], [4, Y, 0, SS], [6, Y, 0, "note_block"], [5, Y, 0, "comparator[facing=west]"]], [{ use: [0, Y, 0] }, { use: [6, Y, 0] }, T(60), { use: [6, Y, 0] }, { use: [0, Y, 0] }, T(60)], "wake");
+add("two sounds as near, the higher heard", [...floor(10, 2), [0, Y, 0, PULL], [3, Y, 0, SS], [6, Y, 0, "composter[level=8]"], [3, Y, 1, "comparator[facing=north]"]], [{ use: [0, Y, 0] }, { use: [6, Y, 0] }, T(60), { use: [6, Y, 0] }, { use: [0, Y, 0] }, T(60)], "wake");
+for (const power of [15, 12, 10, 9, 6]) add(`calibrated sculk sensor with ${power} at its back`, [...floor(20, 5), [0, Y, 0, PULL], [4, Y, 0, CS + "[facing=south]"], [4, Y, 1, "redstone_wire"], [3, Y, 0, "comparator[facing=east]"], ...Array.from({ length: 16 - power }, (_, i) => [4 + i, Y, -1, "redstone_wire"]), [4 + 16 - power, Y, -1, "redstone_block"], ...floor(20, 1, 0, -1)], [T(2), ...onOff(0, Y, 0, 40), { put: [2, Y, 2, "stone"] }, { put: [2, Y, 2, "air"] }, T(30)], "wake");
+add("amethyst sounds on to the next sculk sensor", [...floor(16), [0, Y, 0, PULL], [4, Y, 0, SS], [5, Y, 0, "amethyst_block"], [11, Y, 0, SS], [12, Y, 0, "comparator[facing=west]"], [13, Y, 0, "redstone_wire"]], onOff(0, Y, 0, 70), "wake");
+add("a sculk sensor powers the block under it", [...floor(8), [0, Y, 0, PULL], [3, Y, 0, "stone"], [3, Y + 1, 0, SS], [4, Y, 0, "redstone_wire"], [2, Y, 0, "redstone_wall_torch[facing=west]"]], onOff(0, Y, 0, 60), "wake");
+add("a sculk sensor taken while it's on", [...ears(3), [3, Y - 1, 0, "glass"]], [{ use: [0, Y, 0] }, T(8), { put: [3, Y, 0, "air"] }, T(8), { put: [3, Y, 0, SS] }, T(8), { use: [0, Y, 0] }, T(50)], "wake");
+add("a piston pushes a sculk sensor", [...floor(8), [0, Y, 0, PULL], [1, Y, 0, "piston[facing=east]"], [2, Y, 0, SS], [5, Y, 0, SS]], onOff(0, Y, 0, 60), "wake");
+for (const p of ["active", "cooldown"]) add(`a sculk sensor given ${p}`, ears(3, `${SS}[sculk_sensor_phase=${p},power=${p === "active" ? 9 : 0}]`), onOff(0, Y, 0, 60), "wake");
+add("doors, trapdoors, gates and plates by a sculk sensor", [...floor(8, 2), [0, Y, 0, "oak_door[half=lower]"], [0, Y + 1, 0, "oak_door[half=upper]"], [1, Y, 0, "oak_trapdoor"], [2, Y, 0, "oak_fence_gate"], [5, Y, 0, SS], [6, Y, 0, "comparator[facing=west]"]], [0, 1, 2].flatMap(x => onOff(x, Y, 0, 60)), "wake");
+add("sand comes down by a sculk sensor", [...floor(6), [0, Y + 6, 0, "sand"], [3, Y, 0, SS], [4, Y, 0, "comparator[facing=west]"]], [T(70)], "wake");
+for (const s of ["water", "lava", "oak_slab[waterlogged=true]", "stone"]) add(`a dispenser with bottles at ${s}`, [...floor(3), [0, Y, 0, "dispenser[facing=east]", [[2, "glass_bottle", 5]]], [1, Y, 0, s], [0, Y + 1, 0, PULL]], [...onOff(0, Y + 1, 0, 8), ...onOff(0, Y + 1, 0, 8)], "wake");
+add("a water bottle filled, then made into mud", [...floor(3), [0, Y, 0, "dispenser[facing=east]", [[2, "glass_bottle", 1]]], [1, Y, 0, "water"], [0, Y + 1, 0, PULL]], [...onOff(0, Y + 1, 0, 8), { put: [1, Y, 0, "dirt"] }, ...onOff(0, Y + 1, 0, 8)], "wake");
+
+// dust in another order: Paper's EIGENCRAFT works a network out wire by wire in layers and tells the rest straight away, writing each wire
+// in the state it was first seen in (put leaves dots, so a line's end can turn back into one); each holds on every server
+add("dust order: two pistons off one line push into one place", [...floor(10, 2), [1, Y, 1, "lever[face=floor]"], ...line(2, 7, "redstone_wire", 1), [4, Y, 0, "piston[facing=east]"], [5, Y, 0, "stone"], [8, Y, 0, "piston[facing=west]"], [7, Y, 0, "oak_planks"]], onOff(1, Y, 1, 6), "put");
+add("dust order: observers watching a dust line", [...floor(9, 3), [0, Y, 1, "lever[face=floor]"], ...line(1, 7, "redstone_wire", 1), [3, Y, 0, "observer[facing=south]"], [6, Y, 0, "observer[facing=south]"], [3, Y, 2, "observer[facing=north]"], [5, Y, 2, "observer[facing=north]"]], onOff(0, Y, 1, 8), "put");
+add("dust order: dust put into a powered line and taken out", [...floor(10, 2), [0, Y, 0, "lever[face=floor]"], ...line(1, 3, "redstone_wire"), ...line(5, 3, "redstone_wire"), [8, Y, 0, "redstone_lamp"], [6, Y, 1, "piston[facing=south]"], [3, Y, 1, "redstone_lamp"]],
+  [{ use: [0, Y, 0] }, { tick: 3 }, { put: [4, Y, 0, "redstone_wire"] }, { tick: 6 }, { put: [4, Y, 0, "air"] }, { tick: 6 }, { put: [2, Y, 0, "air"] }, { tick: 6 }], "put");
+add("dust order: dust broken in a powered network", [...floor(8, 5), [0, Y, 2, "lever[face=floor]"], ...line(1, 6, "redstone_wire", 2), [3, Y, 1, "redstone_wire"], [3, Y, 0, "redstone_wire"], [3, Y, 3, "redstone_wire"], [3, Y, 4, "redstone_wire"], [5, Y, 1, "redstone_wire"], [5, Y, 0, "redstone_lamp"], [5, Y, 3, "redstone_wire"], [5, Y, 4, "piston[facing=south]"], [7, Y, 2, "redstone_lamp"]],
+  [{ use: [0, Y, 2] }, { tick: 3 }, { put: [3, Y, 2, "air"] }, { tick: 6 }, { put: [3, Y, 2, "redstone_wire"] }, { tick: 6 }, { put: [4, Y, 2, "air"] }, { tick: 6 }, { use: [0, Y, 2] }, { tick: 6 }], "put");
+add("dust order: up and down steps, torches on the blocks under it", [...floor(10, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "redstone_wire"], [2, Y, 1, "stone"], [2, Y + 1, 1, "redstone_wire"], [3, Y, 1, "stone"], [3, Y + 1, 1, "stone"], [3, Y + 2, 1, "redstone_wire"], [4, Y, 1, "stone"], [4, Y + 1, 1, "redstone_wire"], [5, Y, 1, "redstone_wire"], [6, Y, 1, "stone"], [6, Y + 1, 1, "redstone_wire"], [7, Y, 1, "redstone_wire"], [8, Y, 1, "redstone_lamp"],
+  [2, Y, 0, "redstone_wall_torch[facing=north]"], [3, Y + 1, 2, "redstone_wall_torch[facing=south]"], [4, Y, 2, "redstone_wall_torch[facing=south]"], [6, Y, 0, "redstone_wall_torch[facing=north]"], [3, Y, 0, "redstone_wall_torch[facing=north]"]], onOff(0, Y, 1, 8), "put");
+add("dust order: repeaters off a dust line into pistons", [...floor(10, 4), [0, Y, 3, "lever[face=floor]"], ...line(1, 8, "redstone_wire", 3), [3, Y, 2, "repeater[facing=south]"], [3, Y, 1, "piston[facing=north]"], [7, Y, 2, "repeater[facing=south]"], [7, Y, 1, "stone"], [6, Y, 1, "piston[facing=west]"], [6, Y, 0, "redstone_wall_torch[facing=north]"]], onOff(0, Y, 3, 8), "put");
+add("dust order: comparators and repeaters off a dust line", [...floor(10, 4), [0, Y, 3, "lever[face=floor]"], ...line(1, 8, "redstone_wire", 3), [2, Y, 2, "comparator[facing=south]"], [4, Y, 2, "repeater[facing=south]"], [6, Y, 2, "comparator[facing=south,mode=subtract]"], [8, Y, 2, "repeater[facing=south,delay=2]"],
+  ...line(2, 7, "redstone_wire", 1), [1, Y, 1, "redstone_lamp"], [5, Y, 0, "piston[facing=north]"]], onOff(0, Y, 3, 10), "put");
+add("dust order: torches under a dust line into pistons", [...floor(10, 3), [0, Y + 1, 2, "lever[face=floor]"], ...line(0, 9, "stone", 2), ...line(1, 8, "redstone_wire", 2, Y + 1), [3, Y, 1, "redstone_wall_torch[facing=north]"], [3, Y, 0, "sticky_piston[facing=east]"], [4, Y, 0, "stone"], [7, Y, 1, "redstone_wall_torch[facing=north]"], [7, Y, 0, "sticky_piston[facing=west]"], [6, Y, 0, "oak_planks"]], onOff(0, Y + 1, 2, 8), "put");
+for (const n of ["dust order: repeaters off a dust line into pistons", "dust order: torches under a dust line into pistons"]) { const c = cases.find(c => c.name === n); add(n + ", woken", c.script.blocks, c.script.steps, "wake"); }
+
+// builds people reported as going otherwise on Paper, with the number of the report there; each holds on every server. What shows them:
+// hopper-check as high as hopper-transfer (#14392: everything skips the lower hopper), hopper-amount over 1 (#12847), cooldown-when-full (#13018)
+const LW = [0, Y, 1, "lever[face=wall,facing=west]"], railed = (p, r, n) => [...floor(8, 3), LW, [1, Y, 1, p], ...line(2, n, "slime_block", 1), ...line(2, n, r + "[shape=east_west]", 1, Y + 1)];
+add("reported: rails on slime pushed by a piston (Paper #5561)", railed("piston[facing=east]", "rail", 3), onOff(0, Y, 1, 20));
+add("reported: powered rails on slime pushed and pulled", railed("sticky_piston[facing=east]", "powered_rail", 2), onOff(0, Y, 1, 20));
+const ROOM1 = [0, Y, 0, "barrel", Array.from({ length: 27 }, (_, i) => [i, "dirt", i === 26 ? 63 : 64])];
+add("reported: a hopper with no room below for what it holds, and items sliding past (Paper #13018)", [...floor(4), ROOM1, [0, Y + 1, 0, "hopper[facing=down]", [[0, "stick", 1]]], ...[-1, 1, 2].map(x => [x, Y + 1, 0, "packed_ice"])],
+  [...[0, 1, 2, 3, 4].flatMap(() => [{ drop: [-0.6, Y + 2, 0.5, 0.4, 0, 0, "stone", 1] }, T(5)]), T(30)]);
+add("reported: a hopper with something in every slot under a dispenser with one thing (Paper #8441)", [...floor(4), [0, Y, 0, "hopper[facing=down]", ["stone", "dirt", "sand", "gravel", "clay"].map((n, i) => [i, n, 1])], [0, Y + 1, 0, "dispenser[facing=up]", [[0, "stick", 1]]],
+  [1, Y, 0, "stone"], [2, Y, 0, "stone"], [1, Y + 1, 0, "comparator[facing=west]"], [2, Y + 1, 0, "redstone_wire"]], [T(40)]);
+const FED = [0, Y + 2, 0, "hopper[facing=east]", [[0, "stone", 20]]], UPPER = [1, Y + 2, 0, "hopper[facing=east]"], UNDER = [1, Y + 1, 0, "hopper[facing=down]"], ENDS = [[1, Y, 0, "barrel"], [2, Y + 2, 0, "barrel"]];
+add("reported: a line of hoppers with one under it (Paper #14392)", [...floor(4), ...ENDS, UNDER, UPPER, FED], [T(180)]);
+add("reported: a line of hoppers with one under it, that one last", [...floor(4), ...ENDS, FED, UPPER, UNDER], [T(180)]);
+add("reported: a hopper feeding a crafter two things (Paper #12847)", [...floor(4), [0, Y + 1, 0, "hopper[facing=down]", [[0, "iron_ingot", 20], [1, "stick", 5]]], [0, Y, 0, "crafter[orientation=north_up]"], ...reader(1)], [T(260)]);
+
+// found by running builds people share: paths and farmland under something solid turn to dirt; a stack that joins another as it lands in water still splashes
+for (const n of ["dirt_path", "farmland"]) {
+  const on = [...floor(3), [1, Y, 0, n]], OVER = [1, Y + 1, 0];
+  for (const b of ["stone", "glass", "oak_slab", "oak_fence_gate", "redstone_wire", "oak_trapdoor"]) add(`${n} with ${b} put over it`, on, [{ put: [...OVER, b] }, T(5), { put: [...OVER, "air"] }, T(5)], "put");
+  add(`${n} with something over it from the start`, [...on, [...OVER, "stone"]], [T(5), { put: [2, Y, 0, "stone"] }, T(5), { put: [...OVER, "glass"] }, T(5)]);
+  add(`${n} with a block gone over it the same tick`, on, [{ put: [...OVER, "stone"] }, { put: [...OVER, "air"] }, T(5)], "put");
+  for (const p of ["piston", "sticky_piston"]) add(`${n} under what a ${p} moves`, [...floor(5), [1, Y, 0, n], [2, Y, 0, n], [0, Y + 1, 0, p + "[facing=east]"], [1, Y + 1, 0, "stone"], [0, Y + 2, 0, "lever[face=floor]"]], onOff(0, Y + 2, 0, 12));
+  add(`${n} with things on it, covered`, on, [{ drop: [1.95, Y + 1.2, 0.5, 0, 0, 0, "stick", 1] }, { drop: [1.5, Y + 1.2, 0.5, 0, 0, 0, "bone", 1] }, T(20), { put: [...OVER, "oak_slab[type=top]"] }, T(30)]);
+  add(`${n} turning to dirt near a sculk sensor`, [...floor(6), [1, Y, 0, n], [4, Y, 0, "sculk_sensor"], [5, Y, 0, "redstone_wire"], [0, Y + 1, 0, "observer[facing=down]"], [0, Y, 0, "stone"]], [T(5), { put: [...OVER, "stone"] }, T(60)]);
+}
+for (const [a, t, x, v, h] of [[4.67, 3, 5.11, -0.02, 1.11], [5.12, 3, 5.98, 0.12, 2.23], [5.5, 4, 6.49, 0.07, 1.54], [5.49, 7, 6.16, 0.12, 1.3], [6.16, 5, 6.15, 0.12, 1.58], [4.53, 6, 7.28, -0.04, 1.53]])
+  add(`a stack that joins another as it lands in shallow water at ${x}`, [...floor(9, 3), ...line(0, 8, "glass", 0), ...line(0, 8, "glass", 2), [8, Y, 1, "glass"], [0, Y, 1, "water"], ...[1, 2, 3, 4, 5, 6, 7].map(i => [i, Y, 1, `water[level=${i}]`])],
+    [{ drop: [a, Y + 0.3, 1.5, 0, 0, 0, "stick", 3] }, T(t), { drop: [x, Y + h, 1.5, v, 0, 0, "stick", 1] }, T(20)]);
+
+// found by random builds
+add("a waterlogged block a piston lets go of early runs over", [[0, Y, 0, "observer[facing=west]"], [1, Y, 0, "sticky_piston[facing=up]"], [-1, Y + 1, 0, "piston[facing=down]"], [-1, Y + 1, -1, "lever[face=wall,facing=north]"], [1, Y + 1, 0, "oak_slab[waterlogged=true]"], [2, Y + 1, 0, "stone"]], [{ use: [-1, Y + 1, -1] }, T(40)]);
+for (const f of ["lava", "water"]) for (const [d, n] of [[-1, "before"], [1, "after"]]) add(`an item in powder snow as ${f} comes, the snow ${n} it`, [...floor(3, 3), [1 + d, Y, 1, "powder_snow"], [1, Y, 0, "stone"], [1, Y, 2, "stone"], [1, Y + 2, 1, "stone"]],
+  [{ drop: [1.5 + d * 0.45, Y + 0.3, 1.5, 0, 0, 0, "stick", 7] }, T(20), { put: [1, Y, 1, f + "[level=8]"] }, T(10), { put: [1, Y, 1, f === "lava" ? "water" : "lava"] }, T(20)]);
+add("an item a hopper takes as it meets water", [[0, Y, 0, "hopper"], [0, Y + 2, 1, "water"]], [T(14), { drop: [0.7232, Y + 0.7147, 0.4958, 0, 0.0912, -0.077, "netherite_ingot", 64] }, T(20)], "put");
+for (const i of ["white_carpet", "white_wool", "moss_carpet", "stick"]) {
+  add(`${i} on a plate near a sculk sensor`, [...floor(5), [0, Y, 0, "oak_pressure_plate"], [3, Y, 0, "sculk_sensor"], [4, Y, 0, "redstone_lamp"]], [{ drop: [0.5, Y + 0.3, 0.5, 0, 0, 0, i, 1] }, T(60)]);
+  add(`${i} on a sculk sensor beside amethyst, another near`, [...floor(6), [1, Y, 0, "sculk_sensor"], [2, Y, 0, "amethyst_block"], [4, Y, 0, "sculk_sensor"], [5, Y, 0, "redstone_lamp"]], [{ drop: [1.5, Y + 0.7, 0.5, 0, 0, 0, i, 1] }, T(80)]);
+}
+for (const b of ["tripwire", "oak_pressure_plate", "hopper"]) add(`an item burning up in lava as it touches ${b}`, [[0, Y, 0, "stone"], [0, Y + 1, 0, "lava[level=2]"], [1, Y + 1, 0, "stone"], [-1, Y + 1, 0, "stone"], [0, Y + 1, 1, "stone"], [0, Y + 1, -1, "stone"], ...(b === "tripwire" ? [[0, Y + 2, 0, b]] : [[1, Y + 1, 0, b], [1, Y, 0, "stone"]])],
+  [{ drop: [b === "tripwire" ? 0.5 : 0.9, Y + 1.5, 0.5, 0, 0.196, 0, "string", 1] }, T(10)]);
 
 module.exports = { cases };
 
