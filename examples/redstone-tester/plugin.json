@@ -9,10 +9,13 @@
   "permissions": ["read-build", "read-selection", "read-clicks"],
   "tags": ["redstone"],
   "icon": [
-    "M4 15a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z",
-    "M12 13l4 -7",
-    "M15 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0",
-    "M8 16.5l.01 0"
+    "M9 7.5h6v6h-6z",
+    "M12 13.5v8",
+    "M12 2v2",
+    "M4 10.5h1.5",
+    "M18.5 10.5h1.5",
+    "M5.8 4.3l1.2 1.2",
+    "M18.2 4.3l-1.2 1.2"
   ],
   "homepage": "https://github.com/blockbrush/plugins/tree/main/examples/redstone-tester"
 }
