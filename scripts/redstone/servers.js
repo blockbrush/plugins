@@ -1,0 +1,54 @@
+// The servers the tester can run as, and what each sets. The simulator (core.js) takes one of these as `server`, the lab sets a
+// Paper server the same way (lab.paper), so compare.js and random.js can hold one against the other: --server <name>.
+//   vanilla  Minecraft as Mojang makes it, singleplayer and its own server alike
+//   spigot   Spigot's defaults: its hopper settings are Minecraft's own numbers, so it runs as vanilla until they're changed.
+//            Checked on Paper set the way Spigot is (Paper took those settings over), not on Spigot itself
+//   paper    Paper's defaults (docs.papermc.io): hoppers wait when what they push into or pull from has no room for the item, no piston
+//            duplication, no headless pistons
+//   vanilla-paper  Paper set back to Minecraft's own rules: for checking that the lab on Paper agrees where nothing differs
+// Every setting, with Minecraft's own value:
+//   hopperTransfer 8   ticks a hopper waits after moving something (tick-rates.hopper-transfer)
+//   hopperCheck 1      ticks it waits after a try that moved nothing (tick-rates.hopper-check); 1 is every tick
+//   hopperAmount 1     items moved at once (hopper.amount)
+//   hangingCheck 100   ticks between an item frame's looks at what holds it (tick-rates.hanging-entity-check). On Paper the first look comes
+//                      sooner, by the frame's number, so frames don't all look in the same tick
+//   whenFull false     wait hopperTransfer when the other side has no room for what it holds (hopper.cooldown-when-full)
+//   dupe true          what a piston moves is what stood there when it began, so a block taken away meanwhile goes as well (unsupported-settings.allow-piston-duplication)
+//   headless true      pistons may lose their heads (unsupported-settings.allow-headless-pistons); only explosions do that, and they aren't run
+//   redstone "VANILLA" the order dust works in (misc.redstone-implementation): VANILLA, EIGENCRAFT or ALTERNATE_CURRENT
+"use strict";
+const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA" };
+const SERVERS = {
+  vanilla: { ...VANILLA },
+  spigot: { ...VANILLA },
+  paper: { ...VANILLA, whenFull: true, dupe: false, headless: false },
+  "vanilla-paper": { ...VANILLA },
+};
+// a server by name, or settings over Minecraft's own; checked, so a plugin's panel or a file can't hand the core anything odd
+function server(s) {
+  const o = typeof s === "string" ? SERVERS[s] : { ...VANILLA, ...(s || {}) };
+  if (!o) throw new Error("No server called " + s);
+  const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
+  return { hopperTransfer: n(o.hopperTransfer, 1, 1000), hopperCheck: n(o.hopperCheck, 1, 1000), hopperAmount: n(o.hopperAmount, 1, 64), hangingCheck: n(o.hangingCheck, 1, 1000), whenFull: !!o.whenFull, dupe: o.dupe !== false,
+    headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"].includes(o.redstone) ? o.redstone : "VANILLA" };
+}
+// all but Minecraft's own run as Paper does: there every entity throws one set of dice (only how things fly changes, by chance either way)
+for (const [k, v] of Object.entries(SERVERS)) v.onPaper = k !== "vanilla";
+const same = (a, b) => Object.keys(VANILLA).every(k => a[k] === b[k]);
+// how the lab sets a Paper server for these
+const paperSettings = o => ({ "hopper-transfer": o.hopperTransfer, "hopper-check": o.hopperCheck, "hanging-check": o.hangingCheck, "hopper-amount": o.hopperAmount, "cooldown-when-full": o.whenFull,
+  "piston-duplication": o.dupe, "headless-pistons": o.headless, redstone: o.redstone });
+// for the command lines: { server, lab } from --server <name or JSON>; no --server or --server vanilla: Mojang's own server
+function fromArgs(argv) {
+  const i = argv.indexOf("--server");
+  if (i < 0) return { server: server("vanilla"), paper: false, rest: argv };
+  const v = argv[i + 1], o = server(/^\{/.test(v) ? JSON.parse(v) : v);
+  return { server: o, paper: v !== "vanilla", name: v, rest: argv.filter((_, j) => j !== i && j !== i + 1) };
+}
+// a lab for these settings: Mojang's server, or Paper set this way
+async function openLab(a) {
+  const lab = await require("./lab").open({ paper: a.paper });
+  if (a.paper) await lab.paper(paperSettings(a.server));
+  return lab;
+}
+module.exports = { VANILLA, SERVERS, server, same, paperSettings, fromArgs, openLab };

@@ -2,7 +2,7 @@
 //   circuit(seed, { kinds: [...] })   a script for compare.js, the same every time for a seed
 //   await shrink(script, fails)       a smaller script for which await fails(script) is still true
 // Command line: runs seeds core against lab, stops at the first difference, shrinks it, prints it and keeps it in failing/<seed>.json
-//   node scripts/redstone/random.js [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|sky|loose|sculk|all]
+//   node scripts/redstone/random.js [--server paper] [--from 1] [--count 500] [--kinds later|items|pistons|things|makers|rails|falls|flows|looks|sky|loose|sculk|all]
 //   later: the first kinds and comparators, observers, doors...; items: those and containers with items in them;
 //   pistons: later's and pistons, slime, honey; things: item frames and other things comparators read, with items and pistons;
 //   makers: crafters, furnaces, brewing stands, composters, with items; rails: rails, fences, panes, walls, string, leaves, scaffolding, with pistons;
@@ -462,12 +462,13 @@ module.exports = { circuit, shrink, KINDS, kindsOf, needs, mulberry32 };
 
 if (require.main === module) (async () => {
   const arg = (n, d) => { const i = process.argv.indexOf("--" + n); return i < 0 ? d : process.argv[i + 1]; };
+  const srv = require("./servers").fromArgs(process.argv);
   const from = +arg("from", 1), count = +arg("count", 500), k = arg("kinds", null);
   const kinds = kindsOf(k);
   const { compare, explain } = require("./compare"), fs = require("fs"), path = require("path");
   let core;
-  try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
-  const lab = await require("./lab").open(), t0 = Date.now(); let run = 0, agreed = 0, drops = 0;
+  try { core = await require("./core").open({ server: srv.server }); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
+  const lab = await require("./servers").openLab(srv), t0 = Date.now(); let run = 0, agreed = 0, drops = 0;
   try {
     for (let seed = from; seed < from + count; seed++) {
       const s = circuit(seed, { kinds }); run++;

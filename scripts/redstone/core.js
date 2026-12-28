@@ -126,7 +126,9 @@ class World {
     this.stack = []; this.added = []; this.count = 0;
     this.wireOn = true;
     this.be = new Map(); this.tickers = []; this.pending = []; this.extras = new Set(); this.seenMore = new Map();
-    this.rand = new JavaRandom(this.wild ? this.seed : 0); this.dice = new JavaRandom((this.seed || 0) + 77); this.unrun = new Set(); this.unmade = new Set();
+    this.rand = new JavaRandom(this.wild ? this.seed : 0); this.dice = new JavaRandom((this.seed || 0) + 77);
+    // On Paper every entity throws the same dice (Entity.SHARED_RANDOM), where the game gives each its own: `shared`, started again with the level's
+    this.shared = this.srv && this.srv.onPaper ? new JavaRandom(this.wild ? this.dice.next(31) : 0) : null; this.unrun = new Set(); this.unmade = new Set(); this.copied = new Map();
     this.events = []; this.asked = new Set(); this.handling = false;
     this.frames = []; this.seenFrames = new Map(); this.turning = false;
     this.bodies = []; this.fell = 0; this.made = 0; this.entered = 0; this.flows = [];
@@ -218,7 +220,8 @@ class World {
   // An item in the air at x y z, moving so far a tick
   drop(x, y, z, vx, vy, vz, id, n = 1) { this.between(); stackOf(this.T.F, id); newItem(this, plain(id), +n, x, y, z, Object.assign([vx, vy, vz], { given: true })); }
   // before something done between two ticks: see "chance" at the top
-  between() { if (!this.wild) { this.rand.setSeed(this.beat = this.seed + this.time + 500000 * ++this.orders); this.made = 0; } }
+  between() { if (!this.wild) { this.rand.setSeed(this.beat = this.seed + this.time + 500000 * ++this.orders); this.made = 0; this.reshare(); } }
+  reshare() { if (this.shared) this.shared.setSeed(BigInt(this.beat) * 2654435761n + 104729n); }
   put(x, y, z, s, items) { if (isFrame(s)) { this.hang(x, y, z, s, items); return; } this.between(); this.set(x, y, z, this.T.of(s), TELLS | SHOWS); }
   // how: only for what has more than one use, as text (see each block's `use`); "north" or "north:stone" is the frame facing north
   use(x, y, z, how) {
@@ -246,7 +249,14 @@ class World {
   // (`w.unmade`: where crafting or brewing would have started, which isn't run either)
   lost() { return [...this.unrun].map(unK); }
   unmadeAt() { return [...this.unmade].map(unK); }
+  // where a piston moved a block that had changed under it (`w.copied`): a duplicator, which servers without piston duplication stop
+  copiedAt() { return [...this.copied].map(([k, name]) => [...unK(k), name]); }
   moreAt(x, y, z) { return this.more(K(x, y, z)); }
+  // an observer set off by hand, as if the block it watches had changed
+  poke(x, y, z) {
+    const s = this.raw(x, y, z), d = ["down", "up", "north", "south", "west", "east"].indexOf(s.p.facing), n = [x + DX[d], y + DY[d], z + DZ[d]];
+    this.fit(d, x, y, z, ...n, this.get(...n), 2, 512);
+  }
   changed() {
     const out = [];
     for (const k of [...new Set([...this.dirty, ...this.extras])].sort((a, b) => a - b)) {
@@ -268,7 +278,9 @@ class World {
     if (!(facing in DIR)) throw new Error("unknown direction " + facing);
     const t = items && items.length ? bare(items[0][1]) : null;
     if (t) stackOf(this.T.F, t);
-    this.frames.push({ x, y, z, name: m[1], dir: DIR[facing], turn: +(p.rotation || 0) % 8, item: t, since: 0, dead: false });
+    // (on Paper a frame counts from its number, here always one more than a multiple of 100, as the lab numbers them)
+    if (this.shared) for (let k = 0; k < 4; k++) this.shared.next(32);   // (its long name)
+    this.frames.push({ x, y, z, name: m[1], dir: DIR[facing], turn: +(p.rotation || 0) % 8, item: t, since: this.srv && this.srv.onPaper ? 1 % this.srv.hangingCheck : 0, dead: false });
   }
   // the frames that aren't as they were last shown, and those that went
   framesChanged() {
@@ -302,7 +314,7 @@ class World {
       const f = { x, y, z, k, mover: true, moved: this.AIR, dir: D, extending: false, source: false, progress: 0, progressO: 0, lastTicked: -1, dead: false };
       this.be.set(k, f); this.extras.add(k); this.taking(f, true);
     } else if (s.kind.slots || s.kind.entity) {
-      const f = { x, y, z, k, name: s.name, kind: s.kind, items: new Array(s.kind.slots || 0).fill(null), dead: false, ...(s.kind.entity ? s.kind.entity() : null) };
+      const f = { x, y, z, k, name: s.name, kind: s.kind, items: new Array(s.kind.slots || 0).fill(null), dead: false, ...(s.kind.entity ? s.kind.entity(this) : null) };
       if (s.kind.slots) f.c = (s.kind.box || boxOf)(this, f);
       this.be.set(k, f); this.extras.add(k);
       if (s.kind === daylight) this.days.push(f);
@@ -443,7 +455,7 @@ class World {
     this.asked.add(id); this.events.push({ x, y, z, block, a, b, id });
   }
   step() {
-    if (!this.wild) { this.rand.setSeed(this.beat = this.seed + this.time); this.made = 0; }
+    if (!this.wild) { this.rand.setSeed(this.beat = this.seed + this.time); this.made = 0; this.reshare(); }
     this.time++; this.handling = true;
     this.day++;
     this.rain = toward(this.rain, this.raining); this.thunder = toward(this.thunder, this.thundering);
@@ -466,6 +478,8 @@ class World {
       for (const t of now) this.booked.delete(t.id);
       for (const t of now) flowTick(this, this.get(t.x, t.y, t.z), t.x, t.y, t.z, t.lava);
     }
+    // Paper's chunks, ticked between those and the block events, take a long from the level's random numbers every tick
+    if (this.srv && this.srv.onPaper) { this.rand.next(32); this.rand.next(32); }
     // then the block events, those asked for while they run too
     for (let n = 0; this.events.length && n < CHAIN_MAX; n++) {
       const e = this.events.shift(); this.asked.delete(e.id);
@@ -623,7 +637,12 @@ function moveIn(F, from, to, t, i, face) {
   if (to.canPut && !to.canPut(i, t)) return t;
   const here = to.get(i), wasEmpty = to.isEmpty();
   let moved = false;
-  if (empty(here)) { t.n = Math.min(t.n, stackOf(F, t.id)); to.set(i, t); t = null; moved = true; }
+  if (empty(here)) {
+    // as much as the slot holds: a composter's or chiseled bookshelf's one (a hopper moves more at once only on a server set so)
+    const most = Math.min(stackOf(F, t.id), to.max || 99);
+    if (t.n > most) { to.set(i, { id: t.id, n: most }); t.n -= most; } else { to.set(i, t); t = null; }
+    moved = true;
+  }
   else if (here.n <= stackOf(F, here.id) && here.id === t.id) {
     const k = Math.min(t.n, stackOf(F, t.id) - here.n);
     t.n -= k; here.n += k; moved = k > 0;
@@ -631,7 +650,7 @@ function moveIn(F, from, to, t, i, face) {
   if (moved) {
     const h = to.hopper;
     // a hopper that was empty waits before passing it on: one tick less when the hopper it came from has already had its turn
-    if (wasEmpty && h && !(h.cooldown > 8)) h.cooldown = 8 - (from.hopper && h.ticked >= from.hopper.ticked ? 1 : 0);
+    if (wasEmpty && h && !(h.cooldown > 8)) h.cooldown = h.transfer - (from.hopper && h.ticked >= from.hopper.ticked ? 1 : 0);
     to.changed();
   }
   return t;
@@ -647,15 +666,39 @@ function hopperTick(w, f, s) {
   f.cooldown--; f.ticked = w.time;
   if (f.cooldown > 0) return;
   f.cooldown = 0;
-  if (!s.v.enabled) return;
   let moved = false;
-  if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
-  if (!f.items.every(t => !empty(t) && t.n === stackOf(F, t.id))) moved = hopperPull(w, f) || moved;
-  if (moved) { f.cooldown = 8; f.c.changed(); }
+  if (s.v.enabled) {
+    if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
+    if (!f.items.every(t => !empty(t) && t.n === stackOf(F, t.id))) moved = hopperPull(w, f) || moved;
+  }
+  if (moved) { f.cooldown = f.transfer; f.c.changed(); }
+  // a server (a locked one too) may have it look again only every so many ticks when nothing moved
+  else if (w.srv && w.srv.hopperCheck > 1) f.cooldown = w.srv.hopperCheck;
+}
+// Paper's way of moving: a few items of a stack tried on a copy and only taken from where they were when some went,
+// so a hopper without room never empties a composter; and with cooldown-when-full a hopper that found nothing to move waits
+function paperMove(w, f, from, to, i, face) {
+  const t = from.get(i), had = t.n, n = Math.min(w.srv.hopperAmount, had);
+  t.n = n;
+  const left = addItem(w.T.F, from, to, t, face), went = n - (left ? left.n : 0);
+  if (!went) { t.n = had; return false; }
+  // the stack goes back as it is now; one emptied this way leaves a chiseled bookshelf's look as it was (it never hears of it)
+  from.set(i, had - went ? { id: t.id, n: had - went } : left || null);
+  return true;
 }
 function hopperPush(w, f, s) {
   const F = w.T.F, d = DIR[s.p.facing], to = w.containerAt(f.x + DX[d], f.y + DY[d], f.z + DZ[d]);
   if (!to || full(F, to, slotsOf(to, OPP[d]))) return false;
+  if (w.srv && w.srv.onPaper) {
+    let found = false;
+    for (let i = 0; i < f.items.length; i++) {
+      if (empty(f.items[i])) continue;
+      found = true;
+      if (paperMove(w, f, f.c, to, i, OPP[d])) { to.changed(); return true; }
+    }
+    if (found && w.srv.whenFull) f.cooldown = f.transfer;
+    return false;
+  }
   for (let i = 0; i < f.items.length; i++) {
     const t = f.items[i];
     if (empty(t)) continue;
@@ -678,6 +721,12 @@ function hopperPull(w, f) {
   for (const i of slotsOf(from, D)) {
     const t = from.get(i);
     if (empty(t) || from.canGive && !from.canGive(f.c, i, t, D)) continue;
+    if (w.srv && w.srv.onPaper) {
+      if (paperMove(w, f, from, f.c, i, -1)) { from.changed(); return true; }
+      from.changed();
+      if (w.srv.whenFull) f.cooldown = f.transfer;
+      continue;
+    }
     const had = t.n, left = addItem(F, from, f.c, from.remove(i, 1), -1);
     if (!left) { from.changed(); return true; }
     t.n = had;
@@ -702,9 +751,9 @@ const hopper = {
     let moved = false;
     if (!f.c.isEmpty()) moved = hopperPush(w, f, s);
     if (!f.items.every(t => !empty(t) && t.n === stackOf(w.T.F, t.id))) moved = takesIn(w, f, e) || moved;
-    if (moved) { f.cooldown = 8; f.c.changed(); }
+    if (moved) { f.cooldown = f.transfer; f.c.changed(); }
   },
-  slots: 5, turn: hopperTick, entity: () => ({ hopper: true, cooldown: -1, ticked: -1 }),
+  slots: 5, turn: hopperTick, entity: w => ({ hopper: true, cooldown: -1, ticked: -1, transfer: w.srv ? w.srv.hopperTransfer : 8 }),
   placed(w, s, x, y, z, old) { if (old.name !== s.name) hopperLock(w, s, x, y, z); },
   heard: (w, s, x, y, z) => hopperLock(w, s, x, y, z),
   gone: (w, s, x, y, z) => w.outputs(x, y, z, s.name),
@@ -1375,7 +1424,7 @@ const roomFor = (w, to, t) => [...Array(to.size).keys()].some(i => { const h = t
 const bookshelf = {
   slots: 6, entity: () => ({ last: -1 }),
   box: (w, f) => ({
-    ...boxOf(w, f),
+    ...boxOf(w, f), max: 1,
     set(i, t) { if (empty(t)) this.remove(i); else if (w.T.F.is("bookshelf_books", bare(t.id))) { f.items[i] = t; booksChanged(w, f, i); } },
     remove(i) { const t = f.items[i]; f.items[i] = null; if (empty(t)) return null; booksChanged(w, f, i); return t; },
     canPut: (i, t) => w.T.F.is("bookshelf_books", bare(t.id)) && empty(f.items[i]),
@@ -1594,7 +1643,10 @@ const furnace = {
       const all = Math.fround(n * Math.fround(xp)), part = Math.fround(all - Math.floor(all));
       let left = Math.floor(all);
       if (part !== 0 && w.rand.nextFloat() < part) left++;
-      while (left > 0) { left -= ORBS.find(v => left >= v); w.rand.nextInt(40); w.made++; w.unrun.add(f.k); }
+      while (left > 0) {
+        left -= ORBS.find(v => left >= v); w.rand.nextInt(40); w.made++; w.unrun.add(f.k);
+        if (w.shared) { for (let k = 0; k < 4; k++) w.shared.next(32); w.shared.nextFloat(); for (let k = 0; k < 3; k++) w.shared.nextDouble(); }   // (its name, its way and speed)
+      }
     }
   },
   turn(w, f, s) {
@@ -1677,7 +1729,9 @@ function frameFalls(w, f, hit) {
   f.dead = true;
   const b = frameBox(f), out = Math.fround(0.15), at = [(b[0] + b[3]) / 2 + DX[f.dir] * out, (b[1] + b[4]) / 2 - (f.dir === D ? 0.25 : 0), (b[2] + b[5]) / 2 + DZ[f.dir] * out];
   if (hit) w.soundAt("entity_die", ...frameMiddle(f));
-  newItem(w, f.name, 1, ...at); if (f.item) newItem(w, f.item, 1, ...at);
+  newItem(w, f.name, 1, ...at);
+  if (w.shared && f.item) w.shared.nextFloat();   // (whether what it holds drops, by the frame's own dice: on Paper those all share)
+  if (f.item) newItem(w, f.item, 1, ...at);
   w.outputs(f.x, f.y, f.z, "air");
   w.soundAt("block_change", ...frameMiddle(f));
 }
@@ -1690,7 +1744,7 @@ function frameBox(f) {
 const meet = (a, b) => a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2];
 const shifted = (b, x, y, z) => [b[0] + x, b[1] + y, b[2] + z, b[3] + x, b[4] + y, b[5] + z];
 function frameTick(w, f) {
-  if (f.since++ < 100) return;
+  if (f.since++ < (w.srv ? w.srv.hangingCheck : 100)) return;
   f.since = 0;
   if (!frameStays(w, f)) frameFalls(w, f);
 }
@@ -1892,11 +1946,19 @@ function pistonMove(w, sticky, x, y, z, facing, extending) {
     w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE); was.push(s);
     w.sound("block_destroy", p[0], p[1], p[2], s);
   }
+  // (On a server without piston duplication, Paper's default, what moves is what stands there now, not what stood there when it
+  // began, and its place is emptied at once: a block taken away meanwhile, as duplicators do, goes nowhere)
+  const noDupe = w.srv && !w.srv.dupe;
   for (let j = push.length - 1; j >= 0; j--) {
-    const p = push[j], s = w.get(p[0], p[1], p[2]), qx = p[0] + DX[md], qy = p[1] + DY[md], qz = p[2] + DZ[md];
+    const p = push[j], qx = p[0] + DX[md], qy = p[1] + DY[md], qz = p[2] + DZ[md];
+    let s = w.get(p[0], p[1], p[2]);
+    // what a duplicator does: the block changed or went while the piston was at it, and the game moves it as it was
+    if (s.key !== states[j].key) w.copied.set(p[3], states[j].name);
     left.delete(K(qx, qy, qz));
     w.set(qx, qy, qz, moving, MOVED);
-    w.mover(qx, qy, qz, { moved: states[j], dir: facing, extending, source: false });
+    if (noDupe) { s = w.get(p[0], p[1], p[2]); const e = left.get(p[3]); if (e) e[1] = s; }
+    w.mover(qx, qy, qz, { moved: noDupe ? s : states[j], dir: facing, extending, source: false });
+    if (noDupe) w.set(p[0], p[1], p[2], w.AIR, SHOWS | KNOWN_SHAPE | MOVED);
     was.push(s);
   }
   if (extending) {
@@ -2248,7 +2310,7 @@ const composter = {
     const level = s.v.level, side = level === 8 ? D : U; let held = level === 8 ? { id: "bone_meal", n: 1 } : null, done = false;
     const to = n => { const t = w.T.with(s, "level", n); w.set(x, y, z, t, TELLS | SHOWS); w.sound("block_change", x, y, z, t); };
     const changed = () => {
-      if (level === 8) { to(0); done = true; return; }
+      if (level === 8) { if (w.srv && w.srv.onPaper && !empty(held)) return; to(0); done = true; return; }
       const how = !empty(held) && w.T.F.compost(bare(held.id));
       if (!how) return;
       done = true; held = null;
@@ -2257,7 +2319,7 @@ const composter = {
       if (level === 6) w.later(x, y, z, s.name, 20);
     };
     return {
-      size: level === 7 ? 0 : 1, hopper: null, changed, isEmpty: () => empty(held), get: () => held,
+      size: level === 7 ? 0 : 1, max: 1, hopper: null, changed, isEmpty: () => empty(held), get: () => held,
       set(i, t) { held = t; changed(); },
       remove(i, n) { if (empty(held)) return null; const t = held; held = null; changed(); return { id: t.id, n: 1 }; },
       slotsFor: d => level !== 7 && d === side ? [0] : [],
@@ -2590,6 +2652,7 @@ const box = (e, x = e.x, y = e.y, z = e.z) => [x - e.wide, y, z - e.wide, x + e.
 
 function letFall(w, s, x, y, z) {
   const num = ++w.made;   // it's there before its block goes, and with that what lay on it
+  if (w.shared) for (let k = 0; k < 4; k++) w.shared.next(32);   // (its long name, from the dice all share on Paper)
   w.set(x, y, z, fluidBlock(w, fluidOf(s)), TELLS | SHOWS);
   if (s.p.waterlogged === "true") s = w.T.with(s, "waterlogged", false);
   body(w, { s, wide: HALF_WIDE, high: HIGH, reach: Math.fround(0.500001) }, x + 0.5, y, z + 0.5, num);
@@ -2713,7 +2776,7 @@ function feels(w, e, moves) {
         seen.add(k);
         if (into) s.kind.inside(w, s, ...c, e, far || meet(end, shifted(FULL[0], ...c)));
         if (wet && !fluidOf(s).lava) dunk = true;
-        if (wet && !e.dead) if (fluidOf(s).lava) burns(w, e, 300, 4); else e.fire = 0;
+        if (wet && !e.dead) if (fluidOf(s).lava) burns(w, e, 300, 4, true); else e.fire = 0;
       }
     }
   };
@@ -2775,7 +2838,7 @@ const fallenIn = (w, a, x, y, z) => { let n = 0; if (w.bodies.length) { const b 
 // of its kind, burns, and goes after five minutes. Every fourth tick is enough for one lying still. What it throws its dice with is its own.
 function newItem(w, id, n, x, y, z, v) {
   if (!(n > 0)) return null;
-  const rand = new JavaRandom(w.wild ? w.dice.next(31) : BigInt(w.beat) * 2654435761n + 7919n * BigInt(w.made)), e = body(w, { item: plain(id), n, wide: 0.125, high: 0.25, reach: Math.fround(0.999999), rand, age: 0, health: 5, fire: 0, ghost: false, wet: 0, hot: 0, last: null }, x, y, z);
+  const rand = w.shared || new JavaRandom(w.wild ? w.dice.next(31) : BigInt(w.beat) * 2654435761n + 7919n * BigInt(w.made)), e = body(w, { item: plain(id), n, wide: 0.125, high: 0.25, reach: Math.fround(0.999999), rand, age: 0, health: 5, fire: 0, ghost: false, wet: 0, hot: 0, last: null }, x, y, z);
   for (let k = 0; k < 4; k++) rand.next(32);   // (its long name)
   rand.nextFloat(); rand.nextFloat();
   // it starts its own way, whatever way it's then thrown
@@ -2801,7 +2864,8 @@ function hurt(w, e, by) {
   const held = /\((.*)\)$/.exec(e.item);
   if (held) for (const h of held[1].split("+")) { const [, id, n] = h.split("."); newItem(w, id, +n, e.x, e.y, e.z); }
 }
-function burns(w, e, ticks, by) { if (!e.item || w.T.F.is("fireproof", bare(e.item))) return; e.fire = Math.max(e.fire, ticks); hurt(w, e, by); }
+// (in lava it hisses when that ends it, and every 10th tick, its pitch by the item's own dice: on Paper all items share those)
+function burns(w, e, ticks, by, hiss) { if (!e.item || w.T.F.is("fireproof", bare(e.item))) return; e.fire = Math.max(e.fire, ticks); hurt(w, e, by); if (hiss && (e.dead || e.time % 10 === 0)) e.rand.nextFloat(); }
 const unit = v => { const l = Math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2); return l < Math.fround(1e-5) ? [0, 0, 0] : v.map(c => c / l); };
 const NINTH = n => Math.fround(n / 9), deepAt = (w, f, x, y, z) => sameFluid(fluidIn(w.get(x, y + 1, z)), f.lava) ? 1 : NINTH(f.amount);
 // which way a fluid runs at a place, one long
@@ -3234,5 +3298,9 @@ function kindOf(name) {
 }
 
 // facts: what facts.js gives (parse, str, facts); left out, the table beside this file
-function open(opts = {}) { const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; w.wild = !!opts.wild; return w; }
+function open(opts = {}) {
+  const w = new World(opts.facts || require("./facts")); w.seed = opts.seed || 1; w.wild = !!opts.wild;
+  w.srv = require("./servers").server(opts.server || "vanilla"); w.clear();
+  return w;
+}
 module.exports = { open, World, hashOrder, skyDark, sunAt, dayLook };

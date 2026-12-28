@@ -17,6 +17,7 @@
 // Command line:
 //   node scripts/redstone/compare.js file.json   the script, or a list of scripts or of { name, script }, core against lab
 //   node scripts/redstone/compare.js --cases [word]   every case in cases.js, or those with the word in their name
+//   ... --server paper|spigot|vanilla-paper|'{json}'   the core as that server, the lab on Paper set the same way (servers.js)
 const F = require("./facts");
 
 const canon = s => { try { return F.canon(s); } catch { return s; } };
@@ -131,17 +132,18 @@ function explain(script, d, names = ["core", "lab"]) {
 module.exports = { compare, explain, literal, trace, room };
 
 if (require.main === module) (async () => {
-  const arg = process.argv[2];
+  const srv = require("./servers").fromArgs(process.argv.slice(2)), argv = ["", "", ...srv.rest];
+  const arg = argv[2];
   if (!arg) { console.log("node compare.js file.json | --cases"); process.exit(2); }
   let list;
-  if (arg === "--cases") list = require("./cases").cases.filter(c => !process.argv[3] || c.name.includes(process.argv[3]));
+  if (arg === "--cases") list = require("./cases").cases.filter(c => !argv[3] || c.name.includes(argv[3]));
   else {
     const j = JSON.parse(require("fs").readFileSync(arg, "utf8")), l = Array.isArray(j) ? j : [j];
     list = l.map((s, i) => s.script ? s : { name: `${arg} #${i + 1}`, script: s });
   }
   let core;
-  try { core = await require("./core").open(); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
-  const lab = await require("./lab").open(); let bad = 0; const t0 = Date.now();
+  try { core = await require("./core").open({ server: srv.server }); } catch (e) { console.error("No core to compare: " + e.message); process.exit(2); }
+  const lab = await require("./servers").openLab(srv); let bad = 0; const t0 = Date.now();
   try {
     for (const { name, script } of list) {
       const d = await compare(core, lab, script);

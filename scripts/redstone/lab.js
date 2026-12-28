@@ -8,8 +8,10 @@
 // its place, and as "gone" when it has fallen; use(x, y, z, "north") turns the item in the one facing north.
 // Needs a folder with Mojang's server.jar, started once, and an eula.txt its owner has accepted: REDSTONE_SERVER, else
 // ~/Documents/Projects/redstone-server. Nothing from it belongs in this repository.
+// open({ paper: true }) runs Paper instead, from PAPER_SERVER, else ~/Documents/Projects/paper-server (paper.jar started once, so
+// it has unpacked itself into versions/ and libraries/); lab.paper({ "hopper-transfer": 8, ... }) sets its settings, see Lab.java.
 const { spawn, execFileSync } = require("child_process"), fs = require("fs"), os = require("os"), path = require("path");
-const DIR = process.env.REDSTONE_SERVER || path.join(os.homedir(), "Documents/Projects/redstone-server");
+const SERVER = process.env.REDSTONE_SERVER || path.join(os.homedir(), "Documents/Projects/redstone-server");
 const JAVA = ["/opt/homebrew/opt/openjdk/bin/", ""].find(d => !d || fs.existsSync(d + "java"));
 
 function jars(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? jars(path.join(dir, e.name)) : e.name.endsWith(".jar") ? [path.join(dir, e.name)] : []); }
@@ -17,7 +19,8 @@ function jars(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap
 // an item frame is written like a block, "item_frame[facing=north,rotation=3]", and may share its place with one
 const isFrame = s => /^(minecraft:)?(glow_)?item_frame\b/.test(s);
 
-async function open() {
+async function open(opts = {}) {
+  const DIR = opts.paper ? process.env.PAPER_SERVER || path.join(os.homedir(), "Documents/Projects/paper-server") : SERVER;
   if (!/^eula=true/m.test(fs.existsSync(DIR + "/eula.txt") ? fs.readFileSync(DIR + "/eula.txt", "utf8") : "")) throw new Error("No server with an accepted EULA in " + DIR);
   const cp = [...jars(DIR + "/versions"), ...jars(DIR + "/libraries")].join(":"), src = path.join(__dirname, "Lab.java");
   // compiled once for each Lab.java there is: several checkouts share the server, each with its own
@@ -30,9 +33,9 @@ async function open() {
   if (world !== "lab") throw new Error(`The server's world must be called "lab" (level-name in server.properties), as it's deleted at every start`);
   fs.rmSync(path.join(DIR, "lab"), { recursive: true, force: true });
   const log = fs.openSync(DIR + "/lab.log", "w");
-  const p = spawn(JAVA + "java", ["-Xmx1G", "-javaagent:" + agent, "--add-opens", "java.base/java.lang=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED", "-cp", cls + ":" + cp, "Lab"], { cwd: DIR, stdio: ["pipe", "pipe", log] });
+  const p = spawn(JAVA + "java", ["-Xmx1G", "-javaagent:" + agent, "--add-opens", "java.base/java.lang=ALL-UNNAMED", "--enable-native-access=ALL-UNNAMED", "-cp", cls + ":" + cp, "Lab"], { cwd: DIR, env: { ...process.env, LAB_ANSWERS: "/dev/fd/3" }, stdio: ["pipe", log, log, "pipe"] });
   let rest = "", lines = [], ready, dead = null; const waits = [], started = new Promise((a, b) => { ready = a; p.on("exit", c => { dead = new Error(`The server stopped (${c}), see ${DIR}/lab.log`); b(dead); for (const w of waits.splice(0)) w.no(dead); }); });
-  p.stdout.setEncoding("utf8").on("data", d => {
+  p.stdio[3].setEncoding("utf8").on("data", d => {
     const all = (rest + d).split("\n"); rest = all.pop();
     for (const l of all) {
       if (l.startsWith("ready ")) ready(l.slice(6));
@@ -52,6 +55,13 @@ async function open() {
   return {
     version, say,
     // what a sculk sensor could have heard from uses and puts since this was last asked; a tick has its own in `noise`
+    // Paper's settings, as { name: value }; gives back all of them as they are now
+    async paper(set = {}) {
+      for (const [k, v] of Object.entries(set)) await say(`paper ${k} ${v}`);
+      const a = (await say("paper"))[0].split(" ").slice(1), out = {};
+      for (let i = 0; i < a.length; i += 2) out[a[i]] = /^\d+$/.test(a[i + 1]) ? +a[i + 1] : a[i + 1] === "true" ? true : a[i + 1] === "false" ? false : a[i + 1];
+      return out;
+    },
     noise: () => { const n = noise; noise = []; return n; },
     // an emptied space with room round the circuit; mode "raw" leaves it as it is, "wake" has every block look round once;
     // room: more positions [x, y, z] the space must also hold (for blocks put there later)

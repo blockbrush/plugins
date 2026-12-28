@@ -3,12 +3,22 @@
 //   CORE   the simulator, scripts/redstone/core.js: the game's rules, blocks and clicks in, changed blocks out after every tick.
 //          Its dice run on from another number at every Start over (`wild`), so what works only most of the time shows
 //   FACTS  scripts/redstone/facts.js: what the game says about each block
+//   SERVERS scripts/redstone/servers.js: the servers it can run as, Paper's and Spigot's settings
 // This part is written by hand in scripts/redstone/plugin.js. main.js is made from the three by scripts/redstone/build.js.
-function tester(CORE, FACTS) {
+function tester(CORE, FACTS, SERVERS) {
   "use strict";
   const DIRS = { down: [0, -1, 0], up: [0, 1, 0], north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
   const SIX = Object.values(DIRS), BACK = { down: "up", up: "down", north: "south", south: "north", west: "east", east: "west" };
-  const SPEEDS = [["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"]];
+  const SPEEDS = [["sprint", "Sprint, as fast as it goes"], ["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"], ["rate", "A tick rate you type"]];
+  // The servers: Spigot and Paper run as Paper does, Spigot with Minecraft's own numbers till they're changed
+  const SERVER_CHOICES = [["vanilla", "Normal Minecraft"], ["spigot", "Spigot"], ["paper", "Paper"], ["custom", "Custom"]];
+  const SERVER_SAYS = {
+    vanilla: "As in singleplayer and on Mojang's own server.",
+    spigot: "Spigot's hoppers move one item every 8 ticks, as in the game, until its settings are changed. Item drops fly a little differently than in singleplayer.",
+    paper: "Paper's defaults: a hopper that can't pass an item on or take one in waits 8 ticks before it tries again, and pistons don't duplicate blocks. Headless pistons are off too, but only explosions make those, and they aren't run here.",
+    custom: "Paper or Spigot with your own settings, as in paper-world-defaults.yml and spigot.yml."
+  };
+  const RANDOM_TICKS = "The randomTickSpeed rule is for crops, leaves and ice, not redstone, so it changes nothing here.";
   const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
   const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
   const cellOf = k => { const xy = Math.floor(k / 524288); return [Math.floor(xy / 8192) - 262144, xy % 8192 - 4096, k % 524288 - 262144]; };
@@ -20,7 +30,8 @@ function tester(CORE, FACTS) {
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
   let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
   let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
-  let thrown = false, lying0 = "";   // has anything been thrown or dropped since the start; what the panel says of it
+  let thrown = false, lying0 = "";
+  let srvKey = "vanilla", tps = 20, rate = 20, drawn = 0, acts = [], copies = 0, diff = null;   // the server, its TPS, a typed tick rate; what was done since Start over, for the check   // has anything been thrown or dropped since the start; what the panel says of it
 
   // The time of day and the weather, asked for only while the build has a daylight detector. `day` and `weather` are what the player
   // picked last, so Start over goes back to them; the clock goes on from there with the ticks.
@@ -29,6 +40,11 @@ function tester(CORE, FACTS) {
   const hasEars = () => { for (const s of base.values()) if (/^(calibrated_)?sculk_sensor/.test(s)) return true; return false; };
   const hours = d => Math.floor((d / 1000 + 6) % 24 * 10) / 10, ofHours = h => Math.round((h + 18) % 24 * 1000) % 24000;
   const clock = d => { const m = Math.floor((d / 1000 + 6) % 24 * 60); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); };
+
+  // the server as picked, Custom from its own fields
+  const serverNow = () => srvKey !== "custom" ? SERVERS.server(srvKey) : SERVERS.server({ hopperTransfer: values.transfer, hopperCheck: values.every, hopperAmount: values.amount, whenFull: values.full, dupe: values.dupe });
+  // what the simulator is told after Start over, kept so the check can do it all again
+  const act = (name, ...a) => { acts.push([ticks, name, a]); return sim[name](...a); };
 
   // ---------- reading the build ----------
   // a block as Blockbrush names it, as the simulator does; null for what it hasn't got
@@ -103,7 +119,9 @@ function tester(CORE, FACTS) {
     for (const [k, s] of base) if (STILL.test(s)) { const name = s.split("[")[0]; missed("still " + name, name, words(name) + " does nothing here", k); }
     for (const k of held) blocks.push([...cellOf(k), HOLD]);
     begin.lo = lo; begin.hi = hi;
-    sim = CORE.open({ facts: FACTS, wild: true, seed: 1 + Math.floor(Math.random() * 2e9) }); falling = new Map();
+    const seed = 1 + Math.floor(Math.random() * 2e9);
+    Object.assign(begin, { seed, blocks, day, weather }); acts = []; copies = 0; diff = null; checked("");
+    sim = CORE.open({ facts: FACTS, wild: true, seed, server: serverNow() }); falling = new Map();
     sim.ground = lo[1];   // what falls stops on the ground the build stands on
     absorb(sim.load(blocks, "raw").filter(c => c.length > 4 && c[4][0] === "~"));
     sim.sky(day, weather);
@@ -140,6 +158,14 @@ function tester(CORE, FACTS) {
     absorb(now.changed); drop(now.falling); if (now.items.length) thrown = true;
     ticks++;
     notRun();
+    if (sim.copied.size !== copies) copied();
+  }
+  // a piston that moves a block which changed under it: what duplicators do. Only warned about: a server without piston
+  // duplication moves the block as it is now, so nothing is copied there
+  function copied() {
+    copies = sim.copied.size;
+    const dupe = serverNow().dupe;
+    for (const [x, y, z, name] of sim.copiedAt()) missed(dupe ? "copy" : "nocopy", name, dupe ? "A duplicator: a piston moves a block as it was before it changed. Servers without piston duplication, Paper's default, don't copy it" : "A duplicator: this server doesn't copy the block, so it does nothing here", keyOf(x, y, z));
   }
   // A block in the air is drawn from the place it's in, or from one near it when something stands there already
   function drop(list) {
@@ -186,10 +212,23 @@ function tester(CORE, FACTS) {
   const stopWatch = () => { clearTimeout(timer); timer = 0; };
   function wind() {
     stopWatch();
-    if (playing && sim && !tooFar) timer = setTimeout(turn, Math.max(4, Math.min(60, next - performance.now())));
+    if (playing && sim && !tooFar) timer = setTimeout(turn, values.speed === "sprint" ? 0 : Math.max(4, Math.min(60, next - performance.now())));
   }
+  // ticks a second: the speed picked on top of the server's TPS, or a tick rate typed in as /tick rate does
+  const perSecond = () => values.speed === "rate" ? rate : speed * tps;
   function turn() {
-    const t0 = performance.now(), every = TICK / speed;
+    const t0 = performance.now();
+    if (values.speed === "sprint") {
+      // as /tick sprint: as many ticks as fit, the picture drawn a few times a second
+      for (let n = 0; n < 5000 && !tooFar && performance.now() - t0 < 30; n++) step();
+      next = performance.now();
+      if (tooFar) playing = false;
+      if (tooFar || next - drawn > 250) { drawn = next; flush(); }
+      tell();
+      if (tooFar) buttons();
+      return wind();
+    }
+    const every = 1000 / perSecond();
     if (t0 - next > 1000) next = t0;        // the tab was away
     while (next <= t0 && !tooFar) {
       step(); next += every;
@@ -261,8 +300,8 @@ function tester(CORE, FACTS) {
   async function click(at) {
     if (!sim) return;
     const [x, y, z] = at, s = sim.raw(x, y, z);
-    if (isUsed(s.name)) { sim.use(x, y, z); spot = null; }
-    else if (s.name === "observer") { const d = DIRS[s.p.facing], n = [x + d[0], y + d[1], z + d[2]]; sim.fit(Object.keys(DIRS).indexOf(s.p.facing), x, y, z, ...n, sim.get(...n), 2, 512); spot = at; }
+    if (isUsed(s.name)) { act("use", x, y, z); spot = null; }
+    else if (s.name === "observer") { const d = DIRS[s.p.facing], n = [x + d[0], y + d[1], z + d[2]]; act("poke", x, y, z); spot = at; }
     else spot = at;
     absorb(sim.changed());
     if (isUsed(s.name)) spot = at;
@@ -310,7 +349,10 @@ function tester(CORE, FACTS) {
   function status() {
     if (broken) return broken;
     if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
-    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.` + (lit && sim ? ` It's ${clock(sim.day)}.` : "");
+    // Redstone counts in ticks, so a server that lags only takes longer over the same ticks
+    const real = values.speed === "rate" ? rate : tps, at = real !== 20 ? ` On a server at ${real} ticks a second that's ${(ticks / real).toFixed(1)} seconds.` : "";
+    const t = `Tick ${ticks}, ${(ticks / 20).toFixed(1)} seconds in the game.${at}` + (lit && sim ? ` It's ${clock(sim.day)}.` : "");
+    if (values.speed === "sprint" && playing) return t + " Sprinting.";
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
   }
   // Items are moved as in the game but not drawn, so the panel says how many there are
@@ -347,14 +389,63 @@ function tester(CORE, FACTS) {
   async function mark() {
     const at = [], ids = [];
     if (spot && sim) { at.push(...spot); ids.push(0); }
+    if (diff) { at.push(...diff); ids.push(2); }
     for (const [why, m] of missing) if (why !== "empty" && !/^still /.test(why)) for (const k of m.at) if (ids.length < 5000) { at.push(...cellOf(k)); ids.push(1); }
     const id = at.join() + "/" + ids.length;
     if (id === marks0) return;
     marks0 = id;
-    await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
+    await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }, { color: "#ff3b3b", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
   }
-  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, { id: "one", label: "One tick" }, { id: "over", label: "Start over" }];
+  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, { id: "one", label: "One tick" }, { id: "over", label: "Start over" }, { id: "check", label: "Will it work on a server?" }];
   const buttons = () => blockbrush.panel.update({ buttons: three() }).catch(() => {});
+
+  // ---------- will it work on a server? ----------
+  // The circuit run twice from Start over, by Minecraft's rules and by the server's (Paper's, when Minecraft is picked), with the
+  // same clicks at the same ticks and 60 seconds more, block by block; the first block that differs is marked red
+  const checked = text => blockbrush.panel.update({ fields: [{ id: "checked", text, hidden: !text }] }).catch(() => {});
+  const CHECK_MORE = 1200;
+  function rerun(server) {
+    const s = CORE.open({ facts: FACTS, wild: true, seed: begin.seed, server });
+    s.ground = begin.lo[1]; s.load(begin.blocks, "raw"); s.sky(begin.day, begin.weather); s.settle();
+    return s;
+  }
+  // a block as the panel tells it: its name, how it stands, what it holds
+  function blockSays(v) {
+    if (!v) return "air";
+    const [key, more] = v.split("|"), m = /^([a-z0-9_]+)(?:\[(.*)\])?/.exec(key), name = m[1];
+    let t = words(name);
+    if (more && more[0] === "~") return t + " carrying " + words(more.split("~")[1].split("[")[0]).toLowerCase();
+    const props = (m[2] || "").split(",").filter(kv => /^(powered|lit|open|power|extended|enabled|triggered|delay|mode|level|locked)=/.test(kv));
+    if (props.length) t += ", " + props.join(", ").replace(/=/g, " ");
+    if (more && more[0] === "{") { const has = more.slice(1, -1).split(",").filter(Boolean).map(x => { const [, id, n] = x.split(":"); return n + " " + id.split("#")[0].replace(/_/g, " "); }); t += has.length ? ", holding " + has.join(", ") : ", empty"; }
+    if (more && more[0] === "=") t += ", giving " + more.slice(1);
+    return t;
+  }
+  async function check() {
+    if (!sim || !begin.blocks) return;
+    const mine = serverNow();
+    const other = srvKey === "vanilla" ? SERVERS.server("paper") : SERVERS.server("vanilla");
+    const names = srvKey === "vanilla" ? ["Normal Minecraft", "Paper"] : ["Normal Minecraft", SERVER_CHOICES.find(c => c[0] === srvKey)[1]];
+    const A = rerun(srvKey === "vanilla" ? mine : other), B = rerun(srvKey === "vanilla" ? other : mine);
+    const mA = new Map(), mB = new Map(), into = (m, list) => { for (const c of list) m.set(c[0] + "," + c[1] + "," + c[2], c[3] === "air" && c.length < 5 ? "" : c.slice(3).join("|")); return list; };
+    into(mA, A.all()); into(mB, B.all());
+    const end = Math.max(ticks, 0) + CHECK_MORE;
+    let i = 0, found = null;
+    await checked("Checking…");
+    for (let t = 0; t <= end && !found; t++) {
+      while (i < acts.length && acts[i][0] === t) { const [, name, a] = acts[i++]; A[name](...a); B[name](...a); }
+      const keys = new Set([...into(mA, A.changed()), ...into(mB, B.changed())].map(c => c[0] + "," + c[1] + "," + c[2]));
+      for (const k of keys) if ((mA.get(k) || "") !== (mB.get(k) || "")) { found = { k, t }; break; }
+      if (found || t === end) break;
+      A.step(); B.step();
+      if (t % 200 === 199) { await checked(`Checking… tick ${t + 1} of ${end}`); await new Promise(r => setTimeout(r, 0)); }
+    }
+    if (!found) { diff = null; await checked(`It runs the same by both rules for ${end} ticks, ${(end / 20).toFixed(0)} seconds: ${names[0]} and ${names[1]}.`); return tell(true); }
+    const at = found.k.split(",").map(Number), a = mA.get(found.k) || "", b = mB.get(found.k) || "";
+    diff = at;
+    await checked(`At tick ${found.t}, ${(found.t / 20).toFixed(1)} seconds in, the block at ${at.join(" ")} isn't the same. ${names[0]}: ${blockSays(a)}. ${names[1]}: ${blockSays(b)}. It's marked red.`);
+    return tell(true);
+  }
 
   // ---------- what the player does ----------
   // one thing at a time, in the order it came
@@ -376,29 +467,41 @@ function tester(CORE, FACTS) {
     for (const [k, s] of change) {
       const c = cellOf(k), d = s !== "air" && holds(s), h = d && keyOf(c[0] + d[0], c[1] + d[1], c[2] + d[2]);
       held.delete(k);
-      if (d && sim.raw(...cellOf(h)).air && !base.has(h)) { held.add(h); sim.put(...cellOf(h), HOLD); }
-      sim.put(...c, s);
+      if (d && sim.raw(...cellOf(h)).air && !base.has(h)) { held.add(h); act("put", ...cellOf(h), HOLD); }
+      act("put", ...c, s);
       shown.delete(k); dirty.add(k);
     }
-    for (const k of filled) { const c = cellOf(k); if (sim.raw(...c).name === base.get(k).split("[")[0]) sim.refill(...c, base.items.get(k) || []); }
+    for (const k of filled) { const c = cellOf(k); if (sim.raw(...c).name === base.get(k).split("[")[0]) act("refill", ...c, base.items.get(k) || []); }
     absorb(sim.changed());
     await flush(); await tell(true);
   }
   blockbrush.on("pick.clicked", h => then(() => click(h.at)));
   blockbrush.on("build.changed", () => then(follow));
-  blockbrush.on("panel.changed", e => then(() => {
+  blockbrush.on("panel.changed", e => then(async () => {
     values = e.values;
     if (e.id === "what") return over();
+    if (e.id === "server" || ["transfer", "every", "amount", "full", "dupe"].includes(e.id)) {
+      // other rules from the start: the circuit is read again and runs on from tick 0
+      srvKey = values.server;
+      const own = srvKey === "custom", fields = ["transfer", "every", "amount", "full", "dupe"].map(id => ({ id, hidden: !own }));
+      if (e.id === "server" && own) { const p = SERVERS.server("spigot"); Object.assign(values, { transfer: p.hopperTransfer, every: p.hopperCheck, amount: p.hopperAmount, full: p.whenFull, dupe: p.dupe }); fields.forEach(f => { f.value = values[f.id]; }); }
+      await blockbrush.panel.update({ fields: [...fields, { id: "srvsays", text: SERVER_SAYS[srvKey] + " " + RANDOM_TICKS }] });
+      playing = true; await over(); return buttons();
+    }
+    if (e.id === "tps" || e.id === "rate") { tps = +values.tps || 20; rate = Math.max(1, Math.min(1000, +values.rate || 20)); next = performance.now(); wind(); return tell(true); }
     if (e.id === "time" || e.id === "weather") {
       if (e.id === "time") { day = ofHours(values.time); handsOff = performance.now() + 1500; } else weather = values.weather;
       // rain comes and goes slowly, as in the game
-      if (sim) sim.sky(e.id === "time" ? day : sim.day, weather, true);
+      if (sim) act("sky", e.id === "time" ? day : sim.day, weather, true);
       return tell(true);
     }
-    speed = +values.speed; next = performance.now(); wind();
+    speed = +values.speed || 1; next = performance.now();
+    await blockbrush.panel.update({ fields: [{ id: "rate", hidden: values.speed !== "rate" }] });
+    wind(); return tell(true);
   }));
   blockbrush.on("panel.pressed", e => then(async () => {
     if (e.id === "over") { playing = true; await over(); return buttons(); }
+    if (e.id === "check") return check();
     if (!sim || tooFar) return;
     playing = e.id === "play" && !playing;
     if (e.id === "one") { step(); await flush(); await tell(true); } else { next = performance.now(); tell(true); }
@@ -412,6 +515,16 @@ function tester(CORE, FACTS) {
         { id: "how", kind: "note", text: "Click a lever, button, door, pressure plate, target or note block to use it, a string to walk through it, or an observer to set it off. Any other block tells you its signal." },
         { id: "what", kind: "choice", label: "Run", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's selected" }] },
         { id: "speed", kind: "choice", label: "Speed", value: "1", options: SPEEDS.map(([value, label]) => ({ value, label })) },
+        { id: "rate", kind: "number", label: "Ticks a second", min: 1, max: 1000, value: 20, hidden: true },
+        { id: "server", kind: "choice", label: "Server", value: "vanilla", options: SERVER_CHOICES.map(([value, label]) => ({ value, label })) },
+        { id: "transfer", kind: "number", label: "Hopper transfer, ticks", min: 1, max: 1000, value: 8, hidden: true },
+        { id: "every", kind: "number", label: "Hopper check, ticks", min: 1, max: 1000, value: 1, hidden: true },
+        { id: "amount", kind: "number", label: "Hopper amount, items", min: 1, max: 64, value: 1, hidden: true },
+        { id: "full", kind: "toggle", label: "Hoppers wait when full", value: false, hidden: true },
+        { id: "dupe", kind: "toggle", label: "Pistons can duplicate", value: true, hidden: true },
+        { id: "tps", kind: "slider", label: "Server TPS", min: 1, max: 20, step: 1, value: 20 },
+        { id: "srvsays", kind: "note", text: SERVER_SAYS.vanilla + " " + RANDOM_TICKS },
+        { id: "checked", kind: "note", text: "", hidden: true },
         { id: "status", kind: "note", text: "Reading the build." },
         { id: "lying", kind: "note", text: "Nothing lies on the ground.", hidden: true },
         { id: "here", kind: "list", label: "The block you clicked", rows: [], hidden: true },
@@ -424,6 +537,7 @@ function tester(CORE, FACTS) {
       buttons: three()
     })).values;
     day = ofHours(values.time); weather = values.weather;
+    srvKey = values.server || "vanilla"; tps = +values.tps || 20; rate = +values.rate || 20;
     await begin();
     await blockbrush.pick.start({ hint: "click a lever, button or door" });
   });

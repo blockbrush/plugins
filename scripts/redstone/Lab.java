@@ -32,6 +32,9 @@
 //   a lectern's "{page:written_book:pages}", which is how it's filled too), a comparator's in its output, "=n";
 //   a moving piston's in "~state~XYn": the block it carries, X e extending or r retracting, Y s the piston's own part or b a block, n halves done;
 //   "tick" says a container or comparator changed when that did, even if its state didn't.
+//   paper key value         on a Paper server, one of its settings: hopper-transfer, hopper-check, hopper-amount (ticks, items),
+//                           hanging-check (ticks between an item frame's looks at what holds it), cooldown-when-full, piston-duplication, headless-pistons (true or false), redstone (VANILLA, EIGENCRAFT,
+//                           ALTERNATE_CURRENT), update-order (Alternate Current's: HORIZONTAL_FIRST_OUTWARD...). Read with "paper"
 //   facts                   for every block in the registry: "b name", "p prop v1,v2..." per property (names alphabetical, values in the
 //                           game's order), "d v,v..." its default, then "s v,v... conductor sturdy center rigid source air solid fluid analog instrument firm replace drops push shape" per state;
 //                           then "i name n" for every item, n how many one slot holds, and "x is name what" for the kinds of items and blocks
@@ -57,6 +60,7 @@ import net.minecraft.world.phys.AABB;
 public class Lab {
   static final int RAW = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SKIP_ALL_SIDEEFFECTS;
   static PrintStream out;
+  static boolean paper;   // the server is Paper
   static MinecraftServer server;
   static ServerLevel level;
   static Method tickServer, pollTask;
@@ -93,19 +97,32 @@ public class Lab {
     counter.set(first = (counter.get() + 4) / 4 * 4);
   }
   // before something done between two ticks
-  static void between() throws Exception { beat = seed + steps + 500000 * ++orders; if (seed != Long.MIN_VALUE) level.getRandom().setSeed(beat); ids(); fixed = true; }
+  static void between() throws Exception { beat = seed + steps + 500000 * ++orders; if (seed != Long.MIN_VALUE) { level.getRandom().setSeed(beat); share(); } ids(); fixed = true; }
+  // Paper's entities all throw one set of dice, which won't take a new seed once it has one: its state is set here instead
+  static void share() throws Exception {
+    if (!paper) return;
+    Object r = net.minecraft.world.entity.Entity.class.getField("SHARED_RANDOM").get(null);
+    field(r, "value", ((beat * 2654435761L + 104729L) ^ 0x5DEECE66DL) & ((1L << 48) - 1));
+    r.getClass().getSuperclass().getMethod("setSeed", long.class);   // (it's there)
+    Object g = field(r, "gaussianSource"); g.getClass().getMethod("reset").invoke(g);
+  }
 
   public static void main(String[] args) throws Exception {
-    out = new PrintStream(new FileOutputStream(FileDescriptor.out), false, "UTF-8");
+    // answers go to a channel of their own when lab.js gives one: Paper writes its log on standard output whatever is done
+    out = new PrintStream(System.getenv("LAB_ANSWERS") != null ? new FileOutputStream(System.getenv("LAB_ANSWERS")) : new FileOutputStream(FileDescriptor.out), false, "UTF-8");
     System.setOut(System.err);
     InputStream orders = System.in;
     System.setIn(new ByteArrayInputStream(new byte[0])); // or the server's console takes them
-    net.minecraft.server.Main.main(new String[] { "nogui" });
+    // Paper starts through its own Main, which reads its settings and then starts the game's
+    Class<?> bukkit = null; try { bukkit = Class.forName("org.bukkit.craftbukkit.Main"); } catch (ClassNotFoundException e) {}
+    paper = bukkit != null;
+    if (paper) bukkit.getMethod("main", String[].class).invoke(null, (Object) new String[] { "nogui" });
+    else net.minecraft.server.Main.class.getMethod("main", String[].class).invoke(null, (Object) new String[] { "nogui" });
     server = find();
     while (!server.isReady()) Thread.sleep(20);
     level = server.overworld();
     // What flew off to where nothing is loaded isn't written down, or it would come back in a later circuit and take its items' names
-    field(level.getEntityManager(), "permanentStorage", new net.minecraft.world.level.entity.EntityPersistentStorage<net.minecraft.world.entity.Entity>() {
+    if (!paper) field(level.getEntityManager(), "permanentStorage", new net.minecraft.world.level.entity.EntityPersistentStorage<net.minecraft.world.entity.Entity>() {
       public java.util.concurrent.CompletableFuture<net.minecraft.world.level.entity.ChunkEntities<net.minecraft.world.entity.Entity>> loadEntities(net.minecraft.world.level.ChunkPos p) {
         return java.util.concurrent.CompletableFuture.completedFuture(new net.minecraft.world.level.entity.ChunkEntities<>(p, List.of())); }
       public void storeEntities(net.minecraft.world.level.entity.ChunkEntities<net.minecraft.world.entity.Entity> c) {}
@@ -117,7 +134,10 @@ public class Lab {
     pollTask.setAccessible(true);
     Field ears = ServerLevel.class.getDeclaredField("gameEventDispatcher"); ears.setAccessible(true); ears.set(level, new Ears(level));
     // no random ticks: copper would weather now and then
-    server.submit(() -> { server.tickRateManager().setFrozen(true); level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0, server); }).join();
+    // Paper leaves entities far from every player all but still, and there are no players here: nothing is left still
+    if (paper) { Object range = field(field(level.getClass().getMethod("paperConfig").invoke(level), "entities"), "activationRange");
+      for (String k : new String[] { "animals", "monsters", "raiders", "misc", "water", "villagers", "flyingMonsters" }) field(range, k, 0); }
+    server.submit(() -> { server.tickRateManager().setFrozen(true); try { rule(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0); } catch (Exception e) { throw new RuntimeException(e); } }).join();
     out.println("ready " + net.minecraft.SharedConstants.getCurrentVersion().name()); out.flush();
     BufferedReader in = new BufferedReader(new InputStreamReader(orders, "UTF-8"));
     List<String> batch = new ArrayList<>();
@@ -129,7 +149,7 @@ public class Lab {
       server.submit(() -> {
         for (String l : now) {
           try { run(l.split(" ")); out.println("ok"); }
-          catch (Throwable e) { out.println("err " + String.valueOf(e).replace('\n', ' ')); }
+          catch (Throwable e) { Throwable c = e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e; StackTraceElement[] w = c.getStackTrace(); out.println("err " + String.valueOf(c).replace('\n', ' ') + (w.length > 0 ? " at " + w[0] + (w.length > 1 ? " < " + w[1] : "") + (w.length > 2 ? " < " + w[2] : "") : "")); }
         }
       }).join();
       out.flush();
@@ -222,8 +242,15 @@ public class Lab {
     for (int i = 0; i < 27; i++) if (!list.get(i).isEmpty()) { b.append(c).append(i).append('.').append(word(list.get(i))).append('.').append(list.get(i).getCount()); c = '+'; }
     return c == '(' ? b.toString() : b.append(')').toString();
   }
-  static Object field(Object o, String name) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(o); }
-  static void field(Object o, String name, Object v) throws Exception { Field f = o.getClass().getDeclaredField(name); f.setAccessible(true); f.set(o, v); }
+  // a game rule; the game tells the server of it, Paper the level (each world has its own rules there)
+  static void rule(Object key, Object value) throws Exception {
+    Object rules = level.getGameRules();
+    for (Method m : rules.getClass().getMethods()) if (m.getName().equals("set") && m.getParameterCount() == 3) { m.invoke(rules, key, value, m.getParameterTypes()[2].isInstance(level) ? level : server); return; }
+    throw new IllegalStateException("no way to set a game rule");
+  }
+  static Object field(Object o, String name) throws Exception { Field f = declared(o.getClass(), name); f.setAccessible(true); return f.get(o); }
+  static Field declared(Class<?> c, String name) throws NoSuchFieldException { for (; c != null; c = c.getSuperclass()) try { return c.getDeclaredField(name); } catch (NoSuchFieldException e) {} throw new NoSuchFieldException(name); }
+  static void field(Object o, String name, Object v) throws Exception { Field f = declared(o.getClass(), name); f.setAccessible(true); f.set(o, v); }
   static int pages(LecternBlockEntity l) throws Exception { return (Integer) field(l, "pageCount"); }
   static net.minecraft.world.item.ItemStack book(String id, int pages) {
     var it = stack(id, 1);
@@ -294,6 +321,8 @@ public class Lab {
     for (String kv : m.group(2).split(",")) if (kv.startsWith("facing=")) facing = kv.substring(7); else if (kv.startsWith("rotation=")) turn = Integer.parseInt(kv.substring(9));
     var d = net.minecraft.core.Direction.byName(facing);
     if (d == null) throw new IllegalArgumentException("unknown direction " + facing);
+    // Paper starts a frame's count to its next look at what holds it from its number: here every frame is numbered one more than a multiple of 100
+    if (paper) { ids(); counter.set(first = (counter.get() + 100) / 100 * 100); }
     ItemFrame f = m.group(1) == null ? new ItemFrame(level, p, d) : new net.minecraft.world.entity.decoration.GlowItemFrame(level, p, d);
     Method r = ItemFrame.class.getDeclaredMethod("setRotation", int.class, boolean.class); r.setAccessible(true); r.invoke(f, turn, false);
     level.addFreshEntity(f);
@@ -358,8 +387,8 @@ public class Lab {
         var data = (net.minecraft.world.level.storage.ServerLevelData) level.getLevelData();
         data.setGameTime((level.getGameTime() + 19) / 20 * 20);
         // torch burnout remembers recent toggles in a static map that outlives the circuit before
-        Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true);
-        ((Map<?, ?>) f.get(null)).clear();
+        if (paper) field(level, "redstoneUpdateInfos", null);   // (Paper keeps them with the level)
+        else { Field f = RedstoneTorchBlock.class.getDeclaredField("RECENT_TOGGLES"); f.setAccessible(true); ((Map<?, ?>) f.get(null)).clear(); }
       }
       case "facts" -> facts();
       case "fill" -> fill(at(a, 1), a[4]);
@@ -367,6 +396,7 @@ public class Lab {
       case "sky" -> { lit = true; sky(Long.parseLong(a[1]), a[2], a.length > 3); light(); }
       case "sun" -> sun();
       case "seed" -> seed = Long.parseLong(a[1]);
+      case "paper" -> paper(a);
       case "raw" -> level.setBlock(at(a, 1), state(a[4]), RAW);
       case "put" -> { between(); level.setBlock(at(a, 1), state(a[4]), Block.UPDATE_ALL); noOrbs(); watch(); heard(); }
       case "drop" -> {
@@ -385,7 +415,7 @@ public class Lab {
         int n = Integer.parseInt(a[1]);
         for (int t = 1; t <= n; t++) {
           beat = seed + steps;
-          if (seed != Long.MIN_VALUE) level.getRandom().setSeed(beat);
+          if (seed != Long.MIN_VALUE) { level.getRandom().setSeed(beat); share(); }
           ids(); fixed = true;
           step();
           steps++;
@@ -407,16 +437,41 @@ public class Lab {
     }
   }
 
+  // Paper's settings are plain fields: set here for this run, read by the game at its next use
+  static void paper(String[] a) throws Exception {
+    Object world = level.getClass().getMethod("paperConfig").invoke(level);
+    Object global = Class.forName("io.papermc.paper.configuration.GlobalConfiguration").getMethod("get").invoke(null);
+    Object rates = field(world, "tickRates"), hopper = field(world, "hopper"), misc = field(world, "misc"), odd = field(global, "unsupportedSettings");
+    if (a.length > 2) {
+      String v = a[2];
+      switch (a[1]) {
+        case "hopper-transfer" -> field(rates, "hopperTransfer", Integer.parseInt(v));
+        case "hopper-check" -> field(rates, "hopperCheck", Integer.parseInt(v));
+        case "hanging-check" -> field(rates, "hangingEntityCheck", Integer.parseInt(v));
+        case "hopper-amount" -> field(hopper, "amount", Integer.parseInt(v));
+        case "cooldown-when-full" -> field(hopper, "cooldownWhenFull", Boolean.parseBoolean(v));
+        case "piston-duplication" -> field(odd, "allowPistonDuplication", Boolean.parseBoolean(v));
+        case "headless-pistons" -> field(odd, "allowHeadlessPistons", Boolean.parseBoolean(v));
+        case "redstone" -> { Field f = misc.getClass().getDeclaredField("redstoneImplementation"); f.setAccessible(true); f.set(misc, Enum.valueOf((Class) f.getType(), v)); }
+        case "update-order" -> { Field f = misc.getClass().getDeclaredField("alternateCurrentUpdateOrder"); f.setAccessible(true); f.set(misc, Enum.valueOf((Class) f.getType(), v)); }
+        default -> throw new IllegalArgumentException("unknown Paper setting " + a[1]);
+      }
+    }
+    out.println("p hopper-transfer " + field(rates, "hopperTransfer") + " hopper-check " + field(rates, "hopperCheck") + " hopper-amount " + field(hopper, "amount") + " hanging-check " + field(rates, "hangingEntityCheck")
+      + " cooldown-when-full " + field(hopper, "cooldownWhenFull") + " piston-duplication " + field(odd, "allowPistonDuplication") + " headless-pistons " + field(odd, "allowHeadlessPistons")
+      + " redstone " + field(misc, "redstoneImplementation") + " update-order " + field(misc, "alternateCurrentUpdateOrder"));
+  }
+
   static boolean ticking() {
     for (int x = box[0] >> 4; x <= box[3] >> 4; x++) for (int z = box[2] >> 4; z <= box[5] >> 4; z++)
       if (!level.isPositionTickingWithEntitiesLoaded(net.minecraft.world.level.ChunkPos.pack(x, z)) || !level.areEntitiesActuallyLoadedAndTicking(new net.minecraft.world.level.ChunkPos(x, z))) return false;
     return true;
   }
 
-  static void clock(long time) { var c = server.clockManager(); c.setTotalTicks(server.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK).getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD), time); }
+  static void clock(long time) { var c = paper ? level.clockManager() : server.clockManager(); c.setTotalTicks(server.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK).getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD), time); }
   static void sky(long time, String weather, boolean slow) throws Exception {
     clock(time);
-    level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.ADVANCE_WEATHER, false, server);
+    rule(net.minecraft.world.level.gamerules.GameRules.ADVANCE_WEATHER, false);
     var w = level.getWeatherData(); w.setRaining(!weather.equals("clear")); w.setThundering(weather.equals("thunder"));
     if (!slow) { level.setRainLevel(w.isRaining() ? 1 : 0); level.setThunderLevel(w.isThundering() ? 1 : 0); level.updateSkyBrightness(); }
   }
@@ -430,6 +485,12 @@ public class Lab {
   }
   static void light() throws Exception {
     if (!lit) return;
+    if (paper) {   // Paper's own light engine: its changes worked out here and now
+      Object star = level.getLightEngine().getClass().getMethod("starlight$getLightEngine").invoke(level.getLightEngine());
+      Method has = star.getClass().getMethod("hasUpdates"), go = star.getClass().getMethod("propagateChanges");
+      while ((Boolean) has.invoke(star)) go.invoke(star);
+      return;
+    }
     var engine = (net.minecraft.server.level.ThreadedLevelLightEngine) level.getLightEngine();
     var done = engine.waitForPendingTasks(box[0] >> 4, box[2] >> 4);
     while (!done.isDone() || engine.hasLightWork()) { engine.tryScheduleUpdate(); Thread.sleep(0, 20000); }
@@ -474,7 +535,7 @@ public class Lab {
     List<net.minecraft.world.entity.Entity> all = new ArrayList<>(); level.getAllEntities().forEach(all::add);
     for (var e : all) e.discard();
     beat = -1; ids(); // what the new circuit hangs up gets names no thrown item will have
-    ((java.util.Set<?>) field(level.getEntityManager(), "knownUuids")).clear(); // the names of those that did
+    if (!paper) ((java.util.Set<?>) field(level.getEntityManager(), "knownUuids")).clear(); // the names of those that did (Paper keeps its own)
     seen = new BlockState[(box[3] - box[0] + 1) * (box[4] - box[1] + 1) * (box[5] - box[2] + 1)];
     seenMore = new String[seen.length];
     Arrays.fill(seen, air);

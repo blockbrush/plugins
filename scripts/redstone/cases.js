@@ -188,6 +188,10 @@ add("glazed terracotta is pushed, not pulled, and doesn't stick", [...floor(6, 2
   [{ use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 6 }, { use: [0, Y, 0] }, { use: [0, Y, 1] }, { tick: 6 }]);
 add("slime takes its neighbours along", [...floor(6, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y, 0, "stone"], [2, Y, 2, "stone"], [2, Y + 1, 1, "stone"], [3, Y, 1, "stone"]], onOff(0, Y, 1, 6));
 add("slime and honey don't stick to each other", [...floor(6, 3), [0, Y, 1, "lever[face=floor]"], [1, Y, 1, "sticky_piston[facing=east]"], [2, Y, 1, "slime_block"], [2, Y, 0, "honey_block"], [2, Y - 0, 2, "slime_block"], [2, Y + 1, 0, "stone"], [2, Y + 1, 2, "stone"]], onOff(0, Y, 1, 6));
+// two fences pushed: the moving piston put down ahead of the first changes how it joins before it's moved. The game moves what was
+// there when the piston began, Paper without piston duplication what's there now
+add("a piston pushes two fences, the first changed under it", [...floor(5), [-1, Y, 0, "lever[face=wall,facing=west]"], [0, Y, 0, "piston[facing=east]"], [1, Y, 0, "oak_fence[east=true]"], [2, Y, 0, "oak_fence[west=true]"]],
+  [{ use: [-1, Y, 0] }, { tick: 4 }]);
 add("slime: too many to move", [...floor(8, 5), [0, Y, 2, "lever[face=floor]"], [1, Y, 2, "sticky_piston[facing=east]"], ...[0, 1, 2, 3, 4].flatMap(z => [[2, Y, z, "slime_block"], [3, Y, z, "stone"], [4, Y, z, "stone"]])], onOff(0, Y, 2, 6));
 add("slime held by obsidian", [...floor(6, 2), LV, P(1), [2, Y, 0, "slime_block"], [2, Y, 1, "slime_block"], [3, Y, 1, "obsidian"]], onOff(0, Y, 0, 6));
 add("a row of slime pulled back", [...floor(8), LV, P(1), ...line(2, 3, "slime_block"), [5, Y, 0, "stone"], [3, Y + 1, 0, "stone"]], onOff(0, Y, 0, 6));
