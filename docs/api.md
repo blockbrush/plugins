@@ -71,7 +71,7 @@ A build opened where your plugin isn't loaded still has all its blocks.
 
 Call it once, straight away.
 
-- `fields`: its settings, as in [Panels](#panels), all kinds but `list` and `copy`. Sliders are always live.
+- `fields`: its settings, as in [Panels](#panels), all kinds but `list`, `copy` and `file`. Sliders are always live.
 - `make(values, { face })`: called with every field's value by its `id`, whenever a setting or the side pointed at
   changes. It may be `async`. The same values must give the same blocks: use a "seed" number field for chance.
 
@@ -136,7 +136,7 @@ blockbrush.motion({
 ### `blockbrush.motion({ id, fields, seconds, about, make })`
 
 - **`id`** only when the plugin holds [several](#several-in-one-plugin).
-- **`fields`** are the settings, as in a [panel](#panels) (no `list` or `copy`).
+- **`fields`** are the settings, as in a [panel](#panels) (no `list`, `copy` or `file`).
 - **`seconds`** is how long a new bar is: 0.1 to 600, 3 unless said.
 - **`about`** is what it turns and grows about: its `"middle"` unless said, or its `"feet"`, so that something squashed stays on
   the ground. The player can set another point with the red dot in the view.
@@ -313,7 +313,8 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
   with `denied`, without bothering the player. Esc on the question is "not now": `denied` for this run, asked again in
   the next.
 - Panels and messages need no permission.
-- A plugin never sees the player's other builds, the build's name, files, settings or texture pack.
+- A file the player picks in a panel's [`file` field](#panels) needs none either: picking it is the yes, to that file only.
+- A plugin never sees the player's other builds, the build's name, settings or texture pack, nor any file they didn't pick for it.
 
 ## Messages
 
@@ -691,6 +692,26 @@ long the timeline is now (it grows to fit). The whole call is **one undo step** 
 of it is done or none. It fails with `busy` outside Video mode, and while the player records, makes the video or drags
 something; with `taken` where a key stands already, or on a lane the player locked; with `too-big` past `maxKeys` or `maxMotions`.
 
+### `store.get`, `store.set`
+
+`blockbrush.store.get()` → `call: "store.get"`, no args: what the plugin kept last, or `null`. Needs no permission.
+`blockbrush.store.set(data)` → `call: "store.set"`, `args: { data }`. `null` forgets it.
+
+A place for a tool's own data, there again the next time it runs: presets, a list the player made. `data` is plain JSON (text,
+numbers, `true`, `false`, `null`, lists, objects), up to `maxStore` characters as JSON text (`too-big`), and replaces all of what
+was there; anything else in it is `bad-args`.
+
+```js
+const mine = await blockbrush.store.get() || { presets: [] };
+mine.presets.push({ name: "Big", size: 20 });
+await blockbrush.store.set(mine);
+```
+
+It's kept in the player's browser with their copy of the plugin: a newer version still has it, removing the plugin deletes
+it, and it's never in a build, a project file or a backup. A plugin with the same `id` loaded from another place has its own.
+For a panel's settings there's less to do: [`remember`](#panels). (`get` in the client gives `data` itself; the raw answer is
+`{ data }`.)
+
 ### `panel.show`, `panel.update`, `panel.close`
 
 See [Panels](#panels).
@@ -730,6 +751,10 @@ await blockbrush.panel.show({
 
 `panel.show` answers `{ values }` (every field's value by id). Showing again replaces the panel.
 
+With `remember: true` beside `title`, the values come back by themselves the next time the plugin runs: each field that was
+changed, by the player or by you, starts at what it was last, and `values` in the answer has them. They go by the field's `id`
+and `kind`; one that no longer fits (an option that's gone) starts at its `value`. `file` fields and picked rows aren't kept.
+
 **Fields** (at most 40). Every field has an `id` (1–40 characters, unique in the panel) and `kind`. `label` is plain
 text up to 40 characters. `hidden: true` leaves it out of the panel; it keeps its value.
 
@@ -745,6 +770,7 @@ text up to 40 characters. `hidden: true` leaves it out of the panel; it keeps it
 | `note` | `text` (up to 200) | none: text to read, for tips or a result. Empty text takes no room. |
 | `copy` | `text` (up to 1,000) | none: text in a box with a Copy button, for a command or a list to paste elsewhere |
 | `list` | `rows`: up to 500 `{ block?, text, value?, id? }`, `pick` (`true`: the player can pick one of the rows that have an `id`, text up to 256) | none: rows to read, a swatch when `block` is a block name. With `pick`: the picked row's `id`, `""` when none is. With `remove: true` too, Delete or Backspace with a row picked sends `panel.removed` |
+| `file` | `accept`: up to 20 endings like `".png"` (any file when left out) | none: a button to pick a file with. Its bytes come once, with `panel.file` |
 
 In a list row, `text` is up to 80 characters and `value` a number or up to 40 characters. Text that's too long is cut,
 here and in every other place that shows text.
@@ -755,6 +781,18 @@ here and in every other place that shows text.
 each entry of `fields` changes the field with the same id, and only has to say what changes: `{ id: "said", text: "Done" }`,
 new `rows` for a list, `hidden: true`. (With another `kind` it's a new field in that place.) `buttons` replaces all the buttons.
 Answers `{ values }`.
+
+**A file from the player**: with a `file` field in the panel, the player picks a file on their computer and only that one is
+handed over, at that moment. Files over `maxFile` or with another ending are turned away with a message, so they never reach you.
+
+```js
+blockbrush.on("panel.file", async ({ id, name, bytes }) => {   // bytes: a Uint8Array, yours to keep
+  const picture = await createImageBitmap(new Blob([bytes]));
+  …
+});
+```
+
+What's in it is whatever someone made it: check it before you trust it.
 
 `blockbrush.panel.close()` → `call: "panel.close"`. The plugin keeps running without a panel.
 
@@ -769,6 +807,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `panel.changed` | `{ id, value, values }` | a field changed. Sliders and number fields send when let go or typed, not on every step (but see `live`). |
 | `panel.pressed` | `{ id, values }` | a button was pressed. |
 | `panel.removed` | `{ id, value, values }` | Delete or Backspace with a row picked in a `list` that has `remove`: `value` is the row's `id`. |
+| `panel.file` | `{ id, name, size, bytes, values }` | the player picked a file in a `file` field: its name, up to 100 characters, how many bytes, and the bytes as a `Uint8Array`. Picking again, the same one too, sends it again. |
 | `pick.clicked` | `{ at, face, block }` | the player clicked a block (after `pick.start`): where it is as `[x, y, z]`, the side clicked as `[x, y, z]` pointing out of it (`[0, 1, 0]` is its top) and its name. With `ground`, a click on empty ground gives the spot a block would go, `face` `[0, 1, 0]` and `block` `null`. |
 | `pick.ended` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
 | `build.changed` | `{}` | the build changed: by the player, by undo or by a plugin (at most every 500 ms, and never in the middle of a drag). Only with `read-build` or `read-clicks`; read it again for the blocks. |
@@ -821,6 +860,8 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxLength` | 600 | seconds a timeline can be long |
 | `maxText` | 200 | characters in a note, a text field or a message |
 | `maxCopy` | 1,000 | characters in a `copy` field |
+| `maxFile` | 16 MB | a file picked in a `file` field |
+| `maxStore` | 65,536 | characters of JSON a plugin keeps with `store.set`, and as much again for remembered panel values |
 
 A motion holds at most 2,000 moments for the whole object, 64 for each block and 400,000 for all of them, over at most 20,000 blocks or cubes of an object of up to
 200,000 blocks. A function's samples are thinned to what's needed, so it rarely comes near.

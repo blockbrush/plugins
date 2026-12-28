@@ -258,6 +258,7 @@
     motion,
     view: Object.freeze({ mark: args => call("view.mark", args), look: args => call("view.look", args) }),
     timeline: Object.freeze({ read: () => call("timeline.read"), change: args => call("timeline.change", args) }),
+    store: Object.freeze({ get: () => call("store.get").then(r => r.data), set: data => call("store.set", { data }) }),
     panel: Object.freeze({
       show: spec => call("panel.show", spec),
       update: changes => call("panel.update", changes),
