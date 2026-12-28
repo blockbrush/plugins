@@ -133,6 +133,7 @@ class World {
     this.frames = []; this.seenFrames = new Map(); this.turning = false;
     this.bodies = []; this.fell = 0; this.made = 0; this.entered = 0; this.flows = [];
     this.ears = []; this.told = null;
+    this.ac = { nodes: new Map(), q: [], B: Array.from({ length: 16 }, () => []), busy: false };
     this.top = -Infinity; this.low = Infinity; this.lights = 0; this.days = []; this.columns = null;
     this.sky(6000, "clear");
   }
@@ -422,12 +423,16 @@ class World {
     }
     if (u.how === 1) { this.hear(this.get(u.x, u.y, u.z), u.x, u.y, u.z, u.by); return false; }
     if (u.how === 3) { this.hear(u.s, u.x, u.y, u.z, u.by); return false; }
+    this.shapeNow(u);
+    return false;
+  }
+  // a block fits its shape to a neighbour at once, wherever that comes from
+  shapeNow(u) {
     const s = this.get(u.x, u.y, u.z);
-    if (u.flags & NOT_WIRES && s.wire) return false;
+    if (u.flags & NOT_WIRES && s.wire) return;
     if (s.p.waterlogged === "true") this.flow(u.x, u.y, u.z, false);
     const to = s.kind.shape ? s.kind.shape(this, s, u.x, u.y, u.z, u.dir, u.nx, u.ny, u.nz, u.ns) : s;
     if (to !== s) { if (to.air) this.breakAt(u.x, u.y, u.z, u.depth, !(u.flags & NO_DROPS)); else this.set(u.x, u.y, u.z, to, u.flags & ~NO_DROPS, u.depth); }
-    return false;
   }
   hear(s, x, y, z, by) { if (s.kind.heard) s.kind.heard(this, s, x, y, z, by); }
 
@@ -1177,17 +1182,17 @@ const dust = {
   strong(w, s, x, y, z, d) { return dust.power(w, s, x, y, z, d); },
   placed(w, s, x, y, z, old) {
     if (old.wire) return;
-    dustUpdate(w, s, x, y, z);
+    if (isAC(w)) acAdded(w, s, x, y, z); else dustUpdate(w, s, x, y, z);
     for (const d of UPDOWN) w.tellAround(x, y + DY[d], z, "redstone_wire");
     dustCorners(w, x, y, z);
   },
   gone(w, s, x, y, z, moved) {
     if (moved) return;
     for (const d of ALL) w.tellAround(x + DX[d], y + DY[d], z + DZ[d], "redstone_wire");
-    dustUpdate(w, s, x, y, z);
+    if (isAC(w)) acRemoved(w, s, x, y, z); else dustUpdate(w, s, x, y, z);
     dustCorners(w, x, y, z);
   },
-  heard(w, s, x, y, z) { if (dustStays(w.get(x, y - 1, z))) dustUpdate(w, s, x, y, z); else { dropsOf(w, s, x, y, z); w.remove(x, y, z); } },
+  heard(w, s, x, y, z) { if (isAC(w)) acUpdated(w, s, x, y, z); else if (dustStays(w.get(x, y - 1, z))) dustUpdate(w, s, x, y, z); else { dropsOf(w, s, x, y, z); w.remove(x, y, z); } },
   shape(w, s, x, y, z, d, nx, ny, nz, ns) {
     if (d === D) return dustStays(ns) ? s : w.AIR;
     if (d === U) return dustShape(w, s, x, y, z, isDot(s));
@@ -1206,6 +1211,209 @@ const dust = {
     }
   },
 };
+
+// ----- dust as Paper's Alternate Current works it out -----
+// Alternate Current, copyright (c) 2022 Space Walker, MIT License: the way of working out dust below follows it.
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+//   (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+//   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+//   subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or
+//   substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+//   NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+//   COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+// A server with redstone-implementation ALTERNATE_CURRENT (w.srv.redstone) hands the dust's three hooks to this: dust put down, taken
+// away, told of a neighbour. It finds every wire whose power must change, takes them all down, then up again strongest first, and
+// writes each one once, straight to its new power, without the usual side effects. The blocks round a changed wire are told at
+// once, not through the queue of tellings; what they do in turn goes through it as ever. Blocks seen are kept as nodes till the
+// whole update is over, so a block read once is read as it was then; a hook reached again meanwhile adds to the work under way.
+// Its directions: 0 west, 1 north, 2 east, 3 south, 4 down, 5 up
+const isAC = w => w.srv && w.srv.redstone === "ALTERNATE_CURRENT";
+const AC_C = [W, N, E, S, D, U], acOpp = a => a < 4 ? a ^ 2 : a ^ 1;
+// which way power flows on, from the sides it came in by
+const AC_FLOW = [-1, 0, 1, 1, 2, -1, 2, 1, 3, 0, -1, 0, 3, 3, 2, -1];
+const acCard = f => [f, (f + 2) & 3, (f + 1) & 3, (f + 3) & 3];   // ahead, back, right, left
+// The order a changed wire's 24 neighbours are told in, by the way it flows: steps of [ahead, right, back, left, down, up], by update order
+const acSteps = s => s.split(" ").map(p => [...p].map(Number));
+const AC_NEAR = { H: acSteps("0 2 1 3 4 5"), V: acSteps("4 5 0 2 1 3") };
+const AC_SIDE = { H: acSteps("01 23 03 21 04 25 05 24 14 35 15 34"), V: acSteps("40 52 42 50 41 53 43 51 01 23 03 21") };
+const AC_FAR = { H: acSteps("00 22 11 33 44 55"), V: acSteps("44 55 00 22 11 33") };
+function acOrder(w) {
+  const o = w.srv.acOrder || "HORIZONTAL_FIRST_OUTWARD", v = o[0] === "V" ? "V" : "H";
+  return { v, around: o.endsWith("INWARD") ? [AC_FAR[v], AC_SIDE[v], AC_NEAR[v]] : [AC_NEAR[v], AC_SIDE[v], AC_FAR[v]] };
+}
+function acNew(x, y, z, s) {
+  const n = { x, y, z, s, wire: !!s.wire, inv: false, pri: 0, inQ: false, by: null };
+  if (n.wire) Object.assign(n, { cur: s.v.power, vir: s.v.power, ext: 0, fin: 0, fd: 0, add: false, rem: false, brk: false, root: false, disc: false, srch: false, con: [], cfd: -1, pri: s.v.power });
+  else { n.cond = s.conductor; n.src = s.source; }
+  return n;
+}
+function acNode(w, x, y, z, s) {
+  const A = w.ac, k = K(x, y, z); let n = A.nodes.get(k);
+  if (!n) A.nodes.set(k, n = acNew(x, y, z, s || w.get(x, y, z)));
+  else if (n.inv) A.nodes.set(k, n = acCheck(w, n));
+  return n;
+}
+// a node seen before the hook was reached again is looked at afresh; a wire keeps what it knows of its power
+function acCheck(w, n) {
+  if (!n.inv) return n;
+  const s = w.get(n.x, n.y, n.z);
+  if (!!s.wire !== n.wire) return acNew(n.x, n.y, n.z, s);
+  n.inv = false;
+  if (n.wire) n.root = n.disc = n.srch = false; else { n.s = s; n.cond = s.conductor; n.src = s.source; }
+  return n;
+}
+const acNb = (w, n, a) => { const d = AC_C[a]; return acNode(w, n.x + DX[d], n.y + DY[d], n.z + DZ[d]); };
+function acStart(w) {
+  const A = w.ac; A.o = acOrder(w);
+  if (A.busy) for (const n of A.nodes.values()) n.inv = true;
+}
+function acUpdated(w, s, x, y, z) {
+  const n = acNode(w, x, y, z, s);
+  if (!n.wire) return;
+  acStart(w); acCheck(w, n); acRoot(w, n, -1);
+  // where the wire powers a block, the wires round that block may have to change too
+  if (n.srch) for (const a of (w.ac.o.v === "V" ? [4, 5, ...acCard(n.fd)] : [...acCard(n.fd), 4, 5])) {
+    const b = acNb(w, n, a);
+    if (b.cond || b.src) for (const c of acCard(n.fd)) { const m = acNb(w, b, c); if (m.wire) acRoot(w, m, c); }
+  }
+  acTry(w);
+}
+function acAdded(w, s, x, y, z) {
+  const n = acNode(w, x, y, z, s);
+  if (!n.wire) return;
+  n.add = true; acStart(w); acCheck(w, n); acRoot(w, n, -1); acTry(w);
+}
+function acRemoved(w, s, x, y, z) {
+  const A = w.ac, k = K(x, y, z); let n = A.nodes.get(k);
+  A.nodes.delete(k);
+  if (!n || !n.wire) n = acNew(x, y, z, s);
+  n.inv = n.rem = true;
+  if (A.busy && n.brk) return;
+  acStart(w); acCheck(w, n); acRoot(w, n, -1); acTry(w);
+}
+function acRoot(w, n, dir) {
+  if (n.disc) return;
+  acSee(w, n); acOutside(w, n); acPower(n, false);
+  if (acNeeds(n)) acSearch(w, n, true, n.cfd >= 0 ? n.cfd : dir < 0 ? 0 : dir);
+}
+function acSee(w, n) {
+  if (n.disc) return;
+  n.disc = true; n.srch = false;
+  if (!n.rem && !n.brk && !dustStays(w.get(n.x, n.y - 1, n.z))) n.brk = true;
+  n.vir = n.cur; n.ext = -1;
+  // the wires it's joined to: beside it, or a step down or up where nothing blocks the way
+  n.con = []; n.cfd = -1;
+  const down = acNb(w, n, 4).cond, up = acNb(w, n, 5).cond;
+  let sides = 0;
+  const add = (m, a, offer, accept) => { n.con.push({ m, a, offer, accept }); sides |= 1 << a; };
+  for (let a = 0; a < 4; a++) {
+    const b = acNb(w, n, a);
+    if (b.wire) { add(b, a, true, true); continue; }
+    if (!b.cond) { const m = acNb(w, b, 4); if (m.wire) add(m, a, down, true); }
+    if (!up) { const m = acNb(w, b, 5); if (m.wire) add(m, a, true, b.cond); }
+  }
+  if (n.con.length) n.cfd = AC_FLOW[sides];
+}
+// its links in the order the way it flows gives
+function acEach(n, f) { for (const a of acCard(n.fd)) for (const c of n.con) if (c.a === a) f(c); }
+function acPower(n, skipSearched) {
+  n.vir = n.ext; n.fin = 0;
+  if (n.rem || n.brk || n.ext >= 14) return;
+  for (const c of n.con) if (c.accept && !(skipSearched && c.m.srch)) acOffer(n, Math.max(0, c.m.vir - 1), acOpp(c.a));
+}
+function acOffer(n, p, a) {
+  if (n.rem || n.brk) return false;
+  if (p === n.vir) { n.fin |= 1 << a; return false; }
+  if (p > n.vir) { n.vir = p; n.fin = 1 << a; return true; }
+  return false;
+}
+// power from anything but wires
+function acOutside(w, n) {
+  if (n.rem || n.brk || n.ext >= 0) return;
+  let p = 0;
+  for (let a = 0; a < 6 && p < 15; a++) {
+    const b = acNb(w, n, a);
+    if (b.wire) continue;
+    if (b.cond) for (let c = 0; c < 6 && p < 15; c++) { const m = acNb(w, b, c); if (m.src && m.s.kind.strong) p = Math.max(p, m.s.kind.strong(w, m.s, m.x, m.y, m.z, AC_C[c])); }
+    if (b.src && b.s.kind.power) p = Math.max(p, b.s.kind.power(w, b.s, b.x, b.y, b.z, AC_C[a]));
+  }
+  n.ext = Math.min(p, 15);
+  if (n.ext > n.vir) n.vir = n.ext;
+}
+const acNeeds = n => n.rem || n.brk || n.vir !== n.cur;
+function acSearch(w, n, root, fd) { w.ac.q.push(n); n.root = root; n.srch = true; n.fd = fd; }
+function acTry(w) {
+  const A = w.ac;
+  if (A.q.length) {
+    // the network: every wire it reaches that will change
+    for (let i = 0; i < A.q.length; i++) acEach(A.q[i], c => {
+      const m = c.m;
+      if (!c.offer || m.srch) return;
+      acSee(w, m); acPower(m, false);
+      if (m.vir < m.cur) acOutside(w, m);
+      if (acNeeds(m)) acSearch(w, m, false, c.a);
+    });
+    // down: what each has without the wires that will change
+    const all = A.q; A.q = [];
+    for (const n of all) { acPower(n, true); if (n.root || n.rem || n.brk || n.vir > 0) acQueueWire(w, n); else n.vir--; }
+    // up, strongest first
+    if (!A.busy) {
+      A.busy = true;
+      try {
+        for (let n; (n = acPoll(A));) {
+          if (!n.wire) { if (n.by) w.hear(w.get(n.x, n.y, n.z), n.x, n.y, n.z, "redstone_wire"); continue; }
+          if (!acNeeds(n)) continue;
+          acFlow(n); acSend(w, n);
+          if (acSet(w, n)) { acTellAround(w, n); acShapes(w, n); }
+        }
+      } finally { A.busy = false; }
+    }
+  }
+  if (!A.busy) A.nodes.clear();
+}
+function acFlow(n) { const f = AC_FLOW[n.fin]; if (f >= 0) n.fd = f; else if (n.cfd >= 0) n.fd = n.cfd; }
+function acSend(w, n) { acEach(n, c => { if (c.offer && acOffer(c.m, Math.max(0, n.vir - 1), c.a)) acQueueWire(w, c.m); }); }
+function acQueueWire(w, n) { if (acNeeds(n)) acQueue(w.ac, n); else { acFlow(n); acSend(w, n); } }
+// The queue: strongest first, in the order they came. A block or wire queued again at another strength moves to the end of that one.
+function acQueue(A, n) {
+  const p = n.wire ? Math.max(0, Math.min(15, n.vir)) : n.by.pri;
+  if (n.inQ) { if (n.pri === p) return; const b = A.B[n.pri]; b.splice(b.indexOf(n), 1); }
+  n.pri = p; n.inQ = true; A.B[p].push(n);
+}
+function acPoll(A) { for (let p = 15; p >= 0; p--) if (A.B[p].length) { const n = A.B[p].shift(); n.inQ = false; return n; } return null; }
+// The wire's new power, written straight in: one that can't stay breaks; one just put down also tells its neighbours its shape
+function acSet(w, n) {
+  if (n.rem) return true;
+  const { x, y, z } = n, s = n.s = w.get(x, y, z);
+  if (!s.wire) return false;
+  if (n.brk) { dropsOf(w, s, x, y, z); w.set(x, y, z, w.AIR, SHOWS); return true; }
+  n.cur = Math.max(0, Math.min(15, n.vir));
+  const to = n.s = w.T.with(s, "power", n.cur);
+  if (to === s) return false;
+  w.store(x, y, z, to);
+  if (n.add) {
+    if (s.kind.farShapes) s.kind.farShapes(w, s, x, y, z, SHOWS, DEPTH);
+    for (const d of SHAPES) w.fit(OPP[d], x + DX[d], y + DY[d], z + DZ[d], x, y, z, to, SHOWS, DEPTH);
+    if (to.kind.farShapes) to.kind.farShapes(w, to, x, y, z, SHOWS, DEPTH);
+  }
+  return true;
+}
+function acTellAround(w, n) {
+  const f = n.fd, abs = r => r < 4 ? (f + r) & 3 : r;
+  for (const group of w.ac.o.around) for (const p of group) {
+    let m = n;
+    for (const r of p) m = acNb(w, m, abs(r));
+    if (!m.wire && !m.s.air) { m.by = n; acQueue(w.ac, m); }
+  }
+}
+// what isn't wire or air beside it fits its shape to it at once
+function acShapes(w, n) {
+  for (const a of [0, 2, 1, 3, 4, 5]) {
+    const m = acNb(w, n, a);
+    if (!m.wire && !m.s.air) w.shapeNow({ dir: AC_C[acOpp(a)], x: m.x, y: m.y, z: m.z, nx: n.x, ny: n.y, nz: n.z, ns: n.s, flags: SHOWS, depth: DEPTH });
+  }
+}
 
 // ----- comparators -----
 // How strong its output is isn't in its state: the game keeps the number beside the block, and so does `w.out`.

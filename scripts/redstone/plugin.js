@@ -18,6 +18,11 @@ function tester(CORE, FACTS, SERVERS) {
     paper: "Paper's defaults: a hopper that can't pass an item on or take one in waits 8 ticks before it tries again, and pistons don't duplicate blocks. Headless pistons are off too, but only explosions make those, and they aren't run here.",
     custom: "Paper or Spigot with your own settings, as in paper-world-defaults.yml and spigot.yml."
   };
+  // How Paper works dust out, for Paper and Custom; with Alternate Current, the order it tells the blocks round a wire
+  const DUST_CHOICES = [["VANILLA", "As in Minecraft"], ["ALTERNATE_CURRENT", "Alternate Current"]];
+  const ORDER_CHOICES = [["HORIZONTAL_FIRST_OUTWARD", "Sideways first, nearest first"], ["HORIZONTAL_FIRST_INWARD", "Sideways first, farthest first"],
+    ["VERTICAL_FIRST_OUTWARD", "Up and down first, nearest first"], ["VERTICAL_FIRST_INWARD", "Up and down first, farthest first"]];
+  const DUST_SAYS = "Alternate Current works dust out faster than the game does. What stands beside the dust can switch in another order, so two pistons may race the other way.";
   const RANDOM_TICKS = "The randomTickSpeed rule is for crops, leaves and ice, not redstone, so it changes nothing here.";
   const TICK = 50, FAR = 200;   // a game tick in milliseconds; how far from the build something may fly before it stops
   const keyOf = (x, y, z) => ((x + 262144) * 8192 + y + 4096) * 524288 + z + 262144;
@@ -42,7 +47,10 @@ function tester(CORE, FACTS, SERVERS) {
   const clock = d => { const m = Math.floor((d / 1000 + 6) % 24 * 60); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); };
 
   // the server as picked, Custom from its own fields
-  const serverNow = () => srvKey !== "custom" ? SERVERS.server(srvKey) : SERVERS.server({ hopperTransfer: values.transfer, hopperCheck: values.every, hopperAmount: values.amount, whenFull: values.full, dupe: values.dupe });
+  const dusty = () => srvKey === "paper" || srvKey === "custom", dust = () => dusty() ? { redstone: values.dust || "VANILLA", acOrder: values.order } : {};
+  const serverNow = () => srvKey === "custom" ? SERVERS.server({ hopperTransfer: values.transfer, hopperCheck: values.every, hopperAmount: values.amount, whenFull: values.full, dupe: values.dupe, ...dust() })
+    : SERVERS.server(srvKey === "paper" ? { ...SERVERS.server("paper"), ...dust() } : srvKey);
+  const srvSays = () => SERVER_SAYS[srvKey] + (dusty() && values.dust === "ALTERNATE_CURRENT" ? " " + DUST_SAYS : "") + " " + RANDOM_TICKS;
   // what the simulator is told after Start over, kept so the check can do it all again
   const act = (name, ...a) => { acts.push([ticks, name, a]); return sim[name](...a); };
 
@@ -480,12 +488,13 @@ function tester(CORE, FACTS, SERVERS) {
   blockbrush.on("panel.changed", e => then(async () => {
     values = e.values;
     if (e.id === "what") return over();
-    if (e.id === "server" || ["transfer", "every", "amount", "full", "dupe"].includes(e.id)) {
+    if (e.id === "server" || ["transfer", "every", "amount", "full", "dupe", "dust", "order"].includes(e.id)) {
       // other rules from the start: the circuit is read again and runs on from tick 0
       srvKey = values.server;
       const own = srvKey === "custom", fields = ["transfer", "every", "amount", "full", "dupe"].map(id => ({ id, hidden: !own }));
       if (e.id === "server" && own) { const p = SERVERS.server("spigot"); Object.assign(values, { transfer: p.hopperTransfer, every: p.hopperCheck, amount: p.hopperAmount, full: p.whenFull, dupe: p.dupe }); fields.forEach(f => { f.value = values[f.id]; }); }
-      await blockbrush.panel.update({ fields: [...fields, { id: "srvsays", text: SERVER_SAYS[srvKey] + " " + RANDOM_TICKS }] });
+      fields.push({ id: "dust", hidden: !dusty() }, { id: "order", hidden: !dusty() || values.dust !== "ALTERNATE_CURRENT" });
+      await blockbrush.panel.update({ fields: [...fields, { id: "srvsays", text: srvSays() }] });
       playing = true; await over(); return buttons();
     }
     if (e.id === "tps" || e.id === "rate") { tps = +values.tps || 20; rate = Math.max(1, Math.min(1000, +values.rate || 20)); next = performance.now(); wind(); return tell(true); }
@@ -522,6 +531,8 @@ function tester(CORE, FACTS, SERVERS) {
         { id: "amount", kind: "number", label: "Hopper amount, items", min: 1, max: 64, value: 1, hidden: true },
         { id: "full", kind: "toggle", label: "Hoppers wait when full", value: false, hidden: true },
         { id: "dupe", kind: "toggle", label: "Pistons can duplicate", value: true, hidden: true },
+        { id: "dust", kind: "choice", label: "Redstone dust", value: "VANILLA", options: DUST_CHOICES.map(([value, label]) => ({ value, label })), hidden: true },
+        { id: "order", kind: "choice", label: "Order round the dust", value: ORDER_CHOICES[0][0], options: ORDER_CHOICES.map(([value, label]) => ({ value, label })), hidden: true },
         { id: "tps", kind: "slider", label: "Server TPS", min: 1, max: 20, step: 1, value: 20 },
         { id: "srvsays", kind: "note", text: SERVER_SAYS.vanilla + " " + RANDOM_TICKS },
         { id: "checked", kind: "note", text: "", hidden: true },

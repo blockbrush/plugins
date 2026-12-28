@@ -16,8 +16,11 @@
 //   dupe true          what a piston moves is what stood there when it began, so a block taken away meanwhile goes as well (unsupported-settings.allow-piston-duplication)
 //   headless true      pistons may lose their heads (unsupported-settings.allow-headless-pistons); only explosions do that, and they aren't run
 //   redstone "VANILLA" the order dust works in (misc.redstone-implementation): VANILLA, EIGENCRAFT or ALTERNATE_CURRENT
+//   acOrder "HORIZONTAL_FIRST_OUTWARD"  with Alternate Current, the order it tells the blocks round a wire (misc.alternate-current-update-order):
+//                      HORIZONTAL_FIRST_OUTWARD, HORIZONTAL_FIRST_INWARD, VERTICAL_FIRST_OUTWARD or VERTICAL_FIRST_INWARD
 "use strict";
-const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA" };
+const VANILLA = { hopperTransfer: 8, hopperCheck: 1, hopperAmount: 1, hangingCheck: 100, whenFull: false, dupe: true, headless: true, redstone: "VANILLA", acOrder: "HORIZONTAL_FIRST_OUTWARD" };
+const REDSTONE = ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"], AC_ORDERS = ["HORIZONTAL_FIRST_OUTWARD", "HORIZONTAL_FIRST_INWARD", "VERTICAL_FIRST_OUTWARD", "VERTICAL_FIRST_INWARD"];
 const SERVERS = {
   vanilla: { ...VANILLA },
   spigot: { ...VANILLA },
@@ -30,14 +33,15 @@ function server(s) {
   if (!o) throw new Error("No server called " + s);
   const n = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
   return { hopperTransfer: n(o.hopperTransfer, 1, 1000), hopperCheck: n(o.hopperCheck, 1, 1000), hopperAmount: n(o.hopperAmount, 1, 64), hangingCheck: n(o.hangingCheck, 1, 1000), whenFull: !!o.whenFull, dupe: o.dupe !== false,
-    headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: ["VANILLA", "EIGENCRAFT", "ALTERNATE_CURRENT"].includes(o.redstone) ? o.redstone : "VANILLA" };
+    headless: o.headless !== false, onPaper: typeof s === "string" ? !!o.onPaper : (s || {}).onPaper !== false, redstone: REDSTONE.includes(o.redstone) ? o.redstone : "VANILLA",
+    acOrder: AC_ORDERS.includes(o.acOrder) ? o.acOrder : AC_ORDERS[0] };
 }
 // all but Minecraft's own run as Paper does: there every entity throws one set of dice (only how things fly changes, by chance either way)
 for (const [k, v] of Object.entries(SERVERS)) v.onPaper = k !== "vanilla";
 const same = (a, b) => Object.keys(VANILLA).every(k => a[k] === b[k]);
 // how the lab sets a Paper server for these
 const paperSettings = o => ({ "hopper-transfer": o.hopperTransfer, "hopper-check": o.hopperCheck, "hanging-check": o.hangingCheck, "hopper-amount": o.hopperAmount, "cooldown-when-full": o.whenFull,
-  "piston-duplication": o.dupe, "headless-pistons": o.headless, redstone: o.redstone });
+  "piston-duplication": o.dupe, "headless-pistons": o.headless, redstone: o.redstone, "update-order": o.acOrder });
 // for the command lines: { server, lab } from --server <name or JSON>; no --server or --server vanilla: Mojang's own server
 function fromArgs(argv) {
   const i = argv.indexOf("--server");
@@ -51,4 +55,4 @@ async function openLab(a) {
   if (a.paper) await lab.paper(paperSettings(a.server));
   return lab;
 }
-module.exports = { VANILLA, SERVERS, server, same, paperSettings, fromArgs, openLab };
+module.exports = { VANILLA, SERVERS, REDSTONE, AC_ORDERS, server, same, paperSettings, fromArgs, openLab };

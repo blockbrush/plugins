@@ -152,6 +152,43 @@ add("a dispenser waxes one half of a copper door, and the other follows", [...fl
   [0, Y, 2, "dispenser[facing=north]", I([3, "honeycomb", 1])], [0, Y + 1, 2, "lever[face=floor]"], [0, Y, 1, "copper_trapdoor[facing=east,half=bottom]"]], [...fire(0, 2), { use: [0, Y + 1, 2] }, { tick: 8 }], "wake");
 add("a dispenser lights candles and candle cakes", [...floor(4, 3, 0, -1), ...disp(1, "east", [[0, "flint_and_steel", 1]], [2, Y, 0, "candle_cake"]), [3, Y, 0, "comparator[facing=west]"]],
   [...fire(1, 2), { put: [2, Y, 0, "blue_candle[candles=3]"] }, { tick: 2 }, ...fire(1, 2), { put: [2, Y, 0, "stone"] }, { tick: 2 }, ...fire(1, 1)], "wake");
+// dust worked out another way: Paper's Alternate Current powers a network in its own order, so these show the order
+add("dust beside trapdoors, each powered another way", [...floor(5, 3), [1, Y, 1, "redstone_wire"], [0, Y, 1, "lever[face=floor]"], [2, Y, 1, "oak_trapdoor[facing=north]"],
+  [1, Y + 1, 1, "oak_trapdoor[facing=north]"], [1, Y + 1, 0, "redstone_block"], [3, Y, 1, "oak_trapdoor[facing=north]"], [3, Y, 2, "redstone_block"]], onOff(0, Y, 1, 4));
+const plus = (arms, lever) => { const c = 4, b = [...floor(9, 9), [c, Y, c, "redstone_wire"]], D = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  arms.forEach((n, i) => { for (let k = 1; k <= n; k++) b.push([c + D[i][0] * k, Y, c + D[i][1] * k, "redstone_wire"]); b.push([c + D[i][0] * (n + 1), Y, c + D[i][1] * (n + 1), "note_block"]); });
+  return [...b, [c + lever[0], Y, c + lever[1], "lever[face=floor]"]]; };
+add("a plus of dust with note blocks on arms of 1, 2, 3 and 2", plus([1, 2, 3, 2], [1, 1]), onOff(5, Y, 5, 6), "wake");
+add("a plus of dust with note blocks on arms of 2, 1, 1 and 3", plus([2, 1, 1, 3], [1, 1]), onOff(5, Y, 5, 6), "put");
+const race = lx => { const b = [...floor(5, 3), [0, Y, 0, "piston[facing=east]"], [1, Y, 0, "stone"], [3, Y, 0, "stone"], [4, Y, 0, "piston[facing=west]"]];
+  for (let x = 0; x < 5; x++) b.push([x, Y, 1, "stone"], [x, Y + 1, 1, "redstone_wire"]);
+  return [...b, [0, Y + 1, 0, "redstone_wire"], [4, Y + 1, 0, "redstone_wire"], [lx, Y + 1, 2, "lever[face=floor]"], [lx, Y, 2, "stone"]]; };
+for (const lx of [1, 3]) add(`two pistons race for one gap, dust from a lever at ${lx}`, race(lx), onOff(lx, Y + 1, 2, 6));
+add("two sticky pistons race along z, dust from the north end", (() => { const b = [...floor(3, 5), [0, Y, 0, "sticky_piston[facing=south]"], [0, Y, 1, "stone"], [0, Y, 3, "stone"], [0, Y, 4, "sticky_piston[facing=north]"]];
+  for (let z = 0; z < 5; z++) b.push([1, Y, z, "stone"], [1, Y + 1, z, "redstone_wire"]);
+  return [...b, [0, Y + 1, 0, "redstone_wire"], [0, Y + 1, 4, "redstone_wire"], [2, Y + 1, 0, "lever[face=floor]"], [2, Y, 0, "stone"]]; })(), onOff(2, Y + 1, 0, 6));
+for (const lx of [0, 3]) add(`observers watching a line of dust, lever at ${lx}`, [...floor(6, 3), ...line(0, 6, "redstone_wire", 1), [lx, Y, 2, "lever[face=floor]"], [1, Y, 0, "observer[facing=south]"],
+  [4, Y, 0, "observer[facing=south]"], [1, Y + 1, 0, "redstone_lamp"], [4, Y + 1, 0, "redstone_lamp"]], onOff(lx, Y, 2, 8));
+for (const lx of [0, 5]) add(`pistons along a line of dust, lever at ${lx}`, [...floor(6, 3), ...line(0, 6, "redstone_wire", 1), [lx, Y, 2, "lever[face=floor]"], [0, Y, 0, "piston[facing=north]"],
+  [2, Y, 0, "sticky_piston[facing=up]"], [3, Y, 0, "piston[facing=down]"], [5, Y, 0, "sticky_piston[facing=north]"], [2, Y + 1, 0, "stone"], [0, Y, -1, "stone"], [5, Y, -1, "stone"], [1, Y, -1, "stone"], [1, Y - 1, -1, "stone"]], onOff(lx, Y, 2, 8));
+add("dust on blocks ending at pistons below and ahead", [...floor(7, 3), ...[0, 1, 2].flatMap(x => [[x, Y, 0, "stone"], [x, Y + 1, 0, EW]]), [3, Y, 0, "piston[facing=down]"], [3, Y + 1, 0, EW],
+  [4, Y + 1, 0, "piston[facing=up]"], [0, Y + 1, 1, "lever[face=floor]"], [0, Y, 1, "stone"], [5, Y + 1, 0, "sticky_piston[facing=up]"], [5, Y + 1, 1, "redstone_block"]], onOff(0, Y + 1, 1, 6));
+// torches, repeaters and comparators round one network, which feeds back into it
+add("torches, repeaters and comparators round a network", [...floor(7, 5), ...line(1, 5, "redstone_wire", 2), [3, Y, 1, "redstone_wire"], [3, Y, 3, "redstone_wire"], [0, Y, 2, "lever[face=floor]"],
+  [3, Y, 0, "repeater[facing=south]"], [3, Y, 4, "comparator[facing=north]"], [6, Y, 2, "stone"], [6, Y + 1, 2, "redstone_torch"], [6, Y, 1, "redstone_wall_torch[facing=north]"], [5, Y, 1, "redstone_lamp"],
+  [2, Y, 4, "redstone_lamp"], [4, Y, 4, "repeater[facing=west]"], [5, Y, 4, "redstone_wire"], [5, Y, 3, "redstone_wire"]], onOff(0, Y, 2, 8), "wake");
+// up and down blocks: a staircase of dust both ways from one lever
+add("dust up and down a staircase", [...floor(9, 2), [4, Y, 1, "lever[face=floor]"], [4, Y, 0, "redstone_wire"], ...[1, 2, 3].flatMap(k => [
+  ...Array.from({ length: k }, (_, j) => [[4 + k, Y + j, 0, "stone"], [4 - k, Y + j, 0, "glass"]]).flat(), [4 + k, Y + k, 0, "redstone_wire"], [4 - k, Y + k, 0, "redstone_wire"]]),
+  [8, Y, 0, "redstone_lamp"], [0, Y, 0, "piston[facing=up]"], [8, Y + 3, 0, "redstone_lamp"], [0, Y + 3, 0, "note_block"]], onOff(4, Y, 1, 8));
+// dust placed and broken while the network is powered
+add("dust placed and broken in a powered network", [...floor(7, 3), [0, Y, 1, "lever[face=floor,powered=true]"], ...line(1, 5, "redstone_wire", 1), [3, Y, 0, "redstone_wire"], [3, Y, 2, "piston[facing=south]"],
+  [6, Y, 1, "redstone_lamp"], [3, Y, -1, "note_block"]], [{ tick: 4 }, { put: [3, Y, 1, "air"] }, { tick: 4 }, { put: [3, Y, 1, "redstone_wire"] }, { tick: 4 }, { put: [5, Y, 1, "air"] }, { tick: 4 },
+  { put: [5, Y, 1, "redstone_wire"] }, { tick: 4 }, { put: [4, Y, 0, "redstone_wire"] }, { tick: 4 }], "wake");
+// a block pushed into a line of dust cuts it, pulled back it joins again
+add("a block pushed into a line of dust and pulled out", [...floor(7, 3), [0, Y, 1, "lever[face=floor,powered=true]"], ...line(1, 5, "redstone_wire", 1), [6, Y, 1, "redstone_lamp"],
+  [3, Y + 1, 0, "stone"], [3, Y + 1, -1, "sticky_piston[facing=south]"], [3, Y, -1, "stone"], [4, Y + 1, -1, "lever[face=floor]"], [4, Y, -1, "stone"], [3, Y, 0, "stone"],
+  [2, Y, 2, "sticky_piston[facing=north]"], [2, Y, 3, "lever[face=floor]"], [4, Y, 2, "observer[facing=north]"]], [{ tick: 4 }, ...onOff(4, Y + 1, -1, 6), ...onOff(2, Y, 3, 6)], "wake");
 // the same circuits elsewhere: the order dust updates in depends on the place
 const moved = (name, dx, dy, dz) => { const c = cases.find(k => k.name === name); const s = c.script, mv = p => [p[0] + dx, p[1] + dy, p[2] + dz, ...p.slice(3)];
   cases.push({ name: `${name}, at ${dx} ${Y + dy} ${dz}`, script: { mode: s.mode, blocks: s.blocks.map(mv), steps: s.steps.map(t => t.use ? { use: mv(t.use) } : t.put ? { put: mv(t.put) } : t) } }); };

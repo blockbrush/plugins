@@ -67,6 +67,29 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     P.values.server = "paper"; await P.fire("panel.changed", { id: "server", values: P.values });
     ok("Paper hides them again and says what it changes", P.fields.transfer.hidden && /duplicate/.test(P.fields.srvsays.text));
   }
+  // Paper's and Custom's dust: Alternate Current and its order are handed on, so the check sees the race go the other way
+  {
+    const c = cases.find(c => c.name === "two pistons race for one gap, dust from a lever at 3"), P = stand(blocksOf(c));
+    P.run(); await quiet();
+    ok("the dust choice is hidden for Minecraft's own rules", P.fields.dust.hidden && P.fields.order.hidden);
+    P.values.server = "paper"; await P.fire("panel.changed", { id: "server", values: P.values });
+    ok("Paper shows the dust choice, not the order yet", !P.fields.dust.hidden && P.fields.order.hidden);
+    const run = async () => {
+      for (const st of c.script.steps) if (st.use) await P.fire("pick.clicked", { at: st.use.slice(0, 3) }); else for (let t = 0; t < st.tick; t++) await P.fire("panel.pressed", { id: "one" });
+      await P.fire("panel.pressed", { id: "check" });
+      for (let i = 0; i < 20 && /^Checking/.test(P.fields.checked.text); i++) await P.later(0);
+      return P.fields.checked.text;
+    };
+    ok("dust as in Minecraft on Paper runs the same", /runs the same/.test(await run()), P.fields.checked.text);
+    P.values.dust = "ALTERNATE_CURRENT"; P.values.order = "HORIZONTAL_FIRST_OUTWARD"; await P.fire("panel.changed", { id: "dust", values: P.values });
+    ok("Alternate Current shows the order and says what it changes", !P.fields.order.hidden && /Alternate Current/.test(P.fields.srvsays.text));
+    const said = await run();
+    console.log("  " + said); ok("with Alternate Current the check finds the race won the other way", /isn't the same/.test(said) && /Paper/.test(said), said);
+    P.values.server = "custom"; await P.fire("panel.changed", { id: "server", values: P.values });
+    ok("Custom keeps the dust choice and the order", !P.fields.dust.hidden && !P.fields.order.hidden);
+    P.values.server = "spigot"; await P.fire("panel.changed", { id: "server", values: P.values });
+    ok("Spigot hides them", P.fields.dust.hidden && P.fields.order.hidden && !/Alternate Current/.test(P.fields.srvsays.text));
+  }
   // speeds
   {
     const c = cases.find(c => c.name === "a chain of hoppers, each a tick behind"), P = stand(blocksOf(c));
