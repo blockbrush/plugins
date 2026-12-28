@@ -298,6 +298,7 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
 | `read-selection` | read the selected blocks ([`selection.read`](#selectionread)) and hear when the selection changes | when loading it: it's in the list the load prompt shows |
 | `read-clicks` | take the player's clicks in the view ([`pick.start`](#pickstart)), and read the blocks round a clicked one ([`build.read`](#buildread) with a `box`) | when loading it |
 | `read-build` | read every block on show in the open build ([`build.read`](#buildread)) | when loading it |
+| `read-objects` | see the objects in the build: their names, layers and where they stand ([`objects.list`](#objectslist)) | when loading it |
 | `add-object` | add blocks to the build as a new object ([`objects.add`](#objectsadd)). A shape doesn't need it | when loading it |
 | `change-blocks` | erase and change blocks in the build ([`build.change`](#buildchange), and air in a shape or in `objects.add`) | when loading it |
 | `edit-timeline` | read Video mode's timeline and the objects in it, and add motions and camera keys ([`timeline.read`](#timelineread), [`timeline.change`](#timelinechange)) | when loading it |
@@ -306,14 +307,15 @@ A plugin lists what it needs. A call it didn't list fails with `not-allowed`, ev
   changes blocks.
 - A new version that lists nothing more is taken without a question and keeps the answers as they were. One that wants
   more shows the load prompt again; yes allows the new permissions, and a "Don't allow" given before stays.
-- "Ask me again" in the plugin's menu clears its answers. Then `read-build`, `add-object`, `change-blocks` and
-  `edit-timeline` are each asked about (Allow / Don't allow) the first time they're used, and that answer is kept.
+- "Ask me again" in the plugin's menu clears its answers. Then `read-build`, `read-objects`, `add-object`,
+  `change-blocks` and `edit-timeline` are each asked about (Allow / Don't allow) the first time they're used, and that answer is kept.
 - So a call can still fail with `denied`: handle it.
 - "Don't allow" makes the call fail with `denied`. The plugin can carry on; asking again in the same run fails at once
   with `denied`, without bothering the player. Esc on the question is "not now": `denied` for this run, asked again in
   the next.
 - Panels and messages need no permission.
 - A file the player picks in a panel's [`file` field](#panels) needs none either: picking it is the yes, to that file only.
+- [`download`](#download) is asked about every time, so there's no permission for it.
 - A plugin never sees the player's other builds, the build's name, settings or texture pack, nor any file they didn't pick for it.
 
 ## Messages
@@ -627,7 +629,69 @@ again: `pick.start` then keeps the new settings and answers `{ on: false }`.
 - It fails with `busy` while the player is in the middle of something (dragging, a stroke, Walk inside, Photo or Video mode),
   with `too-big` when the build would go over its block limit, and with `no-room` when all of it was `ifEmpty` and
   something stood everywhere.
-- For something with settings that should stay changeable, make it a [shape](#shapes).
+- It can be changed again with [`objects.change`](#objectschange) as long as the plugin runs. For something with settings that
+  should stay changeable after that, make it a [shape](#shapes).
+
+### `objects.change`
+
+`blockbrush.objects.change({ uid, blocks, name })` → `call: "objects.change"`. Needs `add-object`; can fail with `denied`.
+
+Gives an object this plugin added other blocks, another name, or both, where it stands now: for a live preview while the
+player drags a slider, say.
+
+| Argument | |
+|---|---|
+| `uid` | the number `objects.add` answered in this run. Any other is `bad-args`. |
+| `blocks` | optional: all of its blocks, as for `objects.add`, round the same `0, 0, 0`. Air and `ifEmpty` work the same, and what it cleared before comes back where it isn't cleared again. |
+| `name` | optional: its new name. One the player gave it stays. |
+
+It answers what `objects.add` does, `at` being where its `0, 0, 0` is now: the player may have moved it. What they have selected stays
+selected.
+
+- All the changes to an object during one press of the mouse are **one undo step**, so a `live` slider's drag is one, however
+  many times you change it. Wait for the answer before you send the next, and skip the steps in between when you fall behind.
+- It fails with `changed` when the object isn't the plugin's to change any more: deleted, painted, reshaped, turned, stretched
+  or locked by the player. `message` says which. Undoing that makes it changeable again. Add a new one, or stop.
+
+### `objects.list`
+
+`blockbrush.objects.list()` → `call: "objects.list"`, no args. Needs `read-objects`; can fail with `denied`.
+
+```js
+{ objects: [
+  { uid: 41, name: "Tower", layer: "Layer 1", hidden: false, locked: false, mine: true,
+    bounds: { min: [18, 0, -3], max: [24, 30, 3] } },
+  …
+] }
+```
+
+The build's objects in the order they were made. `uid` is the number `objects.add` answers and the timeline calls take; it stays the same
+as long as the build is open. `bounds` are its drawn blocks, `null` for one that isn't on show (`hidden`). `mine`: this plugin added it in this
+run. Objects that cut have no blocks of their own and aren't in it. For the blocks in one, read its box with `build.read`.
+
+### `blocks.list`
+
+`blockbrush.blocks.list()` → `call: "blocks.list"`, no args. Needs no permission.
+
+```js
+{ blocks: [
+  { name: "minecraft:oak_planks", label: "Oak Planks", color: "#a2834f", group: "Wood", cube: true, clear: false, light: 0,
+    stairs: "minecraft:oak_stairs", slab: "minecraft:oak_slab", fence: "minecraft:oak_fence", gate: "minecraft:oak_fence_gate" },
+  …
+] }
+```
+
+Every block a plugin can name, over 1,200 of them, and what Blockbrush knows of each. It's the same for everyone, so ask once.
+
+| | |
+|---|---|
+| `label` | its name as Blockbrush writes it |
+| `color` | its average colour, roughly: Blockbrush's own, whatever textures the player has loaded |
+| `group` | its kind, as in the block picker: `Stone & building`, `Wood`, `Nature`, `Plants`, `Colorful`, `Decoration`, `Ores & metals`, `Nether & End` or `Other` |
+| `cube` | it fills its whole space |
+| `clear` | you see through it: glass, leaves, ice, water, bars |
+| `light` | the light it gives as it's placed, 0 to 15. One that has to be lit first is 0 |
+| `stairs`, `slab`, `wall`, `fence`, `gate`, `pane` | the shapes it also comes as, by name; only those it has |
 
 ### `timeline.read`
 
@@ -691,6 +755,18 @@ Answers `{ keys, motions, removed, length }`: the ids of what was added, in the 
 long the timeline is now (it grows to fit). The whole call is **one undo step** of the timeline, "<plugin name>: <say>", and all
 of it is done or none. It fails with `busy` outside Video mode, and while the player records, makes the video or drags
 something; with `taken` where a key stands already, or on a lane the player locked; with `too-big` past `maxKeys` or `maxMotions`.
+
+### `download`
+
+`blockbrush.download({ name, data })` → `call: "download"`. Needs no permission: the player is asked each time, with the file's name and size.
+
+| Argument | |
+|---|---|
+| `name` | its file name, up to 100 characters, with one of these endings: `txt md csv tsv json yaml yml toml snbt mcfunction mcmeta nbt dat schem schematic litematic mcstructure blockbrush png jpg jpeg gif webp obj mtl stl ply glb gltf vox mid midi wav mp3 ogg zip`. Slashes and the like become dashes. |
+| `data` | text (saved as UTF-8), an `ArrayBuffer` or a typed array, up to `maxFile`. |
+
+Answers `{ name, size }` once it's saved, `name` being what it was called. "Don't save" fails with `denied`; after three of those in a row it isn't
+asked again in that run. Call it when the player asks for the file, from a button.
 
 ### `store.get`, `store.set`
 
@@ -810,7 +886,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `panel.file` | `{ id, name, size, bytes, values }` | the player picked a file in a `file` field: its name, up to 100 characters, how many bytes, and the bytes as a `Uint8Array`. Picking again, the same one too, sends it again. |
 | `pick.clicked` | `{ at, face, block }` | the player clicked a block (after `pick.start`): where it is as `[x, y, z]`, the side clicked as `[x, y, z]` pointing out of it (`[0, 1, 0]` is its top) and its name. With `ground`, a click on empty ground gives the spot a block would go, `face` `[0, 1, 0]` and `block` `null`. |
 | `pick.ended` | `{ why }` | clicks don't come any more: `"player"` (Esc or the panel's button), `"tool"` (another tool, Walk inside, Photo mode, another plugin) or `"stop"` (`pick.stop`). |
-| `build.changed` | `{}` | the build changed: by the player, by undo or by a plugin (at most every 500 ms, and never in the middle of a drag). Only with `read-build` or `read-clicks`; read it again for the blocks. |
+| `build.changed` | `{}` | the build changed: by the player, by undo or by a plugin (at most every 500 ms, and never in the middle of a drag). Only with `read-build`, `read-clicks` or `read-objects`; read it again for what's there now. |
 | `selection.changed` | `{ count }` | the selection changed (at most every 500 ms). Only with `read-selection`; read it again for the blocks. |
 | `timeline.changed` | `{}` | the timeline or the build changed, or Video mode was opened or left (at most every 500 ms). Only with `edit-timeline`; read it again for what it is now. |
 | `stopping` | `{ why }` | the plugin is about to be stopped: `"closed"` (panel closed), `"stop"` (Stop pressed), `"build"` (another build opened), `"room"` (another plugin was started, and it was the oldest of three). The Worker ends 1 second later; calls made meanwhile fail with `stopped`. |
@@ -830,6 +906,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `no-room` | none of the blocks could go anywhere: all were `ifEmpty`, and something stood in every spot. |
 | `taken` | another plugin has it: a key stands at that time already, the lane is locked, or the view shows another plugin's blocks. |
 | `busy` | the player is in the middle of something, or a question to the player is already open. Try again later. |
+| `changed` | the object isn't as the plugin left it, so `objects.change` leaves it alone. |
 | `stopped` | the plugin is being stopped. |
 
 ## Limits
@@ -860,7 +937,7 @@ Listen with `blockbrush.on(name, fn)`; `blockbrush.off(name, fn)` stops listenin
 | `maxLength` | 600 | seconds a timeline can be long |
 | `maxText` | 200 | characters in a note, a text field or a message |
 | `maxCopy` | 1,000 | characters in a `copy` field |
-| `maxFile` | 16 MB | a file picked in a `file` field |
+| `maxFile` | 16 MB | a file picked in a `file` field, and one handed over with `download` |
 | `maxStore` | 65,536 | characters of JSON a plugin keeps with `store.set`, and as much again for remembered panel values |
 
 A motion holds at most 2,000 moments for the whole object, 64 for each block and 400,000 for all of them, over at most 20,000 blocks or cubes of an object of up to
@@ -868,7 +945,7 @@ A motion holds at most 2,000 moments for the whole object, 64 for each block and
 
 Timeouts: `ready` within 5 s of starting; 30 s without a `pong` asks the player; the Worker ends 1 s after `stopping`.
 Questions to the player have no timeout. One question is open at a time per plugin (a second fails with `busy`), and
-one `objects.add` or `build.change` runs at a time.
+one `objects.add`, `objects.change` or `build.change` runs at a time.
 
 A shape, or `objects.add` with `at`, keeps the object inside the build's area: x and z within ±250,000, y within ±2,048.
 
@@ -886,8 +963,5 @@ Nothing below works yet. It's here to show that each fits beside what there is, 
 
 - **Brushes** for Build, Paint and Sculpt: `"kind": "brush"`, with the same bargain as a shape. `blockbrush.brush({ fields, make })`
   gives the brush's blocks round `0, 0, 0` for its settings; Blockbrush does the strokes, symmetry, preview and undo.
-- **Reading objects** as objects: `objects.list()` for their `uid`, name, layer and bounds, with a permission of its own
-  (`read-objects`). A `uid` is already what `objects.add` answers.
-- **Handing over a file**: `blockbrush.download({ name, data })`, asked every time, so no permission in the list.
 - More of the timeline: light and weather in keys, effects like fireworks.
 - Writing on signs, banners, cushions.

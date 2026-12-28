@@ -119,6 +119,8 @@
       }
     };
   }
+  blocks.list = () => call("blocks.list"); // (every block and what Blockbrush knows of it)
+  Object.freeze(blocks);
   // Calls fn(x, y, z, name) for every block of a { palette, xyz, ids }.
   function eachBlock(b, fn) {
     const names = b.palette.map(p => p && typeof p === "object" ? p.name : p);
@@ -253,7 +255,7 @@
     selection: Object.freeze({ read: args => call("selection.read", args) }),
     build: Object.freeze({ read: args => call("build.read", args), change: args => call("build.change", args) }),
     pick: Object.freeze({ start: args => call("pick.start", args), stop: () => call("pick.stop") }),
-    objects: Object.freeze({ add: args => call("objects.add", args) }),
+    objects: Object.freeze({ add: args => call("objects.add", args), change: args => call("objects.change", args), list: () => call("objects.list") }),
     shape,
     motion,
     view: Object.freeze({ mark: args => call("view.mark", args), look: args => call("view.look", args) }),
@@ -264,6 +266,7 @@
       update: changes => call("panel.update", changes),
       close: () => call("panel.close")
     }),
+    download: args => call("download", args),
     notify: (text, kind) => call("notify", { text: String(text), kind: kind || "info" }),
     close: () => note("close", {}),
     on(name, fn) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); },
