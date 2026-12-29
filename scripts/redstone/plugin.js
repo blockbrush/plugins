@@ -9,7 +9,7 @@ function tester(CORE, FACTS, SERVERS) {
   "use strict";
   const DIRS = { down: [0, -1, 0], up: [0, 1, 0], north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
   const SIX = Object.values(DIRS), BACK = { down: "up", up: "down", north: "south", south: "north", west: "east", east: "west" };
-  const SPEEDS = [["sprint", "Sprint, as fast as it goes"], ["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"], ["rate", "A tick rate you type"]];
+  const SPEEDS = [["sprint", "Sprint, as fast as it goes"], ["5", "Five times as fast"], ["1", "As in the game"], ["0.5", "Half as fast"], ["0.2", "Slow, 4 ticks a second"], ["0.05", "Very slow, 1 tick a second"], ["rate", "A tick rate you type"], ["step", "One step at a time"]];
   // The servers: each is a set of the switches below, and Custom is any other set. Purpur has Paper's settings with Paper's defaults
   const SERVER_CHOICES = [["vanilla", "Normal Minecraft"], ["paper", "Paper"], ["purpur", "Purpur"], ["spigot", "Spigot"], ["custom", "Custom"]];
   // the switches by the field each has in the panel, and what the server files call it
@@ -32,7 +32,7 @@ function tester(CORE, FACTS, SERVERS) {
   let sim = null, base = new Map(), held = new Set();   // the build as read, what holds it up unseen
   let moving = new Map(), dirty = new Set(), shown = new Map(), ticks = 0;               // what pistons carry, what to look at again, what's sent
   let falling = new Map();                                                               // the blocks in the air, by the place each is drawn from
-  let playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
+  let on = true, playing = true, speed = 1, next = 0, slow = false, tooFar = false, spot = null, values = {}, words0 = "", rows0 = "", sky0 = "", missing = new Map(), marks0 = "";
   let thrown = false, lying0 = "";
   let run = null;   // the stopwatch: { on, from, last, hand, was }, ticks; from what set the circuit off to the last thing that changed
   let stirred = -99, usedAt = new Map(), hasty = false;   // the tick a piston last moved something, when each switch was last used, and whether one was used again before the pistons were done
@@ -221,6 +221,8 @@ function tester(CORE, FACTS, SERVERS) {
   }
   // Ticks by the clock. A circuit too big for that runs as fast as it can, and the picture still comes along.
   let timer = 0;
+  // it goes by itself unless it's switched off or taken a step at a time
+  const goOn = () => { playing = on && values.speed !== "step"; };
   const stopWatch = () => { clearTimeout(timer); timer = 0; };
   function wind() {
     stopWatch();
@@ -229,6 +231,7 @@ function tester(CORE, FACTS, SERVERS) {
   // ticks a second: the speed picked on top of the server's TPS, or a tick rate typed in as /tick rate does
   const perSecond = () => values.speed === "rate" ? rate : speed * tps;
   function turn() {
+    if (!playing || !sim) return;
     const t0 = performance.now();
     if (values.speed === "sprint") {
       // as /tick sprint: as many ticks as fit, the picture drawn a few times a second
@@ -363,15 +366,16 @@ function tester(CORE, FACTS, SERVERS) {
   }
   function say(text) { broken = text; return tell(true); }
   function status() {
+    if (!on) return "Redstone is off. Your build is as you built it.";
     if (broken) return broken;
     if (tooFar) return "Something flew too far from the build. Press Start over to bring it back.";
     // Redstone counts in ticks, so a server that lags only takes longer over the same ticks
     const real = values.speed === "rate" ? rate : tps, n = run ? (run.on ? ticks : run.last) - run.from : 0;
     const secs = per => { const v = +(n / per).toFixed(2); return v + (v === 1 ? " second" : " seconds"); }, took = `${secs(20)}, ${n} ${n === 1 ? "tick" : "ticks"}.`;
     const at = n && real !== 20 ? ` On a server at ${real} ticks a second that's ${secs(real)}.` : "";
-    const t = (!run ? playing ? "Ready." : "" : run.on ? (playing ? "Running for " : "Paused after ") + took : n ? "Finished after " + took : "Finished at once, in the same tick.") + at + (lit && sim ? ` It's ${clock(sim.day)}.` : "")
+    const t = (!run ? "Ready." : run.on ? (playing ? "Running for " : "So far ") + took : n ? "Finished after " + took : "Finished at once, in the same tick.") + at + (lit && sim ? ` It's ${clock(sim.day)}.` : "")
       + (hasty ? " You used that again while pistons were still moving. That can jam a build in the game too. Start over puts it back." : "");
-    if (!playing) return (t + (run && run.on ? "" : " Paused.")).trim() + " Next step moves it on by one tick, a twentieth of a second.";
+    if (!playing) return t + " Next step moves it on by one tick, a twentieth of a second.";
     if (values.speed === "sprint" && playing) return t + " Sprinting.";
     return slow && playing ? t + " It's a lot of redstone, so it runs slower than it should." : t;
   }
@@ -416,8 +420,7 @@ function tester(CORE, FACTS, SERVERS) {
     marks0 = id;
     await blockbrush.view.mark(ids.length ? { marks: { palette: [{ color: "#4aa8ff", shape: "box" }, { color: "#f0a020", shape: "box" }, { color: "#ff3b3b", shape: "box" }], xyz: Int32Array.from(at), ids: Uint16Array.from(ids) }, through: true } : {});
   }
-  // (a step at a time only while it's paused: pressed while it runs it would pause it, which nobody expects)
-  const three = () => [{ id: "play", label: playing ? "Pause" : "Play", primary: true }, ...(playing ? [] : [{ id: "one", label: "Next step" }]), { id: "over", label: "Start over" }];
+  const three = () => !on ? [{ id: "on", label: "Turn on", primary: true }] : [...(values.speed === "step" ? [{ id: "one", label: "Next step", primary: true }] : []), { id: "over", label: "Start over" }, { id: "off", label: "Turn off" }];
   const buttons = () => blockbrush.panel.update({ buttons: three() }).catch(() => {});
 
   // ---------- will it work on a server? ----------
@@ -523,8 +526,9 @@ function tester(CORE, FACTS, SERVERS) {
       if (e.id === "server") { srvKey = values.server; if (srvKey === "custom") values.rules = true; else switchTo(from = srvKey); }
       else srvKey = values.server = isAs(from) ? from : "custom";
       await blockbrush.panel.update({ fields: [{ id: "server", value: srvKey }, { id: "rules", value: !!values.rules }, ...switchFields(), { id: "srvsays", text: srvSays(), hidden: !srvSays() }] });
-      // other rules from the start: the circuit is read again and runs on from tick 0
-      playing = true; await over(); return buttons();
+      // The rules change and the circuit stands as it is. (It started over, and a build saved half-way through something set off by itself)
+      if (sim) { sim.serve(serverNow()); diff = null; await checked(""); }
+      return tell(true);
     }
     if (e.id === "tps" || e.id === "rate") { tps = +values.tps || 20; rate = Math.max(1, Math.min(1000, +values.rate || 20)); next = performance.now(); wind(); return tell(true); }
     if (e.id === "time" || e.id === "weather") {
@@ -535,16 +539,25 @@ function tester(CORE, FACTS, SERVERS) {
     }
     speed = +values.speed || 1; next = performance.now();
     await blockbrush.panel.update({ fields: [{ id: "rate", hidden: values.speed !== "rate" }] });
-    wind(); return tell(true);
+    goOn(); wind(); buttons(); return tell(true);
+  }));
+  // where the player stands while walking inside: plates and strings there
+  blockbrush.on("walk.stand", e => then(async () => {
+    if (!sim) return;
+    act("stand", e.at);
+    const did = sim.changed(); if (!did.length) return;
+    absorb(did); run = { on: true, from: ticks, last: ticks, hand: true, was: null };
+    await flush(); await tell(true);
   }));
   blockbrush.on("panel.pressed", e => then(async () => {
-    if (e.id === "over") { playing = true; await over(); return buttons(); }
+    if (e.id === "over" || e.id === "on") { on = true; goOn(); await over(); return buttons(); }
+    if (e.id === "off") {
+      on = playing = false; stopWatch(); buttons();
+      sim = diff = run = spot = null; broken = ""; moving = new Map(); falling = new Map(); dirty = new Set(); shown = new Map(); missing = new Map(); lit = hears = false;
+      await clear(); await checked(""); return tell(true);
+    }
     if (e.id === "check") return check();
-    if (!sim || tooFar) return;
-    playing = e.id === "play" && !playing;
-    if (e.id === "one") { step(); await flush(); await tell(true); } else { next = performance.now(); tell(true); }
-    wind();
-    return buttons();
+    if (e.id === "one" && sim && !tooFar) { step(); await flush(); await tell(true); }
   }));
   then(async () => {
     values = (await blockbrush.panel.show({

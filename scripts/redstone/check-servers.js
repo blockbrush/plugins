@@ -177,9 +177,26 @@ const ok = (what, good, more = "") => { if (!good) bad++; console.log((good ? "P
     ok("where it stays", says() === was, says());
     await P.fire("pick.clicked", { at: [0, 1, 0] }); await P.later(250);
     ok("the next press counts from nothing", /^Running for 0\.\d+ seconds/.test(says()), says());
-    await P.fire("panel.pressed", { id: "play" });
-    ok("paused, it says so and what a step is", /^Paused after/.test(says()) && /Next step/.test(says()), says());
+    P.values.speed = "step"; await P.fire("panel.changed", { id: "speed", values: P.values });
+    const at = says(); await P.later(1000);
+    ok("a step at a time it waits, and says what a step is", /^So far/.test(at) && /Next step/.test(at) && says() === at, says());
+    await P.fire("panel.pressed", { id: "one" }); ok("a step is one tick", +/(\d+) tick/.exec(says())[1] === +/(\d+) tick/.exec(at)[1] + 1, [at, says()].join());
+    P.values.speed = "1"; await P.fire("panel.changed", { id: "speed", values: P.values });
+    await P.later(250); P.values.server = "paper"; await P.fire("panel.changed", { id: "server", values: P.values });
+    ok("another server leaves the circuit as it stands", /^Running for/.test(says()) && +/(\d+) tick/.exec(says())[1] > 5, says());
+    await P.fire("panel.pressed", { id: "off" }); for (let i = 0; i < 3; i++) await P.later(1000);
+    await P.fire("pick.clicked", { at: [0, 1, 0] }); ok("turned off, nothing runs", /^Redstone is off/.test(says()), says());
+    await P.fire("panel.pressed", { id: "on" }); ok("turned on, it's ready", /^Ready/.test(says()), says());
     await P.fire("panel.pressed", { id: "over" }); ok("Start over makes it ready again", /^Ready/.test(says()), says());
+  }
+  // somebody on a plate: down for as long as they stand there
+  {
+    const P = stand([[0, 0, 0, "stone"], [0, 1, 0, "stone_pressure_plate[powered=false]"], [1, 0, 0, "redstone_lamp"]]), says = () => P.fields.status.text;
+    P.run(); await quiet();
+    await P.fire("walk.stand", { at: [[0, 1, 0]] }); for (let i = 0; i < 5; i++) await P.later(1000);
+    ok("a plate stays down under somebody", /^Running for/.test(says()), says());
+    await P.fire("walk.stand", { at: [] }); for (let i = 0; i < 3; i++) await P.later(1000);
+    ok("and comes up a second after they leave", /^Finished after/.test(says()), says());
   }
   // speeds
   {

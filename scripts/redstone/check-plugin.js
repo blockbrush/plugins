@@ -42,7 +42,7 @@ function stand(build, held, [time, weather]) {
     const build = new Map(blocks.map(b => [at(b[0], b[1], b[2]), "minecraft:" + b[3]])), held = new Map(blocks.filter(b => b[4]).map(b => [at(b[0], b[1], b[2]), b[4]])), sky = c.script.sky || [6000, "clear"], P = stand(build, held, sky);
     code.runInNewContext({ blockbrush: P.api, performance: { now: () => 0 }, setTimeout: () => 0, clearTimeout: () => {}, console, Math: still });
     await quiet();
-    await P.fire("panel.pressed", { id: "play" });
+    P.values.speed = "step"; await P.fire("panel.changed", { id: "speed", values: P.values });
     const sim = core.open({ wild: true, seed: 1 });
     sim.ground = blocks.reduce((m, b) => Math.min(m, b[1]), Infinity);   // the tester has ground under the build
     sim.load(blocks, "raw"); sim.sky(...sky); sim.settle();

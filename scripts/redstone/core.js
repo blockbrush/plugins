@@ -121,7 +121,7 @@ class World {
   }
   clear() {
     this.m = new Map(); this.seen = new Map(); this.dirty = new Set();
-    this.time = 0; this.passed = -1e9; this.beat = 0; this.orders = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
+    this.time = 0; this.passed = -1e9; this.feet = new Set(); this.beat = 0; this.orders = 0; this.turn = 0; this.waiting = []; this.booked = new Set(); this.dueNow = new Set();
     this.toggles = []; this.out = new Map();
     this.stack = []; this.added = []; this.count = 0;
     this.wireOn = true;
@@ -232,6 +232,24 @@ class World {
     const s = this.get(x, y, z);
     if (!s.kind.use) throw new Error("can't use " + s.key);
     s.kind.use(this, s, x, y, z, how);
+  }
+  // somebody stands in these places, [[x, y, z]...], and nowhere else: plates stay down under them, and a string is walked through. The lab has
+  // no such call either
+  stand(cells) {
+    this.between();
+    const was = this.feet; this.feet = new Set(cells.map(c => K(...c)));
+    for (const [x, y, z] of cells) {
+      const s = this.get(x, y, z); if (was.has(K(x, y, z))) continue;
+      if (/_pressure_plate$/.test(s.name)) plateLook(this, s, x, y, z); else if (s.name === "tripwire") s.kind.use(this, s, x, y, z);
+    }
+  }
+  // from here on by another server's rules, everything where it is
+  serve(server) {
+    const s = this.srv = require("./servers").server(server);
+    this.shared = s.onPaper ? this.shared || new JavaRandom(this.wild ? this.dice.next(31) : 0) : null;
+    for (const f of this.be.values()) if (f.transfer) f.transfer = s.hopperTransfer;
+    this.ac = { nodes: new Map(), q: [], B: Array.from({ length: 16 }, () => []), busy: false };
+    this.eig = { at: new Map(), q0: [], q1: [], q2: [], layer: 0, dice: null };
   }
   // the time of day, 0 to 23999, and "clear", "rain" or "thunder"; slow: rain and thunder take five seconds to come and go, as in the game
   sky(time, weather = "clear", slow = false) {
@@ -2809,8 +2827,9 @@ function plateSet(w, s, x, y, z, on, by) {
 // what lies on it: a wooden one takes a fallen block for a step, a weighted one counts them, one of stone only knows the living
 const PLATE_AREA = [0.0625, 0, 0.0625, 0.9375, 0.25, 0.9375];
 function plateLoad(w, s, x, y, z) {
-  if (/(stone|blackstone)_pressure_plate$/.test(s.name) || !w.bodies.length) return 0;
-  const n = fallenIn(w, PLATE_AREA, x, y, z);
+  const feet = w.feet.has(K(x, y, z)) ? 1 : 0;
+  if (/(stone|blackstone)_pressure_plate$/.test(s.name) || !w.bodies.length && !feet) return feet && 15;
+  const n = feet + fallenIn(w, PLATE_AREA, x, y, z);
   return !n || s.v.power === undefined ? n && 15 : Math.ceil(Math.min(n, /^heavy/.test(s.name) ? 150 : 15) / (/^heavy/.test(s.name) ? 150 : 15) * 15);
 }
 function plateLook(w, s, x, y, z, by) {
