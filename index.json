@@ -16,7 +16,7 @@
       "tags": [
         "terrain"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/explosion/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/explosion/plugin.json",
       "sha256": "bd2aef2aade01c95ca39678f976bb792565817c9fe0c88694c71a907f86d6eae",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/explosion",
       "picture": "preview.jpg",
@@ -36,7 +36,7 @@
       "tags": [
         "building"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/spiral-stairs/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/spiral-stairs/plugin.json",
       "sha256": "604f011738744e0252c7261b481e62bc8c45997be57897b275eba950dd53ca7e",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/spiral-stairs",
       "picture": "preview.jpg",
@@ -56,7 +56,7 @@
       "tags": [
         "materials"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/block-stats/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/block-stats/plugin.json",
       "sha256": "22c0850f8b91d7df79786d62002bb8d497cf9a9865844c95c1af3ce8a09b38a1",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/block-stats",
       "picture": "preview.jpg",
@@ -75,7 +75,7 @@
       "tags": [
         "farms"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/who-can-spawn/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/who-can-spawn/plugin.json",
       "sha256": "fc356fcce84e31b9f0eea42870a664f3e3de6f3f9ff6e781b74249f5bcf1fb39",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/who-can-spawn",
       "picture": "preview.jpg",
@@ -98,7 +98,7 @@
         "terrain",
         "decoration"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/scatter/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/scatter/plugin.json",
       "sha256": "0e0a78ec1d9aef26847520dd2dd23653998d21a6df1dff42700ab19e7f694a0c",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/scatter",
       "picture": "preview.jpg",
@@ -106,10 +106,10 @@
     },
     {
       "id": "build-up",
-      "name": "Build-up",
+      "name": "Build up, take apart",
       "author": "Kuues",
-      "description": "Your build, or the layer or object you pick, puts itself together while the camera goes round it. What it adds are ordinary moves and keys you can change.",
-      "version": "1.2.1",
+      "description": "Your build puts itself together piece by piece, or slides apart to show how it's made and comes back. What it adds are ordinary moves and keys you can change.",
+      "version": "2.0.0",
       "api": 1,
       "permissions": [
         "edit-timeline"
@@ -117,28 +117,9 @@
       "tags": [
         "video"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/build-up/plugin.json",
-      "sha256": "970ec089f1f95b3a6222ece57f62eb5f72e062f6121400ab9294c4e6674d041a",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/build-up/plugin.json",
+      "sha256": "0d074498d20cd0799c47dc96e1b151e04bdbcbb24961565556b5ea2f11c5d7eb",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/build-up",
-      "picture": "preview.jpg",
-      "added": "2026-12-29"
-    },
-    {
-      "id": "take-apart",
-      "name": "Take apart",
-      "author": "Kuues",
-      "description": "The objects of your build, or of a layer you pick, slide away from each other so you can see how it's put together, wait there, and come back.",
-      "version": "1.1.0",
-      "api": 1,
-      "permissions": [
-        "edit-timeline"
-      ],
-      "tags": [
-        "video"
-      ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/take-apart/plugin.json",
-      "sha256": "43bee4cb0e85561aa52f5a497154c4a1dcec715d5e2ba7f2b513c29e5dd37047",
-      "source": "https://github.com/blockbrush/plugins/tree/main/examples/take-apart",
       "picture": "preview.jpg",
       "added": "2026-12-29"
     },
@@ -155,7 +136,7 @@
       "tags": [
         "video"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/camera-shots/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/camera-shots/plugin.json",
       "sha256": "e13e458e055a45397f30a722893899a90d3df66b98e1a410d3b7e7b1ab3971a2",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/camera-shots",
       "picture": "preview.jpg",
@@ -174,7 +155,7 @@
       "tags": [
         "video"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/alive/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/alive/plugin.json",
       "sha256": "d5442fa7b51878b3a3d80800ef9b8757bea15781612b96c11e83d951a872357f",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/alive",
       "picture": "preview.jpg",
@@ -210,7 +191,7 @@
       "tags": [
         "video"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/c415d4cfecbcd8534369198c471ee918afe010f7/examples/motion-pack/plugin.json",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/motion-pack/plugin.json",
       "sha256": "b22cbdbfad0007e05b6d2a8169246c99fde58c37ef3ed9f59749239424607a82",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/motion-pack",
       "picture": "preview.jpg",
