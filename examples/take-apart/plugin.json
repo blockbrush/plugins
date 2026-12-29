@@ -3,7 +3,7 @@
   "name": "Take apart",
   "version": "1.1.0",
   "author": "Kuues",
-  "description": "In Video mode: the objects of your build, or of a layer you pick, slide away from each other so you can see how it's put together, wait there, and come back.",
+  "description": "The objects of your build, or of a layer you pick, slide away from each other so you can see how it's put together, wait there, and come back.",
   "api": 1,
   "permissions": ["edit-timeline"],
   "tags": ["video"],

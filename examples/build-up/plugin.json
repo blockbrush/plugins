@@ -3,7 +3,7 @@
   "name": "Build-up",
   "version": "1.2.1",
   "author": "Kuues",
-  "description": "In Video mode: your build, or the layer or object you pick, puts itself together while the camera goes round it. What it adds are ordinary moves and keys you can change.",
+  "description": "Your build, or the layer or object you pick, puts itself together while the camera goes round it. What it adds are ordinary moves and keys you can change.",
   "api": 1,
   "permissions": ["edit-timeline"],
   "tags": ["video"],

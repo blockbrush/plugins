@@ -3,7 +3,7 @@
   "name": "Alive",
   "version": "1.1.0",
   "author": "Kuues",
-  "description": "In Video mode: small movements that go on and on. Islands bob, ships rock, signs swing, windmills turn. Pick an object or a layer, or let everything move.",
+  "description": "Small movements that go on and on. Islands bob, ships rock, signs swing, windmills turn. Pick an object or a layer, or let everything move.",
   "api": 1,
   "permissions": ["edit-timeline"],
   "tags": ["video"],
