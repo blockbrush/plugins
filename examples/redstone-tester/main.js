@@ -552,6 +552,7 @@ function tester(CORE, FACTS, SERVERS) {
     await flush(); await tell(true);
   }));
   blockbrush.on("panel.pressed", e => then(async () => {
+    if (e.id === "on" || e.id === "off") await blockbrush.store.set(e.id === "off" ? { off: true } : null);   // (switched off, it stays off the next time it starts)
     if (e.id === "over" || e.id === "on") { on = true; goOn(); await over(); return buttons(); }
     if (e.id === "off") {
       on = playing = false; stopWatch(); buttons();
@@ -562,6 +563,8 @@ function tester(CORE, FACTS, SERVERS) {
     if (e.id === "one" && sim && !tooFar) { step(); await flush(); await tell(true); }
   }));
   then(async () => {
+    const kept = await blockbrush.store.get();
+    if (kept && kept.off) on = playing = false;
     values = (await blockbrush.panel.show({
       title: "Redstone",
       fields: [
@@ -594,7 +597,7 @@ function tester(CORE, FACTS, SERVERS) {
     })).values;
     day = ofHours(values.time); weather = values.weather;
     srvKey = values.server || "vanilla"; if (srvKey !== "custom") from = srvKey; tps = +values.tps || 20; rate = +values.rate || 20;
-    await begin();
+    if (on) await begin(); else await tell(true);
     await blockbrush.pick.start({ hint: "click a lever, button or door" });
   });
 }

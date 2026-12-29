@@ -26,6 +26,7 @@ function stand(blocks, items) {
   P.api = {
     on: (n, f) => (on[n] || (on[n] = [])).push(f), notify: async () => {},
     build: { read: async () => read() }, selection: { read: async () => ({ count: 0 }) }, pick: { start: async () => ({ on: true }) },
+    store: { get: async () => null, set: async () => {} },
     panel: { show: async s => { take(s.fields); return { values: P.values }; }, update: async s => { take(s.fields); return { values: {} }; } },
     view: { mark: async m => { P.marks = m; return {}; }, look: async () => ({ count: 0 }) }
   };
