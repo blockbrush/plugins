@@ -106,9 +106,9 @@
     },
     {
       "id": "build-up",
-      "name": "Build up, take apart",
+      "name": "Piece by piece",
       "author": "Kuues",
-      "description": "Your build puts itself together piece by piece, or slides apart to show how it's made and comes back. What it adds are ordinary moves and keys you can change.",
+      "description": "Your build puts itself together one object after another, or slides apart to show how it's made and comes back. What it adds are ordinary moves and keys you can change.",
       "version": "2.0.0",
       "api": 1,
       "permissions": [
@@ -117,8 +117,8 @@
       "tags": [
         "video"
       ],
-      "url": "https://raw.githubusercontent.com/blockbrush/plugins/b6b3a7a1bdb1570f7eb21cf91f2eac8421e99640/examples/build-up/plugin.json",
-      "sha256": "0d074498d20cd0799c47dc96e1b151e04bdbcbb24961565556b5ea2f11c5d7eb",
+      "url": "https://raw.githubusercontent.com/blockbrush/plugins/14a78d3cc832bfb72805804832c9049b51b936d4/examples/build-up/plugin.json",
+      "sha256": "6e8c2f3fad8685e825f34c541b7357e3bd45ab8700dd638b97da6ccbb6cb1b1d",
       "source": "https://github.com/blockbrush/plugins/tree/main/examples/build-up",
       "picture": "preview.jpg",
       "added": "2026-12-29"
