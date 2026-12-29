@@ -1,9 +1,9 @@
 {
   "id": "build-up",
-  "name": "Build up, take apart",
+  "name": "Piece by piece",
   "version": "2.0.0",
   "author": "Kuues",
-  "description": "Your build puts itself together piece by piece, or slides apart to show how it's made and comes back. What it adds are ordinary moves and keys you can change.",
+  "description": "Your build puts itself together one object after another, or slides apart to show how it's made and comes back. What it adds are ordinary moves and keys you can change.",
   "api": 1,
   "permissions": ["edit-timeline"],
   "tags": ["video"],

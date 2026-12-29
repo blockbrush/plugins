@@ -1,4 +1,4 @@
-// Build up and take apart: the objects of a build come in one after another on Video mode's timeline, or slide away from each
+// Piece by piece: the objects of a build come in one after another on Video mode's timeline, or slide away from each
 // other, wait and come back. It reads the timeline, works out who goes when and where, and hands over motions and camera
 // keys. From then on they're the player's: they play, change and save without this plugin.
 (async () => {
@@ -12,7 +12,7 @@
   const OWN = { up: ["how", "order", "start", "takes", "each"], apart: ["goes", "far", "from", "time", "stays", "turns", "back"] };
   const buttons = mode => [{ id: "make", label: mode === "up" ? "Build it up" : "Take it apart", primary: true }, { id: "undo", label: "Take it out" }];
   let { values } = await blockbrush.panel.show({
-    title: "Build up, take apart",
+    title: "Piece by piece",
     fields: [
       { id: "mode", kind: "choice", label: "What to do", value: "up", options: [{ value: "up", label: "Build up" }, { value: "apart", label: "Take apart" }] },
       { id: "what", kind: "choice", label: "With", value: "all", options: [{ value: "all", label: "The whole build" }, { value: "picked", label: "What's picked in Scene" }] },
